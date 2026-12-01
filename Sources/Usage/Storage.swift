@@ -1,10 +1,10 @@
 // Persistence for licensing (the install id and the stored licenses), handled
 // internally so hosts wire no storage:
 //
-//   Apple / Linux  UserDefaults (Foundation)
-//   Android        SharedPreferences, via the host bridge (CHostBridge)
-//   WebAssembly    localStorage, or a host-injected globalThis.__dalUsageStore
-//   other          in-memory (no persistence)
+//   Apple / Linux / Windows  UserDefaults (Foundation)
+//   Android                  SharedPreferences, via the host bridge (CHostBridge)
+//   WebAssembly              localStorage, or a host-injected globalThis.__dalUsageStore
+//   other                    in-memory (no persistence)
 
 import CStrings
 
@@ -75,7 +75,7 @@ public final class InMemoryStorage: UsageStorage {
 }
 
 #if canImport(Foundation) && !os(Android) && !os(WASI)
-/// Apple/Linux backend over `UserDefaults`.
+/// Apple/Linux/Windows backend over `UserDefaults`.
 public struct UserDefaultsStorage: UsageStorage {
     private let defaults: UserDefaults
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -89,9 +89,9 @@ public struct UserDefaultsStorage: UsageStorage {
         synchronize()
     }
 
-    // Foundation on Linux reads and writes the file only on synchronize.
+    // Foundation on Linux and Windows reads and writes the file only on synchronize.
     private func synchronize() {
-        #if os(Linux)
+        #if os(Linux) || os(Windows)
         _ = defaults.synchronize()
         #endif
     }
