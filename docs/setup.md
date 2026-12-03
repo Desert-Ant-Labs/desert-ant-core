@@ -23,7 +23,7 @@ An app that ships the models credits Desert Ant Labs. The [attribution guide](ht
 The Swift package requires iOS 18+ or macOS 15+, and Xcode 26. In Xcode, choose File > Add Package Dependencies, enter `https://github.com/Desert-Ant-Labs/desert-ant-core.git`, and add the `Emo` and `DesertAnt` products to your app target. In a `Package.swift`, add:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
 ```
 
 **Kotlin**
@@ -32,7 +32,7 @@ The Android SDK requires API 24+ and Kotlin 2.3+. The packages are on Maven Cent
 
 ```kotlin
 dependencies {
-    implementation("ai.desertant:emo:6.0.0")
+    implementation("ai.desertant:emo:6.0.1")
 }
 ```
 
@@ -41,7 +41,7 @@ dependencies {
 The browser build runs on WebAssembly with LiteRT.js:
 
 ```bash
-npm i @desert-ant-labs/emo@6.0.0 @litertjs/core
+npm i @desert-ant-labs/emo@6.0.1 @litertjs/core
 ```
 
 **Node**
@@ -49,7 +49,7 @@ npm i @desert-ant-labs/emo@6.0.0 @litertjs/core
 The `/native` build ships prebuilt for linux-x64, linux-arm64, and darwin-arm64. Voz has no `/native` build: in Node, pass `onnxruntime-node` to Voz's `load()`. Tongue has no `/native` build either: import it as `@desert-ant-labs/tongue`.
 
 ```bash
-npm i @desert-ant-labs/emo@6.0.0
+npm i @desert-ant-labs/emo@6.0.1
 ```
 
 ## Key setup
