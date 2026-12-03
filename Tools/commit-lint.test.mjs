@@ -23,10 +23,17 @@ test("accepts the usual shapes", () => {
   ok("FIX(Android): or shouted");
 });
 
-test("is lax about casing, punctuation, body, and footers", () => {
+test("is lax about casing and punctuation", () => {
   ok("fix: Trap when the host returns nothing.");
   ok("fix: API 37 and NFC are acronyms");
-  ok("feat: x\n\nAny body at all, even one very long line that goes well past seventy-two characters without wrapping.\n\nCloses #12");
+  ok("feat: x\n\n");
+});
+
+test("rejects a body or footers", () => {
+  bad("feat: x\n\nAny body at all.", /header line only/);
+  bad("feat: x\n\nCloses #12", /header line only/);
+  bad("feat: x\n\nCo-authored-by: A <a@b.c>", /header line only/);
+  ok("feat: x\n\nA body is not checked for a title", { headerOnly: true });
 });
 
 test("rejects headers that are not conventional", () => {

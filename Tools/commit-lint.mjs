@@ -8,10 +8,10 @@
 //   node Tools/commit-lint.mjs --range origin/main..HEAD    every non-merge commit
 //
 // What it enforces: a header of `type(scope)?!?: subject` with a known type
-// (any casing), a non-empty subject, a header of at most 100 characters, and no em or en
-// dashes anywhere in the message (the house style in AGENTS.md). What it leaves
-// alone on purpose: subject casing, a trailing period, the scope vocabulary, the
-// body, the footers. Merge, revert, and fixup!/squash!/amend! commits are skipped.
+// (any casing), a non-empty subject, a header of at most 100 characters, no body or
+// footers, and no em or en dashes anywhere in the message (the house style in
+// AGENTS.md). What it leaves alone on purpose: subject casing, a trailing period,
+// the scope vocabulary. Merge, revert, and fixup!/squash!/amend! commits are skipped.
 //
 // Exit 0 passes (warnings still print), 1 fails.
 
@@ -64,9 +64,12 @@ export function lint(message, { headerOnly = false, editor = false } = {}) {
     }
   }
   if (header.length > MAX_HEADER) {
-    errors.push(`the header is ${header.length} characters; keep it under ${MAX_HEADER} and move detail to the body`);
+    errors.push(`the header is ${header.length} characters; keep it under ${MAX_HEADER} by shortening the subject; detail goes in the PR body`);
   } else if (header.length > WARN_HEADER) {
     warnings.push(`the header is ${header.length} characters; 72 or fewer reads better in logs`);
+  }
+  if (!headerOnly && text.split("\n").slice(1).some((l) => l.trim() !== "")) {
+    errors.push("a commit is the header line only, with no body or footers (AGENTS.md, Commit messages); detail goes in the PR body");
   }
   const scanned = headerOnly ? header : text;
   const dashed = scanned.split("\n").filter((l) => DASH.test(l));
