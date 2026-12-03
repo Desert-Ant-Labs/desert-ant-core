@@ -226,6 +226,8 @@ tests use it. Add Robolectric to another module only for a concrete framework
 boundary, not through the shared Android convention plugin by default. The
 commands, examples and current scope are in [Android testing](docs/notes/android-testing.md).
 
+**Android CI.** Keep PR checks emulator-free. Run builds, lint, package and consumer checks, and JVM and Robolectric tests on the host. Add any check that needs an Android runtime to the `full: true` workflow. Run compatibility and consumer smoke tests on APIs 24 and 37, and the broader device suite on API 37. Use a manual full run for runtime checks before merging when needed.
+
 **Android NDK.** One pin, in `ANDROID_NDK_VERSION`. The mise tasks, every
 Gradle module's `ndkVersion` and the CI NDK caches all read it; `mise run
 android-sdk` installs it into the Android SDK. Do not write an NDK version
@@ -293,6 +295,13 @@ on with the task.
 
 ## House style
 
+Everything you write that someone outside the team can read follows the
+Desert Ant Labs voice guide,
+[VOICE.md](https://github.com/Desert-Ant-Labs/brand/blob/main/VOICE.md). That
+includes commit messages, PR titles and bodies, model pages and cards, docs,
+READMEs, code comments, issue comments and release notes. Read it before you
+write. The rules below are the ones this repo checks most often.
+
 - No em dashes or en dashes in anything you write: code comments, docs, commit
   messages, PR bodies. Use hyphens, commas, parentheses, or separate sentences.
 - Use straight quotes and apostrophes (`'` and `"`), not curly ones.
@@ -300,7 +309,8 @@ on with the task.
   restate the mechanism.
 - Keep PR bodies short, and do not hard-wrap them. GitHub renders a single
   newline as a line break, so one paragraph or bullet is one physical line.
-- Keep customer context out of commit messages. This repo is public.
+- Keep internal context out of commit messages and PRs. "Pull requests" lists
+  what to leave out.
 
 ## Commit messages
 
@@ -312,8 +322,8 @@ breaking change.
   `chore`, `style`, `revert`. Any casing.
 - The scope is free-form. Use what the history already uses: `android`, `voz`,
   `windows`, a model name such as `toxic`.
-- Subject casing and a trailing period are your call. The body and footers are
-  free-form.
+- Subject casing and a trailing period are your call.
+- A commit is the header line only: no body, no footers.
 - Keep the header under 100 characters (72 reads better). No em or en dashes
   anywhere in the message.
 - A model page or card change is `docs(<model>): ...`, not `Toxic: ...`.
@@ -324,7 +334,8 @@ fix: trap when the host returns no NFC result
 docs(toxic): add the comparison table to the card
 ```
 
-The rules live in `Tools/commit-lint.mjs`. Three things run them:
+The rules live in `Tools/commit-lint.mjs`, which rejects a body or footers.
+Three things run them:
 
 - The `commit-msg` hook in `.githooks/`. Turn it on once per clone with
   `mise run setup:hooks`. Claude Code does this at session start. It leaves a clone
@@ -337,3 +348,33 @@ The rules live in `Tools/commit-lint.mjs`. Three things run them:
 When the hook rejects a message, fix the message and commit again. Never use
 `--no-verify`: CI runs the same check, so it only moves the failure to the PR.
 To fix an older commit on a branch, reword it with `git rebase -i`.
+
+## Pull requests
+
+A PR body tells a reviewer what changed and what to check. The diff shows how.
+
+- Open with the change in one or two sentences. For a fix, say what was broken
+  as a user saw it.
+- List separate changes one per line, only when there is more than one. No bold
+  lead-ins.
+- Add only what the diff doesn't show: a breaking change, a trade-off, a
+  follow-up, or the part that needs a careful look.
+- Say what you ran, with the command. A test you added is not a test you ran.
+  "Not run" is a fine answer.
+- No headings, tables, file lists, pasted output, abandoned attempts, the story
+  of the bug, or empty sections.
+- Most PRs need under 100 words. A PR the title fully explains, like a version
+  bump, needs no body.
+- Before you open the PR, read the body against the final diff. Remove any
+  claim the diff doesn't support.
+
+desert-ant-core is public. Write every commit and PR as if it were public:
+
+- Describe the change, not the internal reason. No customers, partners,
+  people's names, deals, metrics, or unreleased models.
+- No links to private repos, private PR numbers, Slack, or internal hosts. They
+  are dead links in public, and they name things we don't want named.
+- Don't mention license checks, usage reporting, telemetry, or billing beyond
+  what the public docs already say.
+- If your checkout has `private/denylist`, check the title and body against it
+  before you open the PR.
