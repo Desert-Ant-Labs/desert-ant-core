@@ -127,7 +127,6 @@ python3 scripts/gen_ts_tables.py --reference ../tongue-training
 ## Model
 
 Weights, benchmarks and limitations: [huggingface.co/desert-ant-labs/tongue](https://huggingface.co/desert-ant-labs/tongue).
-Live demo: [desert-ant-labs-tongue-demo.static.hf.space](https://desert-ant-labs-tongue-demo.static.hf.space/).
 
 Read the model card's failure modes before deploying: one or two words is often
 genuinely ambiguous, Malay and Indonesian are not reliably separable at this size,

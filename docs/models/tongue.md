@@ -19,17 +19,13 @@ Name the language from three words, across 84 languages. Tongue is built for whe
 
 On genuinely ambiguous input, Tongue says so rather than guessing: `"la casa"` comes back as Italian *or* Spanish, because the phrase is equally both.
 
-## Try it
-
-- **Live demo:** [desert-ant-labs/tongue-demo](https://huggingface.co/spaces/desert-ant-labs/tongue-demo): type in any language, fully in your browser.
-
 <!-- model-install:start -->
 ## Install
 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
 ```
 
 Then add the `Tongue` product to your target.
@@ -37,7 +33,7 @@ Then add the `Tongue` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.0"))
+implementation(platform("ai.desertant:bom:6.0.1"))
 implementation("ai.desertant:tongue")
 ```
 

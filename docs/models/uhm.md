@@ -15,17 +15,13 @@ On-device filler-word detection: frame-precise "uh"/"um"/"hmm" spans.
 
 Find every "uh", "um" and "hmm" in an audio file, down to 20ms. Uhm runs on device, doesn't need a transcript, and is trained on English with acoustic transfer to Spanish, French, German, and Dutch.
 
-## Try it
-
-- **Browser demo:** [`huggingface.co/spaces/desert-ant-labs/uhm-demo`](https://huggingface.co/spaces/desert-ant-labs/uhm-demo). Drop in any audio or video file and get a click-to-seek filler timeline.
-
 <!-- model-install:start -->
 ## Install
 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
 ```
 
 Then add the `Uhm` product to your target.
@@ -33,7 +29,7 @@ Then add the `Uhm` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.0"))
+implementation(platform("ai.desertant:bom:6.0.1"))
 implementation("ai.desertant:uhm")
 ```
 
