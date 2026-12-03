@@ -2,7 +2,7 @@ package ai.desertant.tongue.license
 
 /** The `sdk` a license grant names, as Sources/Usage/Wire.swift sends it. */
 internal const val SDK_NAME = "desert-ant-core"
-internal const val SDK_VERSION = "6.0.0"
+internal const val SDK_VERSION = "6.0.1"
 
 internal const val MODEL_ID = "tongue"
 internal const val MODEL_VERSION = "v1.0.0"

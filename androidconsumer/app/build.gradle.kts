@@ -6,6 +6,7 @@ plugins {
 }
 
 val sdkVersion = rootDir.resolve("../VERSION").readText().trim()
+val handshakeAbi = providers.gradleProperty("dalConsumerHandshakeAbi").orNull
 
 android {
     namespace = "ai.desertant.consumer"
@@ -16,6 +17,25 @@ android {
         // The README's floor. Manifest merging fails if any AAR asks for more.
         minSdk = 24
         targetSdk = 37
+        // The on-device run installs one ABI's natives, not all of them.
+        if (handshakeAbi != null && handshakeAbi != "all") ndk.abiFilters.add(handshakeAbi)
+    }
+
+    buildTypes {
+        // What a customer ships: R8 in full mode (AGP 9's default) and resource
+        // shrinking, with the SDKs' own consumer rules and nothing of ours.
+        // proguard-fixture.pro keeps only this fixture's callers, so everything
+        // the SDKs retain is what their rules and reachability keep. The default
+        // proguard-android-optimize.txt is left out on purpose: it carries its
+        // own `native <methods>` rule, which would hide a gap in the SDKs'.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles("proguard-fixture.pro")
+            // The fixture is never published; the debug key lets the
+            // on-device smoke run install the minified APK.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {

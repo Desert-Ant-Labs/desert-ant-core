@@ -12,7 +12,8 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 # models see :core as a project. A customer's app sees Maven coordinates, POMs
 # and Gradle module metadata instead, so this publishes the SDKs into a local
 # repo and builds androidconsumer/ against them: every SDK, called through its
-# public API from outside the build, packaged into a debug APK.
+# public API from outside the build, packaged into a release APK that R8
+# minifies with the SDKs' consumer rules alone.
 #
 # The app builds with `sdk_kotlin` (kotlin in the catalog), the compiler the SDKs
 # themselves build with. It must support the AGP and Gradle the fixture builds
@@ -73,6 +74,10 @@ for model in $(dal_models_with kotlin); do
     for source in "${sources[@]}"; do
         [ -f "$source" ] || { echo "error: $model has no consumer source at $source" >&2; missing=1; }
     done
+    # The minified app's smoke run has to create every SDK too, under its module
+    # name (create("title", ...)). consumer.py checks what actually ran.
+    grep -q "\"$model\"" "$fixture/app/src/main/kotlin/ai/desertant/consumer/Smoke.kt" \
+        || { echo "error: $model is not created in $fixture/app/.../Smoke.kt" >&2; missing=1; }
 done
 [ "$missing" = 0 ] || exit 1
 
@@ -116,9 +121,23 @@ consumer() {
 # --no-daemon: the fixture's Gradle needs 8 GB (androidconsumer/gradle.properties),
 # and a daemon would keep it after the check ends. On CI's self-hosted runner
 # that sat idle next to the emulator and the on-device run's own Gradle.
+
+# On CI the fixture only needs the emulator's ABI: one APK then serves the static
+# check below and, staged, the on-device smoke run.
+handshake_abi=()
+if [ -n "${usage_handshake_abi:-}" ]; then
+    handshake_abi+=("-PdalConsumerHandshakeAbi=$usage_handshake_abi")
+fi
+
+# :app:assembleRelease stands in for the debug build this step used to make: it
+# compiles and packages the same app, minified the way a customer's release is.
 echo "== building $fixture with Kotlin $sdk_kotlin =="
-consumer "$sdk_kotlin" "$repo" :app:assembleDebug :jvm:run :app:lint \
+consumer "$sdk_kotlin" "$repo" ${handshake_abi[@]+"${handshake_abi[@]}"} :app:assembleRelease :jvm:run :app:lint \
     :app:checkKotlinStdlib :jvm:checkKotlinStdlib :app:checkSdkAlignment :jvm:checkSdkAlignment
+# Native code finds Kotlin by name, which R8 cannot see: check that what the
+# natives look up is still in the shipped dex under the same name. The on-device
+# smoke run covers the same APK.
+python3 Tools/android/r8_check.py "$fixture/app/build/outputs/apk/release/app-release.apk"
 consumer "$sdk_kotlin" "$repo" -PdalConsumerMixedVersion="$legacy" :app:checkSdkAlignment
 older_platform=4.2.0-bom-fixture
 python3 Tools/android/consumer.py older-platform "$repo" "$version" "$older_platform"
@@ -131,18 +150,19 @@ if [ -n "${usage_stage_handshake:-}" ]; then
     rm -rf "$staged" "$stale_repo"
     mkdir -p "$staged"
     echo "$version" > "$staged/version"
+    # What the minified app has to report having created.
+    printf '%s\n' "${app_models[@]}" > "$staged/models"
     python3 Tools/android/consumer.py stale-native "$repo" "$stale_repo" "$version" "$legacy"
-    handshake_abi=()
-    if [ -n "${usage_handshake_abi:-}" ]; then
-        handshake_abi+=("-PdalConsumerHandshakeAbi=$usage_handshake_abi")
-    fi
     for scenario in matching legacy-core stale-native; do
         scenario_repo="$repo"
         [ "$scenario" != stale-native ] || scenario_repo="$stale_repo"
         consumer "$sdk_kotlin" "$scenario_repo" -PdalConsumerLegacyVersion="$legacy" -PdalConsumerHandshake="$scenario" \
-            "${handshake_abi[@]}" :handshake:assembleDebug :handshake:assembleDebugAndroidTest
+            ${handshake_abi[@]+"${handshake_abi[@]}"} :handshake:assembleDebug :handshake:assembleDebugAndroidTest
         mkdir -p "$staged/$scenario"
         cp "$fixture/handshake/build/outputs/apk/debug/handshake-debug.apk" "$staged/$scenario/app.apk"
         cp "$fixture/handshake/build/outputs/apk/androidTest/debug/handshake-debug-androidTest.apk" "$staged/$scenario/test.apk"
     done
+    # The minified app built above, for consumer.py to run its SmokeInstrumentation.
+    mkdir -p "$staged/minified"
+    cp "$fixture/app/build/outputs/apk/release/app-release.apk" "$staged/minified/app.apk"
 fi
