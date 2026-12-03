@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#MISE description="Verify every native Android model records where its graphs ran"
+#MISE dir="{{config_root}}"
+source "$MISE_PROJECT_ROOT/Tools/dal.sh"
+
+# DesertAnt.recentRuns() only knows what a model reports to
+# InferenceContext.runRecorder. Every model with a native Kotlin package must
+# reach a recorder from its Swift module, and prove it in its device suite with
+# assertRecordsWhereItRan("<id>").
+
+# Pure Kotlin models never reach the native core, so they record nothing.
+pure_kotlin="tongue"
+
+bad=0
+fail() { echo "  $1: $2" >&2; bad=1; }
+has_native_core() { [ -f "packages/$1-kotlin/src/main/AndroidManifest.xml" ]; }
+
+for model in $(dal_models_with kotlin); do
+    package="packages/$model-kotlin"
+    if [[ " $pure_kotlin " == *" $model "* ]]; then
+        has_native_core "$model" &&
+            fail "$model" "listed as pure Kotlin, but $package has a native core"
+        continue
+    fi
+    if ! has_native_core "$model"; then
+        fail "$model" "$package has no native core; if it is pure Kotlin, add it to pure_kotlin here"
+        continue
+    fi
+    product=$(dal_product "$model")
+    grep -rqE 'InferenceSession|LiteRTSession|runRecorder' "Sources/$product" ||
+        fail "$model" "Sources/$product runs no InferenceSession and never reports to InferenceContext.runRecorder"
+    # Restore Voz's device assertion once its inference fits in the CI emulator.
+    # Tracked in issue #227.
+    if [ "$model" = voz ]; then
+        echo "  voz: Android device assertion deferred (issue #227)"
+        continue
+    fi
+    grep -rqF "assertRecordsWhereItRan(\"$model\")" "$package/src/androidTest" 2> /dev/null ||
+        fail "$model" "$package/src/androidTest never calls assertRecordsWhereItRan(\"$model\")"
+done
+
+if [ "$bad" -ne 0 ]; then
+    echo "error: a model's calls would reach DesertAnt.recentRuns() without the processors they ran on" >&2
+    exit 1
+fi
+echo "Android run-record checks passed"

@@ -1,5 +1,5 @@
 // Which processors a model call actually ran on, for the hosts' per-run
-// records (Kotlin's DesertAnt.recentRuns()). Only LiteRT sessions report: on
+// records (Kotlin's DesertAnt.recentRuns()). Only LiteRT runtimes report: on
 // Apple platforms Core ML places work itself and says nothing about it.
 
 /// Processors, as LiteRT's `LiteRtHwAccelerators` bits, which is also how they
@@ -67,7 +67,7 @@ public struct GraphPlacement: Sendable, Equatable {
     /// A model file's name alone, on any platform's separators: the directory
     /// is the user's cache, which a log line has no business carrying. A model
     /// from memory is named by its size, so two of them in one call stay apart.
-    static func graphName(modelPath: String, modelBytes: [UInt8]?) -> String {
+    public static func graphName(modelPath: String, modelBytes: [UInt8]?) -> String {
         if let modelBytes { return "in-memory model (\(modelBytes.count) bytes)" }
         let file = modelPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
         return file ?? "model"

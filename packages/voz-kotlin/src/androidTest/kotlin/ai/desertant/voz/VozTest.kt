@@ -16,8 +16,7 @@ import java.io.File
  * every-commit device lane without downloading the model. The suite never
  * downloads: it proves the part only a device can, that libVozAndroid.so, the
  * static Swift runtime, and LiteRT load, and that a handle created through the
- * shared core crosses JNI and releases cleanly. VozSpeechParityTest loads the
- * weights on demand.
+ * shared core crosses JNI and releases cleanly.
  */
 @RunWith(AndroidJUnit4::class)
 class VozTest {

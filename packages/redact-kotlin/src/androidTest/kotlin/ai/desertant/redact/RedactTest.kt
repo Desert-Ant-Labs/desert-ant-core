@@ -1,5 +1,6 @@
 package ai.desertant.redact
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -60,6 +61,7 @@ class RedactTest {
         assertTrue(Regex("""\[EMAIL_1\]""").containsMatchIn(r.redactedText))
         assertTrue(Regex("""\[BANK_ACCOUNT_1\]""").containsMatchIn(r.redactedText))
         assertEquals("anna@example.hu", r.items.first { it.label == "EMAIL" }.original)
+        assertRecordsWhereItRan("redact")
     }
 
     @Test fun addressesVatImei() = runTest {

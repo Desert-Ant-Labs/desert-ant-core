@@ -1,5 +1,6 @@
 package ai.desertant.face
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -90,6 +91,7 @@ class FaceTest {
                 assertTrue("$file confidence", abs(g.confidence - w.getDouble("score")) < 0.05)
             }
         }
+        assertRecordsWhereItRan("face")
     }
 
     @Test fun theDetectorAloneFindsWhatFaceFinds() = runBlocking {

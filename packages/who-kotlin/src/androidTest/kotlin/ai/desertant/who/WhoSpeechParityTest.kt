@@ -1,5 +1,6 @@
 package ai.desertant.who
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import ai.desertant.androidtest.readSpeechFixture
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,7 +15,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class WhoSpeechParityTest {
     @Test fun matchesTheLibriVoxTurnReference() = runBlocking {
-        assumeTrue("set DAL_SPEECH_PARITY=1", InstrumentationRegistry.getArguments().getString("DAL_SPEECH_PARITY") == "1")
+        assumeTrue("set DAL_WHO_PARITY=1", InstrumentationRegistry.getArguments().getString("DAL_WHO_PARITY") == "1")
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val assets = instrumentation.context.assets
         val samples = assets.readSpeechFixture("speech.wav")
@@ -22,6 +23,7 @@ class WhoSpeechParityTest {
         val expected = golden.getJSONArray("speakers")
         Who(instrumentation.targetContext).use { who ->
             val result = who.diarize(samples)
+            assertRecordsWhereItRan("who")
             assertEquals(golden.getDouble("duration"), result.duration, 0.01)
             assertEquals(expected.length(), result.speakerCount)
             assertEquals(result.turns.sortedBy { it.start }, result.turns)

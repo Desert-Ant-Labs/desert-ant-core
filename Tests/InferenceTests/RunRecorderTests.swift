@@ -94,3 +94,45 @@ struct RunRecorderTests {
     }
 }
 #endif
+
+// No host these run on is a virtual device, so no backend is skipped.
+#if canImport(CLiteRt)
+struct OpeningPlacementTests {
+    private struct Refused: Error {}
+
+    @Test func theFirstBackendThatOpensIsWhereItRuns() throws {
+        let (engine, placement) = try GraphPlacement.opening("model.litertlm", on: [.gpu, .cpu]) { $0 }
+        #expect(engine == .gpu)
+        #expect(placement == GraphPlacement(graph: "model.litertlm", requested: [.gpu, .cpu],
+                                            processors: .gpu, fallback: nil))
+    }
+
+    @Test func aBackendThatFailsFallsToTheNext() throws {
+        var tried: [ProcessorSet] = []
+        let (_, placement) = try GraphPlacement.opening("model.litertlm", on: [.gpu, .cpu]) { backend in
+            tried.append(backend)
+            if backend == .gpu { throw Refused() }
+            return backend
+        }
+        #expect(tried == [.gpu, .cpu])
+        #expect(placement.requested == [.gpu, .cpu])
+        #expect(placement.processors == .cpu)
+        #expect(placement.fallback == .compileFailed)
+    }
+
+    @Test func landingOnAnotherAcceleratorIsNoFallback() throws {
+        let (_, placement) = try GraphPlacement.opening("model.litertlm", on: [.npu, .gpu, .cpu]) { backend in
+            if backend == .npu { throw Refused() }
+            return backend
+        }
+        #expect(placement.processors == .gpu)
+        #expect(placement.fallback == nil)
+    }
+
+    @Test func whenNoneOpensTheLastFailureIsThrown() {
+        #expect(throws: Refused.self) {
+            try GraphPlacement.opening("model.litertlm", on: [.cpu]) { _ -> Int in throw Refused() }
+        }
+    }
+}
+#endif

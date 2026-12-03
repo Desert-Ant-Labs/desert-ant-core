@@ -1,5 +1,6 @@
 package ai.desertant.shapes
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -66,6 +67,7 @@ class ShapesTest {
         assertTrue("semiMajor ${ellipse.semiMajor}", abs(ellipse.semiMajor - 80) < 4)
         assertEquals(ellipse.semiMajor, ellipse.semiMinor, 0.0)
         assertEquals(64, ellipse.outline.size)
+        assertRecordsWhereItRan("shapes")
     }
 
     @Test fun recognizesLine() = runTest {

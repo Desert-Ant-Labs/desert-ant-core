@@ -1,5 +1,6 @@
 package ai.desertant.ear
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -110,6 +111,7 @@ class EarTest {
         assertEquals("candidates are not ranked",
             probabilities.sortedDescending(), probabilities)
         assertEquals(probabilities.first(), detection.confidence, 1e-12)
+        assertRecordsWhereItRan("ear")
     }
 
     @Test fun windowCountReachesTheModel() = runTest {

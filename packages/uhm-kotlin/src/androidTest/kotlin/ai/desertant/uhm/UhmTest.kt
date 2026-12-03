@@ -1,5 +1,6 @@
 package ai.desertant.uhm
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import ai.desertant.androidtest.readSpeechFixture
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -68,6 +69,7 @@ class UhmTest {
         assertTrue("no filler at the recorded hesitation: ${result.fillers}", result.fillers.any {
             it.start in 0.70..1.20 && it.end in 1.20..1.70 && it.confidence in 0.50..1.0 && it.type == null
         })
+        assertRecordsWhereItRan("uhm")
     }
 
     @Test fun resamplesRatherThanRefusing() = runTest {

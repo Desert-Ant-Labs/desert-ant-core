@@ -1,5 +1,6 @@
 package ai.desertant.align
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -47,6 +48,7 @@ class AlignTest {
         assertEquals(words.map { it.text }, out.map { it.text })
         assertTrue("$out", out[0].start < out[0].end)
         assertTrue("no word was refined: the native core ran nothing", out.any { it.refined })
+        assertRecordsWhereItRan("align")
     }
 
     @Test fun cascadeMatchesTheSwiftGolden() = runTest {
