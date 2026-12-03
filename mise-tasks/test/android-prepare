@@ -2,6 +2,7 @@
 #MISE description="Build Android SDKs once for the regular and compatibility suites"
 #MISE dir="{{config_root}}"
 #MISE tools={java="{{ vars.java }}"}
+#USAGE flag "--host-only" help="Run host checks without staging device test APKs"
 #USAGE flag "--abi <abi>" help="ABI for the test harness" default="x86_64"
 #USAGE flag "--sdk-abi <abi>" help="ABIs to build the SDKs for: arm64-v8a, x86_64, or all" default="all"
 set -euo pipefail
@@ -12,11 +13,23 @@ python3 -m unittest discover -s Tools/android -p 'test_*.py'
 
 # Keep Gradle's native-build input stable throughout preparation: every step
 # below builds the same SDK ABIs, or the later ones would rebuild every model's
-# natives. PRs build only the emulator's ABI; full runs build both.
+# natives. CI uses x86_64 for host-only checks and both shipping ABIs for full runs.
 sdk_abi="${usage_sdk_abi:-all}"
 DAL_ANDROID_ABIS=$(dal_android_abis "$sdk_abi")
 export DAL_ANDROID_ABIS
 mise run build:android --abi "$sdk_abi"
+if [ -n "${usage_host_only:-}" ]; then
+    tasks=(lint :core:testDebugUnitTest)
+    for model in $(dal_models_with kotlin); do
+        if [ ! -f "packages/$model-kotlin/src/main/AndroidManifest.xml" ]; then
+            tasks+=(":$model:test")
+        fi
+    done
+    ./gradlew "${tasks[@]}"
+    mise run check:android-consumer --abi "$sdk_abi"
+    exit 0
+fi
+
 ./gradlew lint
 abi="${usage_abi:-x86_64}"
 mise run check:android-consumer --abi "$sdk_abi" --stage-handshake --handshake-abi "$abi"
