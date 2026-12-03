@@ -1,5 +1,6 @@
 package ai.desertant.moderator
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import android.graphics.BitmapFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -74,6 +75,7 @@ class ModeratorTest {
             val result = moderator.analyze(synthetic(w, h), w, h, Options(quality = quality))
             assertClose(result.regions, expected.getJSONObject("synthetic").getJSONObject(quality.name.lowercase()), 0.02)
         }
+        assertRecordsWhereItRan("moderator")
     }
 
     @Test fun swimwearFixtureIsSafe() = runTest {

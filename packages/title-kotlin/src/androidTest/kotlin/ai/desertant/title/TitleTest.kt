@@ -1,5 +1,6 @@
 package ai.desertant.title
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import ai.desertant.emo.Emo
 import android.content.Context
 import android.system.Os
@@ -27,6 +28,7 @@ class TitleTest {
                 val frost = titles.describe(FROST)
                 assertTrue("Expected a card for the garden passage: $frost", frost.description.isNotBlank())
                 assertTrue("Expected a title about the plants: $frost", frost.title.contains("tomato", ignoreCase = true))
+                assertRecordsWhereItRan("title")
                 Emo(context).use { emo ->
                     assertTrue(emo.suggestions("Dinner with friends", limit = 1).isNotEmpty())
                 }

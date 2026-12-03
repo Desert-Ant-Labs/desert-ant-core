@@ -129,6 +129,14 @@ static DalLrtLogFn g_log = NULL;
 
 void dal_lrt_set_logger(DalLrtLogFn fn) { g_log = fn; }
 
+int dal_lrt_is_virtual_device(void) {
+#if defined(__ANDROID__)
+  return virtual_device();
+#else
+  return 0;
+#endif
+}
+
 #if defined(__ANDROID__)
 typedef struct { int unused; } DalCapture;
 static void capture_begin(DalCapture* c) { (void)c; }
@@ -620,6 +628,16 @@ static int model_probe_buffers(DalLrtModel* m, char* errbuf, int errbuf_len) {
 DalLrtModel* dal_lrt_model_create(const char* path, const void* data, size_t data_len,
                                   int accelerator, int num_threads, int gpu_precision,
                                   char* errbuf, int errbuf_len) {
+  // Diagnostic override for benchmarks: DAL_LITERT_ACCELERATOR=cpu|gpu|auto
+  // replaces the caller's request (like DAL_LITERT_THREADS for the thread count).
+  {
+    const char* force = getenv("DAL_LITERT_ACCELERATOR");
+    if (force) {
+      if (strcmp(force, "cpu") == 0) accelerator = 1;
+      else if (strcmp(force, "gpu") == 0) accelerator = 2;
+      else if (strcmp(force, "auto") == 0) accelerator = 3;
+    }
+  }
   DalLrtModel* m = (DalLrtModel*)calloc(1, sizeof(DalLrtModel));
   if (!m) { set_err(errbuf, errbuf_len, "out of memory"); return NULL; }
   m->refs = 1;
@@ -927,12 +945,24 @@ void dal_lrt_input_dims(const DalLrtSession* s, int i, int32_t* dims_out) {
     dims_out[d] = s->in_dims[i * LITERT_TENSOR_MAX_RANK + d];
 }
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <time.h>
+static double dal_now_ms(void) {
+  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+#endif
+
 static int dal_lrt_run_locked(DalLrtSession* s, const void* const* inputs, const size_t* input_lens,
                               int num_inputs, char* errbuf, int errbuf_len) {
   if (!s || num_inputs != s->num_inputs) {
     set_err(errbuf, errbuf_len, "input count mismatch");
     return 1;
   }
+#if defined(__ANDROID__)
+  double t0 = dal_now_ms();
+#endif
   for (int i = 0; i < s->num_inputs; i++) {
     void* host = NULL;
     if (LiteRtLockTensorBuffer(s->input_buffers[i], &host, kLiteRtTensorBufferLockModeWrite)
@@ -947,11 +977,17 @@ static int dal_lrt_run_locked(DalLrtSession* s, const void* const* inputs, const
     LiteRtUnlockTensorBuffer(s->input_buffers[i]);
   }
 
+#if defined(__ANDROID__)
+  double t1 = dal_now_ms();
+#endif
   if (LiteRtRunCompiledModel(s->model->compiled, s->signature, (size_t)s->num_inputs, s->input_buffers,
                              (size_t)s->num_outputs, s->output_buffers) != kLiteRtStatusOk) {
     set_err(errbuf, errbuf_len, "LiteRtRunCompiledModel failed");
     return 3;
   }
+#if defined(__ANDROID__)
+  double t2 = dal_now_ms();
+#endif
 
   for (int i = 0; i < s->num_outputs; i++) {
     void* host = NULL;
@@ -963,6 +999,11 @@ static int dal_lrt_run_locked(DalLrtSession* s, const void* const* inputs, const
     memcpy(s->out_copy[i], host, s->out_bytes[i]);
     LiteRtUnlockTensorBuffer(s->output_buffers[i]);
   }
+#if defined(__ANDROID__)
+  if (getenv("DAL_LITERT_TIMING"))
+    __android_log_print(ANDROID_LOG_INFO, "DalTiming", "in_copy %.1f run %.1f out_copy %.1f ms",
+                        t1 - t0, t2 - t1, dal_now_ms() - t2);
+#endif
   return 0;
 }
 

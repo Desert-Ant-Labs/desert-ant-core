@@ -74,7 +74,8 @@ static void load_runtime(void) {
     } \
 } while (0)
 
-DalTitleEngine *dal_title_open(const char *path, int context_tokens, char *error, size_t error_size) {
+DalTitleEngine *dal_title_open(const char *path, const char *backend, int context_tokens, char *error,
+                               size_t error_size) {
     pthread_once(&load_once, load_runtime);
     if (load_error[0]) {
         snprintf(error, error_size, "%s", load_error);
@@ -82,7 +83,7 @@ DalTitleEngine *dal_title_open(const char *path, int context_tokens, char *error
     }
     LiteRtLmEngineSettings *settings = NULL;
     DalTitleEngine *engine = NULL;
-    CHECK(engine_settings_create, path, "cpu", NULL, NULL, &settings);
+    CHECK(engine_settings_create, path, backend, NULL, NULL, &settings);
     CHECK(engine_settings_set_max_num_tokens, settings, context_tokens);
     CHECK(engine_create, settings, &engine);
 cleanup:

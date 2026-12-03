@@ -17,6 +17,7 @@
 #   mise run check:android-consumer  build the published SDKs' consumer app on
 #                                the SDK compiler and lint it
 #   mise run check:java          every Gradle build and CI lane pins the same JDK
+#   mise run check:run-records   every native Android model records where it ran
 #
 #   mise run build:swift [model] Swift targets, all at once or one model
 #   mise run build:wasm  [model] the browser core -> packages/<model>-node/dist

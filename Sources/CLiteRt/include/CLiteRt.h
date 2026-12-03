@@ -51,6 +51,9 @@ typedef struct DalLrtSession DalLrtSession;
 typedef void (*DalLrtLogFn)(int severity, const char* message);
 void dal_lrt_set_logger(DalLrtLogFn fn);
 
+// 1 on an Android emulator, where the shim never uses the GPU, else 0.
+int dal_lrt_is_virtual_device(void);
+
 // Compile a model from a file or from in-memory model bytes (pass one; the other
 // NULL/0). On failure returns NULL and, if errbuf is non-NULL, writes a message.
 // `accelerator` is a LiteRtHwAccelerators bitset (1 = CPU, 2 = GPU, 4 = NPU).

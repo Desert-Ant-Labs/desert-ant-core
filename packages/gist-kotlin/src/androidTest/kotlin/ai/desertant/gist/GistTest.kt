@@ -1,5 +1,6 @@
 package ai.desertant.gist
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +37,7 @@ class GistTest {
         assertTrue("expected topics", topics.isNotEmpty())
         assertTrue("got ${topics.map { it.slug }}", topics.any { it.slug == "food-drink" })
         assertTrue("every topic needs a display name", topics.all { it.name.isNotEmpty() })
+        assertRecordsWhereItRan("gist")
     }
 
     @Test fun multilingualRankingMatchesTheSharedGolden() = runTest {

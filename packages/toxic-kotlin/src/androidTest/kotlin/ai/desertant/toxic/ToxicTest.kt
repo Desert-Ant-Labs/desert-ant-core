@@ -1,5 +1,6 @@
 package ai.desertant.toxic
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import ai.desertant.core.DesertAnt
 import ai.desertant.core.FallbackReason
 import ai.desertant.core.Processor
@@ -114,7 +115,7 @@ class ToxicTest {
             Log.i(tag, "graphs: ${run.graphs}")
         }
         assertTrue(run.succeeded)
-        assertTrue("no graph recorded", run.graphs.isNotEmpty())
+        assertRecordsWhereItRan("toxic")
         assertTrue("toxic asks for the GPU", run.graphs.any { Processor.GPU in it.requested })
         val emulator = isVirtualDevice()
         for (graph in run.graphs.filter { Processor.GPU in it.requested }) {

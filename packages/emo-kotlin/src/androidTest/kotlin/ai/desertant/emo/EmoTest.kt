@@ -1,5 +1,6 @@
 package ai.desertant.emo
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +37,7 @@ class EmoTest {
         assertTrue("expected suggestions", suggestions.isNotEmpty())
         assertTrue("got ${suggestions.map { it.emoji }}",
             suggestions.any { it.emoji in listOf("💰", "💳", "🧾", "🏦", "📄") })
+        assertRecordsWhereItRan("emo")
     }
 
     @Test fun ranksByConfidence() = runTest {

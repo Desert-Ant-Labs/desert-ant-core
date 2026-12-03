@@ -1,5 +1,6 @@
 package ai.desertant.eye
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -69,6 +70,7 @@ class EyeTest {
     @Test fun fixtureMatchesReference() = runTest {
         val want = golden.getJSONObject("analysis")
         val analysis = eye.analyze(fixture(), golden.getInt("width"), golden.getInt("height"))
+        assertRecordsWhereItRan("eye")
         val details = analysis.details!!
 
         // Tags: the same decision at 0.5 and 0.9 unless either side is within 0.1 of the cutoff.

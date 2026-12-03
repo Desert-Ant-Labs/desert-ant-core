@@ -1,5 +1,6 @@
 package ai.desertant.clear
 
+import ai.desertant.androidtest.assertRecordsWhereItRan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -49,6 +50,7 @@ class ClearTest {
         assertTrue(r.samples.isNotEmpty())
         assertTrue(r.samples.all { it.isFinite() })
         assertTrue(r.durationSec > 0)
+        assertRecordsWhereItRan("clear")
     }
 
     @Test fun masteringReportsBothMeasurements() = runTest {

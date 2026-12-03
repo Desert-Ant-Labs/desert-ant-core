@@ -314,6 +314,38 @@ extension GraphPlacement {
         return placement
     }
 
+    /// Opens `graph` with the first of `backends` that `open` succeeds on, for
+    /// runtimes that cannot report where they run, and returns its placement.
+    /// Accelerators are skipped on emulators, as LiteRT sessions skip them.
+    public static func opening<Engine>(
+        _ graph: String, on backends: [ProcessorSet], _ open: (ProcessorSet) throws -> Engine
+    ) throws -> (engine: Engine, placement: GraphPlacement) {
+        precondition(backends.allSatisfy { ProcessorSet.known.contains($0) && $0.rawValue.nonzeroBitCount == 1 },
+                     "each backend is exactly one processor")
+        let requested = backends.reduce(into: ProcessorSet()) { $0.formUnion($1) }
+        var fallback: Fallback?
+        var failure: (any Error)?
+        for backend in backends {
+            if backend != .cpu, dal_lrt_is_virtual_device() != 0 {
+                fallback = fallback ?? .virtualDevice
+                continue
+            }
+            do {
+                let engine = try open(backend)
+                let placement = GraphPlacement(graph: graph, requested: requested, processors: backend,
+                                               fallback: backend == .cpu ? fallback : nil)
+                placement.log()
+                return (engine, placement)
+            } catch {
+                let reason = (error as? InferenceError)?.message ?? String(describing: error)
+                Log.log(.warning, "\(graph) did not open on the \(backend.name): \(reason)", source: "litert")
+                fallback = fallback ?? .compileFailed
+                failure = error
+            }
+        }
+        throw failure ?? InferenceError.sessionUnavailable("\(graph): none of its backends runs on this device")
+    }
+
     /// One line per compile saying where the graph runs. A GPU that failed on a
     /// real device is a warning: it used to fall back without a word. The
     /// expected CPU cases (asked for, an emulator, no accelerator library) are
@@ -343,6 +375,10 @@ extension GraphPlacement {
         }
         Log.log(level, "\(graph) runs on \(location)", source: "litert")
     }
+}
+
+private extension ProcessorSet {
+    var name: String { self == .gpu ? "GPU" : self == .npu ? "NPU" : "CPU" }
 }
 
 #endif

@@ -7,15 +7,20 @@ import Synchronization
 private final class LiteRTTitle: @unchecked Sendable {
     private static let contextTokens: Int32 = 1280
     private static let outputTokens: Int32 = 96
+    private static let backendsByPreference: [ProcessorSet] = [.cpu]
     private let engine: OpaquePointer
+    private let placement: GraphPlacement
     private let lock = Mutex(())
 
     init(path: String) throws {
-        var error = [CChar](repeating: 0, count: 512)
-        guard let engine = dal_title_open(path, Self.contextTokens, &error, error.count) else {
-            throw InferenceError.sessionUnavailable(Self.message(error))
+        let graph = GraphPlacement.graphName(modelPath: path, modelBytes: nil)
+        (engine, placement) = try GraphPlacement.opening(graph, on: Self.backendsByPreference) { backend in
+            var error = [CChar](repeating: 0, count: 512)
+            guard let engine = dal_title_open(path, backend.liteRTLMName, Self.contextTokens, &error, error.count) else {
+                throw InferenceError.sessionUnavailable(Self.message(error))
+            }
+            return engine
         }
-        self.engine = engine
         licenseOnLoad(TitleModel.sdkInfo)
     }
 
@@ -35,6 +40,7 @@ private final class LiteRTTitle: @unchecked Sendable {
                 throw InferenceError.runFailed(Self.message(error))
             }
             defer { free(reply) }
+            InferenceContext.runRecorder?.record(placement)
             try Task.checkCancellation()
             return Titles.parse(String(cString: reply))
         }
@@ -50,6 +56,10 @@ private final class LiteRTTitle: @unchecked Sendable {
     private static func message(_ bytes: [CChar]) -> String {
         bytes.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     }
+}
+
+private extension ProcessorSet {
+    var liteRTLMName: String { self == .gpu ? "gpu" : self == .npu ? "npu" : "cpu" }
 }
 
 final class TitleAndroidModel: BoundModel {
