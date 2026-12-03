@@ -38,6 +38,22 @@ function fakeLiteRt() {
   return { Tensor, loadAndCompile, deleted, loadLiteRt: async () => {} };
 }
 
+test("makeLiteRtHost reports the last dimension a compiled model declares for an input", async () => {
+  const lrt = fakeLiteRt();
+  const tiled = { name: "audio", shape: [30, 1, 1, 16080] };
+  const { host } = makeLiteRtHost({
+    accelerator: "wasm",
+    loadAndCompile: async () => ({ getInputDetails: () => [tiled] }),
+    Tensor: lrt.Tensor,
+    readModelSource: async (s) => s,
+  });
+  await host.createSessionFromBytes(new Uint8Array([1]), "uhm.tflite");
+  assert.equal(host.inputWidth("audio", "uhm.tflite"), 16080);
+  assert.equal(host.inputWidth("missing", "uhm.tflite"), 0, "an input the model does not declare");
+  tiled.shape = [1, -1];
+  assert.equal(host.inputWidth("audio", "uhm.tflite"), 0, "a dynamic dimension is not a width");
+});
+
 test("makeLiteRtHost creates a session and marshals + frees tensors", async () => {
   const lrt = fakeLiteRt();
   const { host } = makeLiteRtHost({
@@ -266,4 +282,22 @@ test("makeLiteRtHost frees an instance's models on release, never another's, and
   await host.run({}, "h2/face_detect.tflite");
   release("h2/");
   assert.deepEqual(freed, [1, 2]);
+});
+
+// LiteRT.js JS next to a runtime from another version fails every model call,
+// so the default runtime and every package's @litertjs/core range name one version.
+test("the default LiteRT.js runtime is the version every package pins", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const { LITERT_VERSION, browserWasmDir } = await import("../src/litert.js");
+  const root = new URL("../../", import.meta.url);
+  const manifests = ["js/package.json", ...readdirSync(new URL("packages/", root)).map((d) => `packages/${d}/package.json`)];
+  for (const file of manifests) {
+    let pkg;
+    try { pkg = JSON.parse(readFileSync(new URL(file, root), "utf8")); } catch { continue; }
+    for (const field of ["peerDependencies", "devDependencies", "dependencies"]) {
+      const range = pkg[field]?.["@litertjs/core"];
+      if (range !== undefined) assert.equal(range, LITERT_VERSION, `${file} ${field}`);
+    }
+  }
+  assert.equal(await browserWasmDir(), `https://cdn.jsdelivr.net/npm/@litertjs/core@${LITERT_VERSION}/wasm/`);
 });

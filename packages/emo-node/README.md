@@ -52,7 +52,7 @@ To self-host or run fully offline, skip the Hugging Face download:
 Browser-build-only options:
 
 - `litert`: a bring-your-own `@litertjs/core` module.
-- `litertWasmDir`: URL or path to the LiteRT.js Wasm directory.
+- `litertWasmDir`: URL or path to the LiteRT.js Wasm directory. Serve the `wasm/` files from the `@litertjs/core` version you install, under a path that names that version, so a cache never pairs them with another version's JS.
 - `accelerator`: one of `"wasm"`, `"webgpu"`, or `"webnn"`.
 
 ## Bundlers and SSR
