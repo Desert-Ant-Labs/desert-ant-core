@@ -68,9 +68,8 @@ mise run test:android
 ```
 
 That task also runs the core's plain JVM and Robolectric tests. The focused
-runtime matrix and its preparation commands are described in
-[Android SDK verification](android-verification.md). Keep that matrix as the
-compatibility gate; Robolectric complements it.
+runtime checks and their preparation commands are described in
+[Android SDK verification](android-verification.md). Full CI runs use those runtime checks as the compatibility gate.
 
 ## Published artifacts and version alignment
 
@@ -81,10 +80,9 @@ compiler, runs Tongue on a plain JVM, and checks that an older model request
 aligns without an explicit BOM import.
 
 The Android compatibility workflow stages three consumer APK pairs with
-`mise run test:android-prepare`. On API 31 in the prepare job and on API 24 and
-37 in full runs, it constructs Emo from matching artifacts, forces an older
-core, and substitutes a pre-handshake native library into a current AAR. This smoke test needs no model weights or network
-access on the device. CI stages only the emulator ABI for these APKs. To run
+`mise run test:android-prepare`. Full runs test APIs 24 and 37. The tests construct Emo from matching artifacts, force an older core, and substitute a pre-handshake native library into a current AAR. CI also installs the minified
+release app and creates every model in it (see [R8 and the minified consumer](android-verification.md#r8-and-the-minified-consumer)).
+These smoke tests need no model weights or network access on the device. CI stages only the emulator ABI for these APKs. To run
 the smoke test on a connected Android target:
 
 ```sh
