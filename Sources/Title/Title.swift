@@ -66,14 +66,10 @@ public actor Titles {
     /// No rules block. Rules shape the teacher's output and therefore the targets; a student
     /// that has learned the mapping does not need them recited, and reciting them costs prompt
     /// tokens on every call. The teacher's prompt lives in `title-training/python/gen_cards.py`.
-    static let prompt = """
-        Write a factual title (3-8 words) and a 1-2 sentence description for this passage.\
-        Be specific enough to identify this passage. No emoji, no hashtags, no hype.\
-        Write in the same language as the passage.
-
-        PASSAGE:
-        {clip}
-        """
+    static let prompt =
+        "Write a factual title (3-8 words) and a 1-2 sentence description for this passage. " +
+        "Be specific enough to identify this passage. No emoji, no hashtags, no hype. " +
+        "Write in the same language as the passage.\n\nPASSAGE:\n{clip}"
 
     #if MLX
     private let model: ModelContainer

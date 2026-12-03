@@ -96,7 +96,7 @@ import Testing
     @Test func wrapsOneUserMessageInTheGraniteTemplate() {
         #expect(Titles.androidPrompt("Café") == """
             <|start_of_role|>system<|end_of_role|>You are a helpful assistant. Please ensure responses are professional, accurate, and safe.<|end_of_text|>
-            <|start_of_role|>user<|end_of_role|>Write a factual title (3-8 words) and a 1-2 sentence description for this passage.Be specific enough to identify this passage. No emoji, no hashtags, no hype.Write in the same language as the passage.
+            <|start_of_role|>user<|end_of_role|>Write a factual title (3-8 words) and a 1-2 sentence description for this passage. Be specific enough to identify this passage. No emoji, no hashtags, no hype. Write in the same language as the passage.
 
             PASSAGE:
             Café<|end_of_text|>
