@@ -51,38 +51,34 @@ public enum ParallelRuns {
     /// Items may complete in any order. A caller that needs ordering should
     /// write into a preallocated slot per index.
     ///
-    /// An item is handed to the session whose turn it is, and only while that
-    /// session holds fewer than its `depth`, so a session that serializes never
-    /// sees two runs at once at its default depth.
+    /// Every session starts with `depth` items, and each completion hands the
+    /// next item to the session that just freed a slot. A session never holds
+    /// more than its `depth`, so one that serializes never sees two runs at
+    /// once, and a slow session simply asks for items less often than a fast
+    /// one instead of being dealt a fixed share up front.
     public static func run(
         count: Int,
         sessions: [any InferenceSession],
         body: @escaping @Sendable (Int, any InferenceSession) async throws -> Void
     ) async throws {
         guard count > 0, !sessions.isEmpty else { return }
-        // Per session, since depth is a property of the backend behind each one.
-        let capacity = sessions.map { depth(perSession: $0) }
         try await withThrowingTaskGroup(of: Int.self) { group in
-            var issued = 0
-            var running = 0
-            var inFlight = [Int](repeating: 0, count: sessions.count)
-            while issued < count || running > 0 {
-                // Item n waits for its own session's slot, never any slot in the pool.
-                while issued < count, inFlight[issued % sessions.count] < capacity[issued % sessions.count] {
-                    let item = issued
-                    let index = item % sessions.count
-                    let session = sessions[index]
-                    inFlight[index] += 1
-                    group.addTask {
-                        try await body(item, session)
-                        return index
-                    }
-                    issued += 1
-                    running += 1
+            var next = 0
+            func issue(to index: Int) {
+                guard next < count else { return }
+                let item = next
+                next += 1
+                let session = sessions[index]
+                group.addTask {
+                    try await body(item, session)
+                    return index
                 }
-                guard let finished = try await group.next() else { break }
-                inFlight[finished] -= 1
-                running -= 1
+            }
+            for index in sessions.indices {
+                for _ in 0..<depth(perSession: sessions[index]) { issue(to: index) }
+            }
+            while let freed = try await group.next() {
+                issue(to: freed)
             }
         }
     }

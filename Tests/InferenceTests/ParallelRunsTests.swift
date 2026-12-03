@@ -65,12 +65,15 @@ private func drive(_ sessions: [Session], count: Int) async throws {
     #expect(session.peak == 1)
 }
 
-@Test func aPoolSpreadsTheWorkEvenly() async throws {
+@Test func aPoolHandsOutEveryItemOnceInOrder() async throws {
+    // Items go out first in, first out, to whichever session frees a slot, so
+    // the share per session is not fixed; what holds is that each session
+    // starts with an item, sees its items in order, and never two at once.
     let pool = (0..<4).map { _ in Session(concurrent: false) }
     try await drive(pool, count: 16)
-    for (index, session) in pool.enumerated() {
-        #expect(session.seen == Array(stride(from: index, to: 16, by: 4)))
-    }
+    #expect(pool.map { $0.seen.first } == [0, 1, 2, 3])
+    #expect(pool.allSatisfy { $0.seen == $0.seen.sorted() })
+    #expect(pool.flatMap { $0.seen }.sorted() == Array(0..<16))
     #expect(pool.allSatisfy { $0.peak == 1 })
 }
 
@@ -81,6 +84,21 @@ private func drive(_ sessions: [Session], count: Int) async throws {
     try await drive(pool, count: 16)
     #expect(pool[0].peak == 1, "a locked session must never run two at once")
     #expect(pool.flatMap { $0.seen }.sorted() == Array(0..<16), "and every item still ran once")
+}
+
+@Test(.timeLimit(.minutes(1))) func aBusySessionDoesNotHoldBackTheNextItem() async throws {
+    // Item 0 holds session 0 until the last item starts. Dealt round robin,
+    // item 2 waits behind it, the last item never starts, and the limit fails
+    // the test.
+    let pool = (0..<2).map { _ in Session(concurrent: false) }
+    let (gate, open) = AsyncStream<Void>.makeStream()
+    try await ParallelRuns.run(count: 4, sessions: pool) { item, session in
+        (session as! Session).note(item)
+        if item == 0 { for await _ in gate {} }
+        if item == 3 { open.finish() }
+    }
+    #expect(pool[0].seen == [0])
+    #expect(pool[1].seen == [1, 2, 3])
 }
 
 @Test func nothingToRunIsNotAnError() async throws {
