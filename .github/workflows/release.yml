@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       - id: gate
         run: |
           set -euo pipefail
@@ -140,7 +140,7 @@ jobs:
           exit 1
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # v7 is the newest floating major tag this action publishes (its later
       # releases ship no vN alias), and it already runs on node24.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
@@ -220,7 +220,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           # uv only unpacks a wheel here; there is no uv.lock or
@@ -264,7 +264,7 @@ jobs:
           sudo docker image prune --all --force || true
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           # uv only unpacks a wheel here; there is no uv.lock or
@@ -328,7 +328,7 @@ jobs:
           fetch-depth: 0 # the notes list the commits since the previous tag
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       - env:
           GH_TOKEN: ${{ github.token }}
         run: mise run publish:github

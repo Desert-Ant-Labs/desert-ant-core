@@ -49,7 +49,7 @@ jobs:
           fetch-depth: 0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       - name: Check commit attribution
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -109,7 +109,7 @@ jobs:
           xcode-version: 26.6
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
 
       # No model artifact is committed, so the model-backed suites download the
       # pinned revision on a cold cache. Cache the store so that happens once
@@ -180,7 +180,7 @@ jobs:
           xcode-version: 26.6
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
 
       # test:ios pins DerivedData and the SPM clones to .build/ when $CI is set,
       # so these caches turn the simulator build into an incremental one.
@@ -238,7 +238,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # v7 is the newest floating major tag this action publishes (its later
       # releases ship no vN alias), and it already runs on node24.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
@@ -291,7 +291,7 @@ jobs:
           exit 1
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # One shared set (~1.3 GB, mostly the Swift toolchain), saved by js-browser.
       - name: Cache mise tool installs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -349,7 +349,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # The Swift toolchain, node and binaryen are pinned in the task headers,
       # not mise.toml, so mise-action's own cache never covers them and mise
       # re-extracts them on every run. The download is seconds; the damage is
@@ -489,7 +489,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # Restore only: js-browser saves both of these.
       - name: Cache mise tool installs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -522,7 +522,7 @@ jobs:
           df -h /
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
-          version: 2026.9.2
+          version: 2026.11.14
       # Same reasoning as js-browser's mise install cache: keep the pinned
       # toolchains' mtimes stable so SwiftPM's fingerprints survive across runs.
       # Restore only: js-browser saves the shared set.
@@ -754,7 +754,7 @@ jobs:
         run: |
           $env:Path = "$PWD\Vendor\litert\lib\windows-x64;$env:Path"
           $log = "test-license.log"
-          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
+          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests|StorageTests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Path $log -Pattern 'Test run with [1-9]' -Quiet)) {
             Write-Host "::error::the license suites discovered no tests, so this run proves nothing"
