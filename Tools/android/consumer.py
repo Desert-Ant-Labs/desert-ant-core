@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -13,6 +14,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 GROUP = "ai.desertant"
 NAMESPACE = {"m": "http://maven.apache.org/POM/4.0.0"}
 APP = "ai.desertant.consumer.handshake"
+# The minified fixture app, which instruments itself (SmokeInstrumentation).
+SMOKE_APP = "ai.desertant.consumer"
 
 
 def artifact(repo, module, version, extension):
@@ -107,6 +110,19 @@ def older_platform(repo, version, older):
             artifact(repo, name, older, "aar").hardlink_to(source)
 
 
+def smoke_passed(output, models):
+    """`am instrument` exits 0 whatever happened, so read what SmokeInstrumentation reported.
+
+    Raw mode (-r) is what prints the result code, on every API level. The app
+    reports which models it created, and every model the build was given has to
+    be among them: a model nobody creates would otherwise pass unnoticed.
+    """
+    match = re.search(r"SMOKE OK: created ([^\r\n]*)", output)
+    if not match or "INSTRUMENTATION_CODE: -1" not in output:
+        return False
+    return set(models) <= {name.strip() for name in match[1].split(",")}
+
+
 def run(prepared, serial, results):
     version = (prepared / "version").read_text().strip()
     cases = {
@@ -114,6 +130,7 @@ def run(prepared, serial, results):
         "legacy-core": f"model artifact {version}, core (version unavailable)",
         "stale-native": f"native library (version unavailable), core {version}",
     }
+    models = (prepared / "models").read_text().split()
     results.mkdir(parents=True, exist_ok=True)
     adb = [shutil.which("adb") or "adb", "-s", serial]
     for name, expected in cases.items():
@@ -131,6 +148,17 @@ def run(prepared, serial, results):
         if result.returncode != 0 or "OK (1 test)" not in output:
             raise RuntimeError(f"Consumer handshake failed for {name}:\n{output}")
         print(f"Consumer handshake passed for {name}")
+
+    # The minified release app: R8 ran over every SDK, and native code still
+    # has to find what it looks up by name.
+    subprocess.run(adb + ["install", "-r", "-t", str(prepared / "minified" / "app.apk")], check=True, timeout=300)
+    result = subprocess.run(adb + ["shell", "am", "instrument", "-w", "-r", SMOKE_APP + "/.SmokeInstrumentation"],
+                            capture_output=True, text=True, timeout=300)
+    output = result.stdout + result.stderr
+    (results / "consumer-minified.txt").write_text(output)
+    if result.returncode != 0 or not smoke_passed(output, models):
+        raise RuntimeError(f"Minified consumer smoke failed:\n{output}")
+    print("Minified consumer smoke passed")
 
 
 def main():

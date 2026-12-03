@@ -121,7 +121,7 @@ class LicenseOnLoadTest {
         assertTrue("object DesertAntNative" in native)
         assertTrue("    @JvmStatic\n    fun apiKey(): ByteArray =" in native)
         val rules = File("../../kotlin/consumer-rules.pro").readText()
-        assertTrue("-keep class ai.desertant.DesertAntNative { public static *; }" in rules)
+        assertTrue("-keep class ai.desertant.DesertAntNative { public static <methods>; }" in rules)
         assertNull(Tongue::class.java.classLoader.getResource("META-INF/proguard/tongue.pro"))
     }
 

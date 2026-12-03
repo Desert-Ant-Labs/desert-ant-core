@@ -26,6 +26,14 @@ val licenseStateDir = layout.buildDirectory.dir("license-state").get().asFile.pa
 tasks.test {
     environment("DAL_LICENSE_ENDPOINT", deadLicenseEndpoint)
     environment("DAL_STATE_DIR", licenseStateDir)
+    // Tests read these from outside the module, so a change to one must rerun them.
+    listOf(
+        "kotlin/consumer-rules.pro",
+        "kotlin/src/main/kotlin/ai/desertant/DesertAntNative.kt",
+        "Sources/Tongue/Catalog.swift",
+        "Tests/UsageTests/Resources/license_vectors.json",
+        "VERSION",
+    ).forEach { inputs.file(rootProject.file(it)).withPathSensitivity(PathSensitivity.RELATIVE) }
 }
 
 tasks.register<JavaExec>("goldenVectors") {

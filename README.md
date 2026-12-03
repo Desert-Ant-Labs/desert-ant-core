@@ -69,7 +69,7 @@ On Apple platforms, the Swift package requires iOS 18+, macOS 15+, tvOS 18+, vis
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
 ```
 
 Then add a product for each model you use, such as `Emo`. Your app includes only the models you add.
@@ -89,7 +89,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("ai.desertant:bom:6.0.0"))
+    implementation(platform("ai.desertant:bom:6.0.1"))
     implementation("ai.desertant:emo")
     implementation("ai.desertant:redact")
     implementation("ai.desertant:clear")
@@ -118,6 +118,16 @@ or native libraries if the versions in your build file already agree.
 Models that benefit from it run on the GPU, through the LiteRT GPU accelerator `ai.desertant:core` ships, and fall back to the CPU where the device has no usable GPU. On an emulator they always run on the CPU. Keep `libLiteRtClGlAccelerator.so` in your APK: excluding it leaves every device on the CPU.
 
 Two optional calls help with debugging, and nothing needs them to run a model. `DesertAnt.recentRuns()` lists the last 256 model calls in the process, in memory only, with the processors each one ran on (CPU, GPU, or both when LiteRT splits a graph). `DesertAnt.checkHealth(context)` returns a message for each setup problem it finds, or an empty list, and logs each one: a missing LiteRT library or GPU accelerator for the device's ABI, a model library built for another ABI, no API key, or no INTERNET permission.
+
+### R8 and ProGuard
+
+You do not need keep rules of your own. `ai.desertant:core`, which every model
+brings, ships consumer rules that R8 and ProGuard apply on their own. They keep
+only what the native libraries look up by name: the host callbacks in
+`ai.desertant.DesertAntNative` and each model's JNI bridge class. The rest of the
+SDKs is shrunk, optimized and renamed like any other dependency. Our CI builds a
+minified app against the SDKs, with R8 in full mode, resource shrinking and no
+rules beyond these, and runs it on an emulator.
 
 ## JavaScript and TypeScript
 
@@ -174,7 +184,7 @@ The SDK downloads each model from [Hugging Face](https://huggingface.co/desert-a
 Our Hugging Face repos use [Xet](https://huggingface.co/docs/hub/en/xet/index) storage, which splits each file into deduplicated chunks that download in parallel instead of as one stream. On Apple platforms, the Swift package can download through Xet when you turn on a package trait:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.0",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1",
         traits: ["Xet"])
 ```
 
