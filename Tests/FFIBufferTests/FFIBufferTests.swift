@@ -26,6 +26,25 @@ struct FFIBufferTests {
         #expect(r.f32Array() == values)
     }
 
+    @Test func floatArrayIsBigEndianAndLeavesTheCursorAfterIt() {
+        var w = FFIWriter()
+        w.f32Array([1, -2])
+        w.u32(7)
+        #expect(w.bytes == [0, 0, 0, 2, 0x3F, 0x80, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 7])
+        var r = FFIReader(w.bytes)
+        #expect(r.f32Array() == [1, -2])
+        #expect(r.u32() == 7)
+        #expect(r.isAtEnd)
+    }
+
+    @Test func floatArrayKeepsEveryBitPattern() {
+        let patterns: [UInt32] = [0x0000_0000, 0x8000_0000, 0x7FC0_0001, 0xFFFF_FFFF, 0x0000_0001, 0x7F80_0000]
+        var w = FFIWriter()
+        w.f32Array(patterns.map { Float(bitPattern: $0) })
+        var r = FFIReader(w.bytes)
+        #expect(r.f32Array().map(\.bitPattern) == patterns)
+    }
+
     @Test func lengthPrefixedReaderMatchesEmit() throws {
         var w = FFIWriter()
         w.u32(7)

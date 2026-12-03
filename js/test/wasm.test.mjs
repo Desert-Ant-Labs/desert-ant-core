@@ -38,6 +38,7 @@ test("browserSetup instantiates with the host imports and returns both halves", 
   assert.equal(core.exports, exports);
   assert.equal(typeof core.installHost, "function");
   assert.equal(typeof supplied.dalModelHost.run, "function");
+  assert.equal(typeof supplied.dalModelHost.inputWidth, "function");
   assert.equal(typeof supplied.dalModelHost.createSessionFromPath, "function");
   assert.equal(typeof supplied.dalModelHost.createSessionFromBytes, "function");
 });

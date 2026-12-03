@@ -551,7 +551,9 @@ class FfiWriter {
      *  portable audio payload, matching Swift's `FFIWriter.f32Array`. */
     fun floats(values: FloatArray): FfiWriter = apply {
         data.writeInt(values.size)
-        for (v in values) data.writeFloat(v)
+        val buffer = java.nio.ByteBuffer.allocate(values.size * 4)
+        buffer.asFloatBuffer().put(values)
+        data.write(buffer.array())
     }
 
     /** Append a uint32 UTF-8 byte count, then the UTF-8 bytes. */

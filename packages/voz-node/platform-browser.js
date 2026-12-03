@@ -26,6 +26,7 @@ const imports = {
   dalModelHost: {
     createSessionFromPath: unreachable,
     createSessionFromBytes: unreachable,
+    inputWidth: () => 0,
     run: unreachable,
     runSignature: unreachable,
   },

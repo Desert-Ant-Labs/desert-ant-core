@@ -27,6 +27,13 @@ public final class JSInferenceSession: InferenceSession, @unchecked Sendable {
         self.signature = signature
     }
 
+    /// What the host's compiled model declares for `name`'s last dimension. A host that predates the method
+    /// (or a model with a dynamic dimension) reports nothing, which callers read as "the whole window".
+    public func inputWidth(_ name: String) -> Int? {
+        guard let width = try? dalModelHost.inputWidth(name, model), width > 0 else { return nil }
+        return width
+    }
+
     public func run(inputs: [String: Tensor], outputs: [String], deviceId: String?) async throws -> [Tensor] {
         let feeds = inputs.mapValues {
             HostTensor(data: JSUint8Array($0.bytes), dims: $0.shape, type: $0.element.rawValue)

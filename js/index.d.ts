@@ -58,6 +58,8 @@ export interface ModelHost {
   /** `name` keys the compiled model: the artifact's file name, or `""` for the one the page compiled. */
   createSessionFromPath(path: string, name: string): Promise<void>;
   createSessionFromBytes(bytes: Uint8Array, name: string): Promise<void>;
+  /** The last dimension the compiled model declares for `input`, or 0 when it declares none. */
+  inputWidth(input: string, name: string): number;
   run(inputs: Record<string, HostTensor>, name: string): Promise<Record<string, HostTensor>>;
   runSignature(signature: string, inputs: Record<string, HostTensor>, name: string): Promise<Record<string, HostTensor>>;
 }
