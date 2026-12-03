@@ -213,8 +213,8 @@ public struct ModelStore: Sendable {
             let dest = filePath(model, e.path)
             // Skip a file already present and matching its LFS hash (resumes a
             // partial prior run without re-downloading verified LFS files).
-            if let expected = e.sha256, fs.exists(dest), let data = try? fs.read(dest),
-               SHA256.hexDigest(data) == expected {
+            if let expected = e.sha256, fs.size(dest) == e.size, let d = try? fs.digest(dest),
+               d.sha256 == expected {
                 completedBytes += e.size
                 manifest.append(.init(path: e.path, size: e.size, sha256: expected))
                 report(completedBytes)
@@ -317,8 +317,7 @@ public struct ModelStore: Sendable {
             fs.remove(part)
             throw ModelStoreError.integrityCheckFailed("\(e.path): size \(actual) != \(e.size)")
         }
-        let bytes = try fs.read(part)
-        let sha = SHA256.hexDigest(bytes)
+        let sha = try fs.digest(part).sha256
         if let expected = e.sha256, sha != expected {
             fs.remove(part)
             throw ModelStoreError.integrityCheckFailed("\(e.path): sha256 mismatch")

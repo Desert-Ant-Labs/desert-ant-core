@@ -78,6 +78,28 @@ final class SessionTransport: ModelTransport, @unchecked Sendable {
     func finishDownloads() async { lock.withLock { finishes += 1 } }
 }
 
+/// Records every whole-file read, so a test can prove a weight file was hashed without one.
+final class ReadRecordingFileSystem: FileSystem, @unchecked Sendable {
+    private let inner = FoundationFileSystem()
+    private let lock = NSLock()
+    private var paths: [String] = []
+    var reads: [String] { lock.withLock { paths } }
+
+    func read(_ path: String) throws -> [UInt8] {
+        lock.withLock { paths.append(path) }
+        return try inner.read(path)
+    }
+    func digest(_ path: String) throws -> (size: Int64, sha256: String) { try inner.digest(path) }
+    func exists(_ path: String) -> Bool { inner.exists(path) }
+    func size(_ path: String) -> Int64? { inner.size(path) }
+    func write(_ path: String, _ bytes: [UInt8]) throws { try inner.write(path, bytes) }
+    func makeDirectory(_ path: String) throws { try inner.makeDirectory(path) }
+    func move(_ from: String, to: String) throws { try inner.move(from, to: to) }
+    func remove(_ path: String) { inner.remove(path) }
+    func defaultCacheRoot() -> String { inner.defaultCacheRoot() }
+    func listDirectory(_ path: String) -> [String] { inner.listDirectory(path) }
+}
+
 final class LockedDouble: @unchecked Sendable {
     private let lock = NSLock(); private var value = 0.0
     func set(_ v: Double) { lock.withLock { value = v } }
@@ -333,6 +355,23 @@ final class ModelStoreTests {
         try await s.download(m)
         #expect(t.downloadCount == 2)  // re-fetched
         #expect(s.isDownloaded(m))
+    }
+
+    @Test func downloadAndResumeHashWithoutReadingTheFileWhole() async throws {
+        let t = MockTransport(["redact.tflite": [UInt8](repeating: 0x5, count: 4096)])
+        let fs = ReadRecordingFileSystem()
+        let s = store(t, fs)
+        let m = model(["redact.tflite"])
+        try await s.download(m)
+
+        // Without its manifest the download is unfinished: the next one takes the resume path.
+        let manifest = s.location(of: m) + "/" + ModelStore.metadataDirectory + "/manifest"
+        try FileManager.default.removeItem(atPath: manifest)
+        try await s.download(m)
+
+        #expect(t.downloadCount == 1)
+        #expect(s.isDownloaded(m))
+        #expect(fs.reads.allSatisfy { $0 == manifest }, "read whole: \(fs.reads)")
     }
 
     @Test func sizeMismatchIsRejected() async throws {
