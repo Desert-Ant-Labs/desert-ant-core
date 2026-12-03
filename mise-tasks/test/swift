@@ -21,6 +21,11 @@ if [ "${usage_model:-all}" != all ]; then
 fi
 
 dal_vendor_litert
+dal_vendor_litert_lm
+title_flags=()
+if [ "$(dal_host_os)" = linux ]; then
+    title_flags=(-Xcc "-I$PWD/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")
+fi
 dal_drop_stale_archives .build-host
 # Own port: the umbrella `test` runs this and test:wasi in parallel, and both
 # start an echo server. The suites read DAL_ECHO_PORT (8199 when unset).
@@ -108,7 +113,8 @@ elif [ "$(dal_host_os)" = windows ]; then
     fi
 else
     litert=$(dal_litert_dir)
-    LD_LIBRARY_PATH="$litert${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    litert_lm=$(dal_litert_lm_dir)
+    LD_LIBRARY_PATH="$litert${litert_lm:+:$litert_lm}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         swift test --scratch-path .build-host -c release --disable-xctest \
-        ${filter[@]+"${filter[@]}"} -Xlinker "-L$litert"
+        ${filter[@]+"${filter[@]}"} -Xlinker "-L$litert" ${title_flags[@]+"${title_flags[@]}"}
 fi

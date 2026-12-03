@@ -212,6 +212,40 @@ public actor Titles {
     }
     #endif
 
+    #if os(Linux)
+    private let liteRT: LiteRTTitle
+    private let maxTokens: Int
+
+    /// - Parameters:
+    ///   - directory: a model folder with the files ``TitleModel/files`` declares for Linux.
+    ///     It must contain `litert/title.litertlm`.
+    ///   - maxTokens: two short lines. The cap stops a degenerate run decoding forever.
+    public init(directory: URL, maxTokens: Int = 96) async throws {
+        self.liteRT = try LiteRTTitle(path: directory.appendingPathComponent(TitleModel.liteRTBundle).path)
+        self.maxTokens = maxTokens
+    }
+
+    /// A title and description for any passage of text.
+    public func describe(_ text: String) async throws -> Card {
+        try liteRT.describe(text, maxTokens: maxTokens)
+    }
+
+    /// A card for one clip.
+    public func card(for clip: Clip) async throws -> Card {
+        try await describe(clip.text)
+    }
+
+    /// Cards for many clips, index-aligned with the input.
+    public func cards(for clips: [Clip]) async throws -> [Card] {
+        var out: [Card] = []
+        out.reserveCapacity(clips.count)
+        for clip in clips {
+            out.append(try await card(for: clip))
+        }
+        return out
+    }
+    #endif
+
     /// Pull TITLE/DESC out of the reply.
     ///
     /// Tolerant by design: a card model that drifts off format should degrade to a usable title

@@ -3,7 +3,7 @@ import DesertAnt
 /// The title model: a short factual title and a one- to two-sentence description
 /// for a passage of text.
 ///
-/// Title runs on MLX on Apple and LiteRT-LM on Android. Writing a title
+/// Title runs on MLX on Apple and LiteRT-LM on Android and Linux. Writing a title
 /// is short autoregressive decode, which the Neural Engine is bandwidth-bound for. Benchmarked
 /// in commit `8e97532`: `CPU_AND_NE` could not build an execution plan from `model.mil`
 /// (error -14), and Core ML's best showing (CPU) was 213 ms to first token against MLX's
@@ -50,11 +50,15 @@ public enum TitleModel: ModelDeclaration {
         .apple: [weights, weightsIndex, config, generationConfig,
                  tokenizer, tokenizerConfig, chatTemplate],
         .android: [liteRTBundle],
+        .linux: [liteRTBundle],
     ]
 
     /// The weights are what the shared declaration considers *the* model, though MLX loads the
     /// whole directory rather than one file.
     public static func artifact(for platform: ModelPlatform) -> String {
-        platform == .android ? liteRTBundle : weights
+        switch platform {
+        case .android, .linux: liteRTBundle
+        default: weights
+        }
     }
 }

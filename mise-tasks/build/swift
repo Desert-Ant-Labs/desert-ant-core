@@ -23,6 +23,12 @@ dal_require_swift_packages
 dal_vendor_litert
 # Sets `litert_flags`: -L on Linux, /LIBPATH: on Windows, empty on Apple.
 eval "$(dal_litert_link_flags)"
+# Title's C bridge includes engine.h from the same LiteRT-LM archive on Linux.
+title_flags=()
+if [ "$(dal_host_os)" = linux ]; then
+    dal_vendor_litert_lm
+    title_flags=(-Xcc "-I$PWD/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")
+fi
 # ONNX Runtime is Windows-only (the NPU execution providers live there);
 # `onnx_flags` is empty everywhere else.
 dal_vendor_onnxruntime
@@ -51,9 +57,10 @@ if [ "${usage_model:-all}" = all ]; then
             swift build --scratch-path .build-mlx -c release --traits MLX --target Title
         fi
     else
-        # MLX has no Linux or Windows port; `Title` is only its stub here.
+        # Title runs through LiteRT-LM instead of MLX here; the rest of the
+        # package already runs through LiteRT.
         swift build --scratch-path .build-host -c release \
-            --explicit-target-dependency-import-check error ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
+            --explicit-target-dependency-import-check error ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"} ${title_flags[@]+"${title_flags[@]}"}
     fi
 else
 for model in $(dal_select "$usage_model"); do
@@ -71,9 +78,7 @@ for model in $(dal_select "$usage_model"); do
         swift build --scratch-path "$model_scratch" -c release ${arch_flags[@]+"${arch_flags[@]}"} \
             ${traits[@]+"${traits[@]}"} --target "$product"
     else
-        # MLX has no Linux or Windows port; `Title` never enters the graph here.
-        [ "$product" = Title ] && { echo "skip: MLX is Apple-only"; continue; }
-        swift build --scratch-path .build-host -c release --target "$product" ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
+        swift build --scratch-path .build-host -c release --target "$product" ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"} ${title_flags[@]+"${title_flags[@]}"}
     fi
 done
 fi

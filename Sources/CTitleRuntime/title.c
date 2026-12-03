@@ -1,6 +1,6 @@
 #include "CTitleRuntime.h"
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__linux__)
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>

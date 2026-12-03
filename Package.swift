@@ -259,10 +259,10 @@ let models: [ModelPackage] = [
         ]
     ),
 ] + [
-    // Title uses MLX through the Apple trait, and LiteRT-LM only on Android.
+    // Title uses MLX through the Apple trait, and LiteRT-LM on Android and Linux.
     ModelPackage(name: "Title",
                  dependencies: [.byName(name: "Transcript"),
-                                .target(name: "CTitleRuntime", condition: .when(platforms: [.android]))]
+                                .target(name: "CTitleRuntime", condition: .when(platforms: [.android, .linux]))]
                      + mlxProducts,
                  web: false,
                  nodeLibrary: false),
@@ -423,7 +423,7 @@ let modelTestTargets: [Target] = [
 }
 
 let libraryTargets: [Target] = [
-        .target(name: "CTitleRuntime", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.android]))]),
+        .target(name: "CTitleRuntime", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.android, .linux]))]),
         .target(
             name: "DesertAnt",
             dependencies: [
