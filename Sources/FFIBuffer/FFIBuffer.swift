@@ -63,7 +63,18 @@ public struct FFIWriter: Sendable {
     /// cross the C ABI (host reads it with the matching `FfiReader`).
     public mutating func f32Array(_ values: [Float]) {
         u32(values.count)
-        for v in values { f32(v) }
+        // One pass into a buffer of the final size: appending four bytes per float is what made a
+        // 5 minute clip cost tens of milliseconds here.
+        let encoded = [UInt8](unsafeUninitializedCapacity: values.count * 4) { buffer, initialized in
+            guard let base = buffer.baseAddress else { return }
+            let raw = UnsafeMutableRawPointer(base)
+            for i in 0..<values.count {
+                raw.storeBytes(of: UInt32(truncatingIfNeeded: values[i].bitPattern).bigEndian,
+                               toByteOffset: i * 4, as: UInt32.self)
+            }
+            initialized = values.count * 4
+        }
+        bytes.append(contentsOf: encoded)
     }
 
     /// Append a uint32 UTF-8 byte count, then the UTF-8 bytes.
@@ -184,7 +195,19 @@ public struct FFIReader: Sendable {
     public mutating func f32Array() -> [Float] {
         let count = u32()
         guard count > 0, count <= remaining / 4 else { return [] }
-        return (0..<count).map { _ in f32() }
+        // Decode in place rather than through `f32()`, which slices four bytes per float: a 5 minute
+        // clip is 4.8 million of them.
+        let start = offset
+        offset += count * 4
+        return bytes.withUnsafeBytes { source in
+            [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
+                for i in 0..<count {
+                    let raw = source.loadUnaligned(fromByteOffset: start + i * 4, as: UInt32.self)
+                    buffer[i] = Float(bitPattern: UInt32(bigEndian: raw))
+                }
+                initialized = count
+            }
+        }
     }
 
     /// Read a length-prefixed UTF-8 string, or "" on underflow.

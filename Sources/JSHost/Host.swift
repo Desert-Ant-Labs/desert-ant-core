@@ -46,6 +46,11 @@ import JavaScriptKit
     /// Compile the model from its bytes (browser).
     @JSFunction public func createSessionFromBytes(_ bytes: JSUint8Array, _ name: String) async throws(JSException)
 
+    /// The last-dimension extent the compiled model declares for the input named `input`, or 0 when it
+    /// declares none. Synchronous: the model is compiled by the time a session asks. A model whose input
+    /// is narrower than its window (the Neural-Engine-style tiled graphs) is recognised by this.
+    @JSFunction public func inputWidth(_ input: String, _ name: String) throws(JSException) -> Int
+
     /// Run a compiled model over named input tensors, returning named outputs.
     @JSFunction public func run(
         _ inputs: [String: HostTensor], _ name: String

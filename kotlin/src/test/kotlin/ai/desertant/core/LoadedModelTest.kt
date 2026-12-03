@@ -22,6 +22,13 @@ class LoadedModelTest {
         assertFalse(r.hasRemaining())
     }
 
+    /** The same bytes Swift's `FFIWriter.f32Array` writes for [1, -2], so the two sides cannot drift. */
+    @Test fun floatArraysAreBigEndianOnTheWire() {
+        val bytes = FfiWriter().floats(floatArrayOf(1f, -2f)).done()
+        val expected = byteArrayOf(0, 0, 0, 2, 0x3F, 0x80.toByte(), 0, 0, 0xC0.toByte(), 0, 0, 0)
+        assertArrayEquals(expected, bytes)
+    }
+
     /** A field appended after a release has to read as absent, not as garbage,
      *  for a host built against the older schema. */
     @Test fun hasRemainingGuardsAnAppendedField() {
