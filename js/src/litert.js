@@ -100,6 +100,8 @@ export function makeModelHostSeam() {
         // synchronous throw across the bridge.
         createSessionFromPath: async (path, name) => live().createSessionFromPath(path, name),
         createSessionFromBytes: async (bytes, name) => live().createSessionFromBytes(bytes, name),
+        // Synchronous, as on the Swift side. A host without the method answers 0 ("not declared").
+        inputWidth: (input, name) => live().inputWidth?.(input, name) ?? 0,
         run: async (inputs, name) => live().run(inputs, name),
         runSignature: async (signature, inputs, name) => live().runSignature(signature, inputs, name),
       },
@@ -237,6 +239,13 @@ export function makeLiteRtHost({ accelerator = "wasm", loadAndCompile, Tensor, r
       // methods rather than one union, as the typed contract requires.
       createSessionFromPath: async (path, name) => compile(await readModelSource(path), name),
       createSessionFromBytes: async (bytes, name) => compile(await readModelSource(bytes), name),
+      // The last dimension the compiled model declares for `input`, 0 when it declares none.
+      inputWidth: (input, name) => {
+        const details = compiled(name).model.getInputDetails?.() ?? [];
+        const shape = details.find((d) => d.name === input)?.shape ?? [];
+        const width = shape.length ? Number(shape[shape.length - 1]) : 0;
+        return width > 0 ? width : 0;
+      },
       run: async (inputs, name) => runModel(inputs, name, (model, feeds) => model.run(feeds)),
       // A model with one graph per task: each run names its signature.
       runSignature: async (signature, inputs, name) =>
@@ -310,10 +319,15 @@ export async function browserSetup({ init }) {
   return { exports, installHost: seam.install };
 }
 
+/** The @litertjs/core version the default runtime comes from. The peer range
+ *  pins the same one: LiteRT.js JS next to a runtime from another version fails
+ *  every model call. */
+export const LITERT_VERSION = "2.6.0";
+
 /** Where LiteRT.js loads its Wasm runtime from in the browser: the jsDelivr
- *  mirror of the @litertjs/core package's wasm/ directory. */
+ *  mirror of the @litertjs/core package's wasm/ directory, at LITERT_VERSION. */
 export async function browserWasmDir() {
-  return "https://cdn.jsdelivr.net/npm/@litertjs/core/wasm/";
+  return `https://cdn.jsdelivr.net/npm/@litertjs/core@${LITERT_VERSION}/wasm/`;
 }
 
 /** In the browser the model "source" is already the model bytes. */
