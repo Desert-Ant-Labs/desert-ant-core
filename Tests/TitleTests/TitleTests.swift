@@ -80,11 +80,23 @@ import Testing
     }
 }
 
+@Suite struct TitleCatalogTests {
+    @Test func linuxUsesTheLiteRTBundle() {
+        #expect(TitleModel.files[.linux] == [TitleModel.liteRTBundle])
+        #expect(TitleModel.artifact(for: .linux) == TitleModel.liteRTBundle)
+    }
+
+    @Test func windowsUsesTheLiteRTBundle() {
+        #expect(TitleModel.files[.windows] == [TitleModel.liteRTBundle])
+        #expect(TitleModel.artifact(for: .windows) == TitleModel.liteRTBundle)
+    }
+}
+
 @Suite struct TitleAndroidPromptTests {
     @Test func wrapsOneUserMessageInTheGraniteTemplate() {
         #expect(Titles.androidPrompt("Café") == """
             <|start_of_role|>system<|end_of_role|>You are a helpful assistant. Please ensure responses are professional, accurate, and safe.<|end_of_text|>
-            <|start_of_role|>user<|end_of_role|>Write a factual title (3-8 words) and a 1-2 sentence description for this passage.Be specific enough to identify this passage. No emoji, no hashtags, no hype.Write in the same language as the passage.
+            <|start_of_role|>user<|end_of_role|>Write a factual title (3-8 words) and a 1-2 sentence description for this passage. Be specific enough to identify this passage. No emoji, no hashtags, no hype. Write in the same language as the passage.
 
             PASSAGE:
             Café<|end_of_text|>
@@ -119,3 +131,18 @@ import Testing
         #expect(fitted == Titles.androidPrompt(String(text.prefix(1_000))))
     }
 }
+
+#if os(Linux) || os(Windows)
+/// Opt-in: set `DAL_TITLE_TEST_MODEL` to a directory that holds
+/// `litert/title.litertlm`. The file is 364 MB, so CI does not download it.
+@Suite struct TitleLiteRTTests {
+    @Test func generatesACardFromTheLiteRTBundle() async throws {
+        guard let root = ProcessInfo.processInfo.environment["DAL_TITLE_TEST_MODEL"] else { return }
+        let titles = try await Titles(directory: URL(fileURLWithPath: root))
+        let card = try await titles.describe(
+            "The host built the LiteRT Title SDK and generated a card from the official bundle.")
+        #expect(!card.isEmpty)
+        #expect(!card.title.isEmpty)
+    }
+}
+#endif
