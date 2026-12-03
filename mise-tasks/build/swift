@@ -23,9 +23,9 @@ dal_require_swift_packages
 dal_vendor_litert
 # Sets `litert_flags`: -L on Linux, /LIBPATH: on Windows, empty on Apple.
 eval "$(dal_litert_link_flags)"
-# Title's C bridge includes engine.h from the same LiteRT-LM archive on Linux.
+# Title's C bridge includes engine.h from the same LiteRT-LM archive on Linux and Windows.
 title_flags=()
-if [ "$(dal_host_os)" = linux ]; then
+if [ "$(dal_host_os)" = linux ] || [ "$(dal_host_os)" = windows ]; then
     dal_vendor_litert_lm
     title_flags=(-Xcc "-I$PWD/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")
 fi

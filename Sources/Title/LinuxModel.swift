@@ -17,7 +17,7 @@ final class LiteRTTitle: @unchecked Sendable {
 
     init(path: String) throws {
         var error = [CChar](repeating: 0, count: 512)
-        guard let engine = dal_title_open(path, Self.contextTokens, &error, error.count) else {
+        guard let engine = dal_title_open(path, "cpu", Self.contextTokens, &error, error.count) else {
             throw InferenceError.sessionUnavailable(Self.message(error))
         }
         self.engine = engine

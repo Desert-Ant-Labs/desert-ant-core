@@ -7,7 +7,7 @@ On-device titles and descriptions: a short factual title and a one- to two-sente
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/title/tree/v0.2.0) |
 <!-- model:end -->
 
@@ -37,7 +37,7 @@ implementation("ai.desertant:title")
 
 ## Usage
 
-Title runs on the GPU through MLX on Apple platforms and on the CPU through LiteRT-LM on Android and Linux. Create one `Titles` and reuse it to keep the model loaded.
+Title runs on the GPU through MLX on Apple platforms and on the CPU through LiteRT-LM on Android, Linux, and Windows. Create one `Titles` and reuse it to keep the model loaded.
 
 ### Kotlin
 
@@ -95,9 +95,9 @@ We fine-tuned Title on transcript clips. Title also writes accurate cards for ne
 
 ## Files
 
-The Android SDK uses `litert/title.litertlm` (364 MB), which contains the int8 model, tokenizer, and stop-token metadata. The Linux Swift SDK uses the same bundle. LiteRT-LM writes its CPU weights cache beside the bundle. The bundle and cache used about 720 MB together on ARM64.
+The Android SDK uses `litert/title.litertlm` (364 MB), which contains the int8 model, tokenizer, and stop-token metadata. The Linux and Windows Swift SDKs use the same bundle. LiteRT-LM writes its CPU weights cache beside the bundle. The bundle and cache used about 720 MB together on ARM64.
 
-On Apple platforms, pass the whole MLX folder to `Titles(directory:)`. On Linux, pass a folder that contains `litert/title.litertlm`; `liblitert-lm.so` must sit beside the executable or on the loader path.
+On Apple platforms, pass the whole MLX folder to `Titles(directory:)`. On Linux and Windows, pass a folder that contains `litert/title.litertlm`; `liblitert-lm.so` on Linux or `litert-lm.dll` on Windows must sit beside the executable or on the loader path.
 
 | File | Contents |
 |---|---|

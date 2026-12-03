@@ -212,12 +212,12 @@ public actor Titles {
     }
     #endif
 
-    #if os(Linux)
+    #if os(Linux) || os(Windows)
     private let liteRT: LiteRTTitle
     private let maxTokens: Int
 
     /// - Parameters:
-    ///   - directory: a model folder with the files ``TitleModel/files`` declares for Linux.
+    ///   - directory: a model folder with the files ``TitleModel/files`` declares for Linux or Windows.
     ///     It must contain `litert/title.litertlm`.
     ///   - maxTokens: two short lines. The cap stops a degenerate run decoding forever.
     public init(directory: URL, maxTokens: Int = 96) async throws {

@@ -383,30 +383,43 @@ dal_vendor_litert() {
     return 0
 }
 
-# LiteRT-LM is the C API runtime Title uses on Android and Linux. Android's
-# build:android-natives extracts it into each AAR; Linux stages it beside the
-# binary, where CTitleRuntime's dlopen finds it. Both use this archive and pin.
+# LiteRT-LM is the C API runtime Title uses on Android, Linux, and Windows.
+# Android's build:android-natives extracts it into each AAR; Linux and Windows
+# stage it beside the binary, where CTitleRuntime loads it. All three use this
+# archive and pin.
 DAL_LITERT_LM_VERSION=0.19.1
 DAL_LITERT_LM_SHA=1d430d80eaf536f696a4922270ba55eb3d112189ac198c3066d487a45e3b4d4c
 
-# Vendor the Linux LiteRT-LM runtime into Vendor/litert-lm/lib/linux-<arch>.
-# Apple and Windows need nothing: Title runs on MLX or has no runtime there.
+# Vendor the Linux and Windows LiteRT-LM runtime. Apple needs nothing: Title
+# runs on MLX there.
 dal_vendor_litert_lm() {
-    local version="$DAL_LITERT_LM_VERSION" arch dest tmp archive
-    [ "$(dal_host_os)" = linux ] || return 0
-    case "$(uname -m)" in
-        x86_64 | amd64) arch=linux_x86_64; dest=Vendor/litert-lm/lib/linux-x64 ;;
-        aarch64 | arm64) arch=linux_arm64; dest=Vendor/litert-lm/lib/linux-arm64 ;;
-        *) echo "error: unsupported arch $(uname -m)" >&2; return 1 ;;
-    esac
-    if [ -f "$dest/liblitert-lm.so" ] && [ "$(cat "$dest/version" 2> /dev/null)" = "$version" ]; then
-        return 0
+    local version="$DAL_LITERT_LM_VERSION" arch dest bindest tmp archive host
+    host=$(dal_host_os)
+    [ "$host" = linux ] || [ "$host" = windows ] || return 0
+    if [ "$host" = windows ]; then
+        arch=windows_x86_64
+        dest=Vendor/litert-lm/lib/windows-x64
+        bindest=Vendor/litert-lm/bin/windows-x64
+        if [ -f "$dest/litert-lm.lib" ] && [ -f "$bindest/litert-lm.dll" ] \
+            && [ "$(cat "$dest/version" 2> /dev/null)" = "$version" ]; then
+            return 0
+        fi
+    else
+        case "$(uname -m)" in
+            x86_64 | amd64) arch=linux_x86_64; dest=Vendor/litert-lm/lib/linux-x64 ;;
+            aarch64 | arm64) arch=linux_arm64; dest=Vendor/litert-lm/lib/linux-arm64 ;;
+            *) echo "error: unsupported arch $(uname -m)" >&2; return 1 ;;
+        esac
+        if [ -f "$dest/liblitert-lm.so" ] && [ "$(cat "$dest/version" 2> /dev/null)" = "$version" ]; then
+            return 0
+        fi
     fi
     mkdir -p "$dest" "Vendor/litert-lm/$version"
+    [ -n "$bindest" ] && mkdir -p "$bindest"
     archive="Vendor/litert-lm/$version/litert_lm_c_api-1.0.0.zip"
     if [ ! -f "$archive" ]; then
         tmp=$(mktemp "$archive.download.XXXXXXXX")
-        echo "Fetching LiteRT-LM $version ($arch liblitert-lm.so, one-time)..." >&2
+        echo "Fetching LiteRT-LM $version ($arch runtime, one-time)..." >&2
         if ! curl -fSL --retry 3 -o "$tmp" \
             "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v$version/litert_lm_c_api-1.0.0.zip" \
             || ! printf '%s  %s\n' "$DAL_LITERT_LM_SHA" "$tmp" | sha256sum -c > /dev/null; then
@@ -416,18 +429,38 @@ dal_vendor_litert_lm() {
         mv "$tmp" "$archive"
     fi
     printf '%s  %s\n' "$DAL_LITERT_LM_SHA" "$archive" | sha256sum -c > /dev/null
-    unzip -qo "$archive" "lib/$arch/liblitert-lm.so" 'include/*' -d "Vendor/litert-lm/$version"
-    cp "Vendor/litert-lm/$version/lib/$arch/liblitert-lm.so" "$dest/liblitert-lm.so"
+    if [ "$host" = windows ]; then
+        if command -v unzip > /dev/null 2>&1; then
+            unzip -qo "$archive" "lib/$arch/bin/litert-lm.dll" "lib/$arch/lib/litert-lm.lib" 'include/*' \
+                -d "Vendor/litert-lm/$version"
+        elif command -v 7z > /dev/null 2>&1; then
+            7z x -y "-oVendor/litert-lm/$version" "$archive" \
+                "lib/$arch/bin/litert-lm.dll" "lib/$arch/lib/litert-lm.lib" 'include/*' > /dev/null
+        else
+            echo "error: unzip or 7z is required to unpack LiteRT-LM" >&2
+            return 1
+        fi
+        cp "Vendor/litert-lm/$version/lib/$arch/bin/litert-lm.dll" "$bindest/litert-lm.dll"
+        cp "Vendor/litert-lm/$version/lib/$arch/lib/litert-lm.lib" "$dest/litert-lm.lib"
+    else
+        unzip -qo "$archive" "lib/$arch/liblitert-lm.so" 'include/*' -d "Vendor/litert-lm/$version"
+        cp "Vendor/litert-lm/$version/lib/$arch/liblitert-lm.so" "$dest/liblitert-lm.so"
+    fi
     echo "$version" > "$dest/version"
 }
 
-# The vendored LiteRT-LM directory for this host (empty off Linux).
+# The vendored LiteRT-LM runtime directory for this host (empty on Apple).
 dal_litert_lm_dir() {
-    [ "$(dal_host_os)" = linux ] || return 0
-    case "$(uname -m)" in
-        x86_64 | amd64) echo "Vendor/litert-lm/lib/linux-x64" ;;
-        aarch64 | arm64) echo "Vendor/litert-lm/lib/linux-arm64" ;;
-        *) return 1 ;;
+    case "$(dal_host_os)" in
+        windows) echo "Vendor/litert-lm/bin/windows-x64" ;;
+        linux)
+            case "$(uname -m)" in
+                x86_64 | amd64) echo "Vendor/litert-lm/lib/linux-x64" ;;
+                aarch64 | arm64) echo "Vendor/litert-lm/lib/linux-arm64" ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 0 ;;
     esac
 }
 

@@ -85,6 +85,11 @@ import Testing
         #expect(TitleModel.files[.linux] == [TitleModel.liteRTBundle])
         #expect(TitleModel.artifact(for: .linux) == TitleModel.liteRTBundle)
     }
+
+    @Test func windowsUsesTheLiteRTBundle() {
+        #expect(TitleModel.files[.windows] == [TitleModel.liteRTBundle])
+        #expect(TitleModel.artifact(for: .windows) == TitleModel.liteRTBundle)
+    }
 }
 
 @Suite struct TitleAndroidPromptTests {
@@ -127,15 +132,15 @@ import Testing
     }
 }
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
 /// Opt-in: set `DAL_TITLE_TEST_MODEL` to a directory that holds
 /// `litert/title.litertlm`. The file is 364 MB, so CI does not download it.
-@Suite struct TitleLinuxTests {
+@Suite struct TitleLiteRTTests {
     @Test func generatesACardFromTheLiteRTBundle() async throws {
         guard let root = ProcessInfo.processInfo.environment["DAL_TITLE_TEST_MODEL"] else { return }
         let titles = try await Titles(directory: URL(fileURLWithPath: root))
         let card = try await titles.describe(
-            "The Fedora host built the Linux Title SDK and generated a card from the official LiteRT bundle.")
+            "The host built the LiteRT Title SDK and generated a card from the official bundle.")
         #expect(!card.isEmpty)
         #expect(!card.title.isEmpty)
     }

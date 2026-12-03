@@ -1,6 +1,15 @@
 #include "CTitleRuntime.h"
 
-#if defined(__ANDROID__) || defined(__linux__)
+#if defined(_WIN32)
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <engine.h>
+
+#define TITLE_CALL(name) litert_lm_##name
+#define DAL_TITLE_STRDUP _strdup
+#elif defined(__ANDROID__) || defined(__linux__)
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
@@ -8,6 +17,9 @@
 #include <string.h>
 
 #include <engine.h>
+
+#define TITLE_CALL(name) p_litert_lm_##name
+#define DAL_TITLE_STRDUP strdup
 
 #define TITLE_API(X) \
     X(litert_lm_get_last_error_message) \
@@ -46,8 +58,8 @@ static pthread_once_t load_once = PTHREAD_ONCE_INIT;
 static char load_error[256];
 
 static void load_runtime(void) {
-    // Resolve the versioned C exports at runtime. Android cannot link against
-    // these exports by name when the upstream library has no SONAME.
+    // Resolve the versioned C exports at runtime. Android and Linux cannot link
+    // against these exports by name when the upstream library has no SONAME.
     void *library = dlopen("liblitert-lm.so", RTLD_NOW | RTLD_LOCAL);
     if (!library) {
         snprintf(load_error, sizeof(load_error), "%s", dlerror());
@@ -63,12 +75,15 @@ static void load_runtime(void) {
     TITLE_API(LOAD)
 #undef LOAD
 }
+#else
+#error "CTitleRuntime supports Windows, Linux, and Android"
+#endif
 
 // The C API's error belongs to this thread and can be replaced by cleanup.
 #define CHECK(name, ...) do { \
-    LiteRtLmStatusCode status = p_litert_lm_##name(__VA_ARGS__); \
+    LiteRtLmStatusCode status = TITLE_CALL(name)(__VA_ARGS__); \
     if (status != 0) { \
-        const char *message = p_litert_lm_get_last_error_message(); \
+        const char *message = TITLE_CALL(get_last_error_message)(); \
         snprintf(error, error_size, "%s (%d): %s", #name, (int)status, message ? message : ""); \
         goto cleanup; \
     } \
@@ -76,23 +91,25 @@ static void load_runtime(void) {
 
 DalTitleEngine *dal_title_open(const char *path, const char *backend, int context_tokens, char *error,
                                size_t error_size) {
+#if !defined(_WIN32)
     pthread_once(&load_once, load_runtime);
     if (load_error[0]) {
         snprintf(error, error_size, "%s", load_error);
         return NULL;
     }
+#endif
     LiteRtLmEngineSettings *settings = NULL;
     DalTitleEngine *engine = NULL;
     CHECK(engine_settings_create, path, backend, NULL, NULL, &settings);
     CHECK(engine_settings_set_max_num_tokens, settings, context_tokens);
     CHECK(engine_create, settings, &engine);
 cleanup:
-    if (settings) p_litert_lm_engine_settings_delete(settings);
+    if (settings) TITLE_CALL(engine_settings_delete)(settings);
     return engine;
 }
 
 void dal_title_close(DalTitleEngine *engine) {
-    p_litert_lm_engine_delete(engine);
+    TITLE_CALL(engine_delete)(engine);
 }
 
 int dal_title_token_count(DalTitleEngine *engine, const char *prompt, char *error, size_t error_size) {
@@ -107,7 +124,7 @@ int dal_title_token_count(DalTitleEngine *engine, const char *prompt, char *erro
         snprintf(error, error_size, "Prompt has too many tokens");
     }
 cleanup:
-    if (result) p_litert_lm_tokenize_result_delete(result);
+    if (result) TITLE_CALL(tokenize_result_delete)(result);
     return token_count;
 }
 
@@ -136,14 +153,13 @@ char *dal_title_generate(DalTitleEngine *engine, const char *prompt, size_t prom
     CHECK(session_run_prefill, session, inputs, 1);
     CHECK(session_run_decode, session, &responses);
     CHECK(responses_get_response_text_at, responses, 0, &text);
-    reply = strdup(text ? text : "");
+    reply = DAL_TITLE_STRDUP(text ? text : "");
     if (!reply) snprintf(error, error_size, "Allocating Title's reply failed");
 cleanup:
-    if (responses) p_litert_lm_responses_delete(responses);
-    if (input) p_litert_lm_input_data_delete(input);
-    if (session) p_litert_lm_session_delete(session);
-    if (sampler) p_litert_lm_sampler_params_delete(sampler);
-    if (config) p_litert_lm_session_config_delete(config);
+    if (responses) TITLE_CALL(responses_delete)(responses);
+    if (input) TITLE_CALL(input_data_delete)(input);
+    if (session) TITLE_CALL(session_delete)(session);
+    if (sampler) TITLE_CALL(sampler_params_delete)(sampler);
+    if (config) TITLE_CALL(session_config_delete)(config);
     return reply;
 }
-#endif
