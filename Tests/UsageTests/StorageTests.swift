@@ -41,7 +41,7 @@ struct StorageTests {
         #expect(DroppingStorage().persistentDeviceId().count == 36)
     }
 
-    #if os(Linux)
+    #if os(Linux) || os(Windows)
     @Test func userDefaultsWritesToDiskAndSeesAnotherWritersValue() throws {
         let suite = "dal.usage.test.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -50,8 +50,12 @@ struct StorageTests {
         #expect(store.get("theirs") == nil)
         store.set("mine", "1")
 
-        let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? NSHomeDirectory() + "/.config"
-        let file = URL(fileURLWithPath: config).appendingPathComponent(suite + ".plist")
+        #if os(Windows)
+        let dir = try #require(ProcessInfo.processInfo.environment["LOCALAPPDATA"])
+        #else
+        let dir = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? NSHomeDirectory() + "/.config"
+        #endif
+        let file = URL(fileURLWithPath: dir).appendingPathComponent(suite + ".plist")
         var onDisk = try #require(
             PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Any])
         #expect(onDisk["mine"] as? String == "1")
