@@ -112,16 +112,15 @@ done
 if [ -n "${DAL_SKIP_WASM_OPT:-}" ]; then
     echo "DAL_SKIP_WASM_OPT is set: shipping unoptimized wasm"
 elif command -v wasm-opt > /dev/null; then
-    pids=()
+    # Two at a time: wasm-opt already spreads over the cores, and one per model at
+    # once ran the CI host out of memory.
     for model in $built; do
         product=$(dal_product "$model")
-        out=.build/wasm-package/$product
+        echo ".build/wasm-package/$product/${product}Web.wasm"
+    done | xargs -P "${DAL_WASM_OPT_JOBS:-2}" -I{} \
         wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
-            --enable-sign-ext --enable-reference-types --strip-debug --strip-producers \
-            "$out/${product}Web.wasm" -o "$out/${product}Web.wasm" &
-        pids+=($!)
-    done
-    for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid"; done
+        --enable-sign-ext --enable-reference-types --strip-debug --strip-producers \
+        {} -o {}
 else
     echo "warning: wasm-opt not found; shipping unoptimized wasm (~3x larger)" >&2
 fi
