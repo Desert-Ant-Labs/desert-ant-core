@@ -8,6 +8,7 @@ import ai.desertant.eye.Eye
 import ai.desertant.face.Face
 import ai.desertant.face.FaceDetector
 import ai.desertant.gist.Gist
+import ai.desertant.groove.Groove
 import ai.desertant.moderator.Moderator
 import ai.desertant.redact.Redact
 import ai.desertant.shapes.Shapes
@@ -50,6 +51,7 @@ fun smoke(context: Context): SmokeReport {
     create("eye", { Eye(context) }, Eye::isDownloaded)
     create("face", { Face(context) }, Face::isDownloaded)
     create("gist", { Gist(context) }, Gist::isDownloaded)
+    create("groove", { Groove(context) }, Groove::isDownloaded)
     create("moderator", { Moderator(context) }, Moderator::isDownloaded)
     create("redact", { Redact(context) }, Redact::isDownloaded)
     create("shapes", { Shapes(context) }, Shapes::isDownloaded)

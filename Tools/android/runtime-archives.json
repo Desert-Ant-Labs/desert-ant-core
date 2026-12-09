@@ -132,6 +132,25 @@
     "libswift_StringProcessing.a",
     "libunwind.a"
   ],
+  "groove": [
+    "libBlocksRuntime.a",
+    "libFoundationEssentials.a",
+    "lib_FoundationCShims.a",
+    "lib_FoundationCollections.a",
+    "libc++.a",
+    "libc++abi.a",
+    "libclang_rt.builtins-android.a",
+    "libdispatch.a",
+    "libswiftAndroid.a",
+    "libswiftCore.a",
+    "libswiftDispatch.a",
+    "libswiftObservation.a",
+    "libswiftSynchronization.a",
+    "libswift_Concurrency.a",
+    "libswift_RegexParser.a",
+    "libswift_StringProcessing.a",
+    "libunwind.a"
+  ],
   "moderator": [
     "libBlocksRuntime.a",
     "libFoundationEssentials.a",

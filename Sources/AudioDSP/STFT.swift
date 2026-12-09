@@ -115,6 +115,15 @@ public struct STFT: Sendable {
         #endif
     }
 
+    /// `forward` through the real FFT on every platform when `nFFT` is a power
+    /// of two. The Accelerate matmul path is faster but leaves a noise floor of
+    /// about 1e-4 of full scale in bins the signal does not reach; a frontend
+    /// whose quiet bins feed a logarithm (log1p of a scaled magnitude) needs
+    /// the FFT's floor to match a reference computed with one.
+    public func forwardPreferringFFT(_ signal: [Float]) -> Spectrogram {
+        fft == nil ? forwardMatmul(signal) : forwardFFT(signal)
+    }
+
     var hasFFT: Bool { fft != nil }
 
     func forwardFFT(_ signal: [Float]) -> Spectrogram {
