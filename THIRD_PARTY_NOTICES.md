@@ -112,10 +112,6 @@ Everything below is generated from `manifest.json`: the SDK's libraries, then ea
   https://huggingface.co/facebook/PE-Core-S16-384
   Copyright (c) Meta Platforms, Inc. and affiliates
 
-### Face
-
-Face's weights build on no third-party model, and none of its training data asks for attribution.
-
 ### Gist
 
 #### Models

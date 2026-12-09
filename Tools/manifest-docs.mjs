@@ -173,10 +173,10 @@ export function renderHubFiles(model, root = ".") {
   if (!ships(model)) return {};
   const { org, license } = manifest(root);
   const sidecar = existsSync(`${root}/${sidecarPath(model)}`) ? readFileSync(`${root}/${sidecarPath(model)}`, "utf8") : "";
-  return {
-    "README.md": renderHubCard(model, readFileSync(`${root}/${docsPath(model)}`, "utf8"), org, license, sidecar),
-    "THIRD_PARTY_NOTICES.md": renderModelNotices(model, root),
-  };
+  const card = renderHubCard(model, readFileSync(`${root}/${docsPath(model)}`, "utf8"), org, license, sidecar);
+  // No notices (an empty list): the card only.
+  if (!model.notices?.length) return { "README.md": card };
+  return { "README.md": card, "THIRD_PARTY_NOTICES.md": renderModelNotices(model, root) };
 }
 
 /// Every relative link in a page that resolves to nothing in this repo. The
@@ -369,7 +369,7 @@ export function renderLicense(org, license, notices = []) {
 }
 
 function weightsNotices(model) {
-  if (Array.isArray(model.notices) && model.notices.length === 0) return [];
+  if (!model.notices?.length) return [];
   return [`Third-party notices for the weights: [\`THIRD_PARTY_NOTICES.md\`](${model.weights.url}/blob/main/THIRD_PARTY_NOTICES.md).`];
 }
 
@@ -463,9 +463,6 @@ function renderNoticeEntry(entry, root) {
 function renderNoticeSections(model, root, level) {
   const notices = model.notices ?? [];
   const h = "#".repeat(level);
-  if (!notices.length) {
-    return [`${model.name}'s weights build on no third-party model, and none of its training data asks for attribution.`, ""];
-  }
   const out = [];
   for (const [kind, title] of Object.entries(NOTICE_KINDS)) {
     const entries = notices.filter((n) => n.kind === kind);
@@ -505,7 +502,10 @@ export function renderRepoNotices(manifestData, root = ".") {
   const sdk = manifestData.notices ?? [];
   const shipping = manifestData.models.filter(ships);
   const out = ["## SDK libraries", "", ...sdk.map((n) => renderNoticeEntry(n, root)), "", "## Model weights", ""];
-  for (const model of shipping) out.push(`### ${model.name}`, "", ...renderNoticeSections(model, root, 4));
+  for (const model of shipping) {
+    if (!model.notices?.length) continue; // nothing to attribute, nothing rendered
+    out.push(`### ${model.name}`, "", ...renderNoticeSections(model, root, 4));
+  }
   out.push(...renderLicenseTexts([...sdk, ...shipping.flatMap((m) => m.notices ?? [])], root, 2));
   return out.join("\n").trimEnd();
 }
