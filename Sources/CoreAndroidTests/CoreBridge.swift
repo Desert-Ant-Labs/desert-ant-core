@@ -108,6 +108,18 @@ public func coreBridgeVerifyLicense(
     return jboolean(verdict.verified ? 1 : 0)
 }
 
+// Runs the license record lock on a thread the JVM has not attached, as a license write does.
+@_cdecl("Java_ai_desertant_core_androidtest_CoreBridge_withLicenseRecordLock")
+public func coreBridgeWithLicenseRecordLock(_ env: HostEnv, _ clazz: jclass?, _ host: jclass?) {
+    installHostBridge(env, host)
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        withLicenseRecordLock {}
+        done.signal()
+    }
+    done.wait()
+}
+
 @_cdecl("Java_ai_desertant_core_androidtest_CoreBridge_unicode")
 public func coreUnicode(_ env: HostEnv, _ clazz: jclass?, _ host: jclass?, _ operation: jbyteArray?, _ input: jbyteArray?) -> jbyteArray? {
     installHostBridge(env, host)

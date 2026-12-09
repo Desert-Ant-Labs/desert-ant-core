@@ -5,6 +5,9 @@ import JavaScriptKit
 #else
 import Dispatch
 #endif
+#if os(Android)
+import CHostBridge
+#endif
 
 let defaultLicenseEndpoint = "https://events.desertant.com/api/v1"
 let hourMs: Int64 = 60 * 60 * 1000
@@ -86,13 +89,21 @@ extension StoredLicense {
 }
 
 #if os(WASI)
-func withLicenseRecordLock<T>(_ body: () -> T) -> T { body() }
+package func withLicenseRecordLock<T>(_ body: () -> T) -> T { body() }
 #else
 private let licenseRecordLock = DispatchSemaphore(value: 1)
 
-func withLicenseRecordLock<T>(_ body: () -> T) -> T {
+package func withLicenseRecordLock<T>(_ body: () -> T) -> T {
     licenseRecordLock.wait()
     defer { licenseRecordLock.signal() }
+    #if os(Android)
+    // Each model library has its own copy of the lock above, so they also take the host's.
+    // The local one first, so a host wait that runs out still keeps this library's writers apart.
+    if host_license_record_lock() == 1 {
+        defer { host_license_record_unlock() }
+        return body()
+    }
+    #endif
     return body()
 }
 #endif

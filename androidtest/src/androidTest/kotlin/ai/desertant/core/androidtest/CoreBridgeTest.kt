@@ -156,6 +156,28 @@ class CoreBridgeTest {
         return serving to request
     }
 
+    /**
+     * Every model library writes the same stored license, so a write in one waits
+     * for the lock the core holds. The Swift side runs on a thread the JVM doesn't
+     * know, as a real license write does, so its lock and unlock each attach a new
+     * Java thread.
+     */
+    @Test
+    fun theSwiftCoreWaitsForTheCoresLicenseRecordLock() {
+        assertTrue(DesertAntNative.licenseRecordLock())
+        val swift = thread { CoreBridge.withLicenseRecordLock(DesertAntNative::class.java) }
+        try {
+            swift.join(500)
+            assertTrue("the Swift core wrote while the core held the lock", swift.isAlive)
+        } finally {
+            DesertAntNative.licenseRecordUnlock()
+        }
+        swift.join(5_000)
+        assertFalse("the Swift core never took the released lock", swift.isAlive)
+        assertTrue("the Swift core left the lock held", DesertAntNative.licenseRecordLock())
+        DesertAntNative.licenseRecordUnlock()
+    }
+
     // Tongue reaches SharedPreferences by reflection, keeps the install id where the core's models keep theirs, and asks with it.
     @Test
     fun tongueKeepsItsInstallIdInTheSharedStoreAndAsksWithIt() {

@@ -86,6 +86,15 @@ typedef void (*HostPrefsSetFn)(const char *key, const char *value);
 void host_set_prefs_set(HostPrefsSetFn fn);
 void host_prefs_set(const char *key, const char *value);
 
+// License record lock (Android): one lock in the host for the stored license,
+// which every model library writes. lock returns 1 when held, 0 when the wait
+// ran out, -1 with no host. Only a lock that returned 1 is unlocked.
+typedef int32_t (*HostLicenseRecordLockFn)(void);
+typedef void (*HostLicenseRecordUnlockFn)(void);
+void host_set_license_record_lock(HostLicenseRecordLockFn lock, HostLicenseRecordUnlockFn unlock);
+int32_t host_license_record_lock(void);
+void host_license_record_unlock(void);
+
 // App identity (Android): the host returns its package name (context.packageName)
 // as a malloc'd string (NULL if unset). Sent as the license grant's app id.
 typedef char *(*HostAppIdFn)(void);

@@ -59,6 +59,12 @@ object DesertAntNative {
     fun prefsSet(keyUtf8: ByteArray, valueUtf8: ByteArray) = HostBridge.prefsSet(keyUtf8, valueUtf8)
 
     @JvmStatic
+    fun licenseRecordLock(): Boolean = HostBridge.licenseRecordLock()
+
+    @JvmStatic
+    fun licenseRecordUnlock() = HostBridge.licenseRecordUnlock()
+
+    @JvmStatic
     fun appId(): ByteArray = HostBridge.appId()
 
     @JvmStatic

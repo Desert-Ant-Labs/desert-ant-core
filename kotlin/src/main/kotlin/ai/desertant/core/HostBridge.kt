@@ -17,6 +17,9 @@ import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -115,6 +118,7 @@ object HostBridge {
             }
             sb.toString().toByteArray(Charsets.UTF_8)
         } catch (e: Exception) {
+            logHttpFailure("model file list failed", urlUtf8, e)
             ByteArray(0)
         }
     }
@@ -136,8 +140,16 @@ object HostBridge {
             conn.disconnect()
             0
         } catch (e: Exception) {
+            logHttpFailure("model download failed", urlUtf8, e)
             -1
         }
+    }
+
+    // The Swift side only sees an empty result, so this line is the one place
+    // the reason survives (a 401, no network, a TLS failure).
+    private fun logHttpFailure(what: String, urlUtf8: ByteArray, e: Exception) {
+        if (DesertAnt.logLevel > LogLevel.WARNING) return
+        SdkLog.write(LogLevel.WARNING, "http", "$what: ${urlUtf8.toString(Charsets.UTF_8)}: $e")
     }
 
     /**
@@ -260,6 +272,31 @@ object HostBridge {
             ?.putString(keyUtf8.toString(Charsets.UTF_8), valueUtf8.toString(Charsets.UTF_8))
             ?.apply()
     }
+
+    // One lock for the stored license, which every model library in the app writes.
+    // A Semaphore: a native thread attaches a new Java thread for each JNI call,
+    // so the release can come from another Thread than the acquire.
+    private val licenseRecord = Semaphore(1)
+
+    // A Semaphore takes any number of releases, so an unlock with nothing held must not add one.
+    private val licenseRecordHeld = AtomicBoolean(false)
+
+    /** False when the wait ran out or the thread was interrupted. Then nothing is held. */
+    internal fun licenseRecordLock(): Boolean =
+        try {
+            licenseRecord.tryAcquire(licenseRecordWaitMs, TimeUnit.MILLISECONDS).also { if (it) licenseRecordHeld.set(true) }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+
+    internal fun licenseRecordUnlock() {
+        if (licenseRecordHeld.compareAndSet(true, false)) licenseRecord.release()
+    }
+
+    // Bounded, so a release that never comes can't stall every later model load.
+    @Volatile
+    internal var licenseRecordWaitMs = 5_000L
 
     /**
      * The application identity a license grant names. [attach] sets it to the
