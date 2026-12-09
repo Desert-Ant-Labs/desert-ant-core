@@ -23,6 +23,7 @@ export function configure({ apiKey, deviceIdSecret } = {}) {
 export function registerCore(apply) {
   if (state.settings.apiKey !== null) apply(state.settings);
   state.cores.add(apply);
+  return () => state.cores.delete(apply);
 }
 
 // An older copy of this package makes the shared state without `flushes`, and its cores have no entry in it.
@@ -30,6 +31,7 @@ const flushes = () => (state.flushes ??= new Set());
 
 export function registerFlush(flush) {
   flushes().add(flush);
+  return () => flushes().delete(flush);
 }
 
 // Each core has its own license queue, so one flush runs them all. Resolves true when every core sent everything.

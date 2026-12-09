@@ -28,6 +28,9 @@ function resample(samples, from, to) {
   return out;
 }
 
+// Each load starts its own core, so a freed core's entries leave the shared configure state. An older core package returns no remover.
+const coreFreed = new FinalizationRegistry((removers) => removers.forEach((remove) => remove?.()));
+
 export function makeVoz(platform) {
   /**
    * An on-device recogniser. One instance holds three compiled graphs and about
@@ -77,18 +80,20 @@ export function makeVoz(platform) {
       onProgress, cache = true, ep = "auto",
     } = {}) {
       const core = await platform.setupCore();
+      const removers = [];
       if (typeof core.exports.configure === "function") {
         const exports = new WeakRef(core.exports);
-        registerCore(({ apiKey, deviceIdSecret }) => {
+        removers.push(registerCore(({ apiKey, deviceIdSecret }) => {
           exports.deref()?.configure(apiKey);
           exports.deref()?.configureDeviceIdSecret?.(deviceIdSecret ?? null);
-        });
+        }));
       }
       if (!core.flush) {
         const held = new WeakRef(core.exports);
         core.flush = async () => (await held.deref()?.flushLicenses?.()) ?? true;
-        registerFlush(core.flush);
+        removers.push(registerFlush(core.flush));
       }
+      coreFreed.register(core.exports, removers);
       const info = core.exports.modelInfo();
       const asked = modelBaseUrl ?? hubBaseUrl(info, revision ?? info.revision);
       if (!asked.endsWith("/")) {

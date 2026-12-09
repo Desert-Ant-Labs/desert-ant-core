@@ -190,3 +190,21 @@ test("a core whose flush fails does not cut the other cores short", async () => 
     sharedState().flushes.delete(slow);
   }
 });
+
+test("a removed core is not configured again", () => {
+  const seen = [];
+  const remove = registerCore((settings) => seen.push(settings.apiKey));
+  seen.length = 0;
+  remove();
+  DesertAnt.configure({ apiKey: "dal_after_remove" });
+  assert.deepEqual(seen, []);
+});
+
+test("a removed flush is not flushed again", async () => {
+  const { registerFlush, flushCores } = await import("../index.js");
+  let flushed = 0;
+  const remove = registerFlush(async () => { flushed += 1; return true; });
+  remove();
+  assert.equal(await flushCores(), true);
+  assert.equal(flushed, 0);
+});

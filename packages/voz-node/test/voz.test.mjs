@@ -345,3 +345,27 @@ test("a dropped Voz can be freed", async () => {
   gc();
   assert.equal(ref.deref(), undefined);
 });
+
+test("a dropped Voz leaves nothing in the shared configure state", async () => {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc");
+  const shared = globalThis[Symbol.for("desert-ant-labs.configure")];
+  const collect = async (done) => {
+    for (let i = 0; i < 50 && !done(); i++) {
+      gc();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  // Earlier tests' fakes stay registered, as their platform holds their core, so only this test's change is counted.
+  await collect(() => false);
+  const cores = shared.cores.size;
+  const flushes = shared.flushes.size;
+  const Voz = makeVoz({ ...fakePlatform(fakeCore()), setupCore: async () => fakeCore() });
+  let loaded = [await Voz.load({ ort: fakeOrt() }), await Voz.load({ ort: fakeOrt() })];
+  assert.equal(shared.cores.size, cores + 2);
+  assert.equal(shared.flushes.size, flushes + 2);
+  loaded = null;
+  await collect(() => shared.cores.size === cores && shared.flushes.size === flushes);
+  assert.equal(shared.cores.size, cores);
+  assert.equal(shared.flushes.size, flushes);
+});
