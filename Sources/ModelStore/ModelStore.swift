@@ -123,6 +123,7 @@ public struct ModelStore: Sendable {
         progress: @Sendable @escaping (DownloadProgress) -> Void
     ) async throws -> StoredModel {
         try fs.makeDirectory(location(of: model))
+        await fs.restore(location(of: model), files: model.files)
         if isDownloaded(model) {
             if let bytes = try? fs.read(manifestPath(model)), let m = Manifest.parse(bytes) {
                 let total = m.entries.reduce(0) { $0 + $1.size }
@@ -147,6 +148,7 @@ public struct ModelStore: Sendable {
         await transport.finishDownloads()
 
         try recordInManifest(model, manifest)
+        await fs.persist(location(of: model))
         return storedModel(for: model)
     }
 

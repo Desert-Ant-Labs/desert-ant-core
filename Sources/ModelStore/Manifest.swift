@@ -21,6 +21,13 @@ struct Manifest: Equatable {
     var requested: [String]
     var entries: [Entry]
 
+    /// This manifest plus what `other` records and this one lacks. Two writers that each started
+    /// from the same manifest (two browser tabs) use it to keep each other's entries.
+    func adding(_ other: Manifest) -> Manifest {
+        Manifest(requested: requested + other.requested.filter { !requested.contains($0) },
+                 entries: entries + other.entries.filter { theirs in !entries.contains { $0.path == theirs.path } })
+    }
+
     func serialized() -> [UInt8] {
         var lines = ["DAL1"]
         lines += requested.map { "R\t\($0)" }

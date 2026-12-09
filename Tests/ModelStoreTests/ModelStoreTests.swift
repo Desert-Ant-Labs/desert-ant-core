@@ -106,6 +106,41 @@ final class LockedDouble: @unchecked Sendable {
     func get() -> Double { lock.withLock { value } }
 }
 
+/// A disk that forgets, over storage that is only reachable asynchronously: the browser's arrangement. `forget()`
+/// is a page reload.
+final class StoredElsewhereFileSystem: FileSystem, @unchecked Sendable {
+    private let disk = FoundationFileSystem()
+    private let root: String
+    private var storage: [String: [UInt8]] = [:]
+
+    init(root: String) { self.root = root }
+    func forget() { try? FileManager.default.removeItem(atPath: root) }
+
+    func exists(_ path: String) -> Bool { disk.exists(path) }
+    func size(_ path: String) -> Int64? { disk.size(path) }
+    func read(_ path: String) throws -> [UInt8] { try disk.read(path) }
+    func write(_ path: String, _ bytes: [UInt8]) throws { try disk.write(path, bytes) }
+    func makeDirectory(_ path: String) throws { try disk.makeDirectory(path) }
+    func move(_ from: String, to: String) throws { try disk.move(from, to: to) }
+    func remove(_ path: String) { disk.remove(path) }
+    func defaultCacheRoot() -> String { root }
+
+    func restore(_ directory: String, files: [String]) async {
+        for (path, bytes) in storage where path.hasPrefix(directory + "/") {
+            let name = String(path.dropFirst(directory.count + 1))
+            guard name.hasPrefix(ModelStore.metadataDirectory) || ModelStore.belongs(name, to: files) else { continue }
+            try? disk.makeDirectory((path as NSString).deletingLastPathComponent)
+            try? disk.write(path, bytes)
+        }
+    }
+
+    func persist(_ directory: String) async {
+        for name in FileManager.default.enumerator(atPath: directory)?.allObjects as? [String] ?? [] {
+            if let bytes = try? disk.read(directory + "/" + name) { storage[directory + "/" + name] = bytes }
+        }
+    }
+}
+
 final class ModelStoreTests {
     private let tmp: String
     private let endpoint = "https://hub.test"
@@ -266,6 +301,40 @@ final class ModelStoreTests {
 
         try fs.write(tmp + "/eye_meta.json", Array("changed".utf8))
         #expect(!offline.isDownloaded(placed), "a recorded file that changed is no longer intact")
+    }
+
+    /// A backend whose storage is asynchronous downloads a model once: the next process finds it there, with no
+    /// network, and fetches again only what storage lost.
+    @Test func storageReachedAsynchronouslyIsReused() async throws {
+        let fs = StoredElsewhereFileSystem(root: tmp)
+        let payload = ["redact.tflite": [UInt8](repeating: 0x41, count: 5000), "labels.json": Array("{}".utf8)]
+        let m = model(["redact.tflite", "labels.json"], fs: fs)
+        try await store(MockTransport(payload), fs).download(m)
+
+        fs.forget()
+        let files = try await store(OfflineTransport(), fs).download(m)
+        #expect(try files.read("redact.tflite") == payload["redact.tflite"])
+
+        fs.forget()
+        let again = MockTransport(payload)
+        try await store(again, fs).download(model(["redact.tflite"], fs: fs))
+        #expect(again.downloadCount == 0, "a spec the manifest already covers downloads nothing")
+        #expect(!fs.exists(store(again, fs).location(of: m) + "/labels.json"), "only the requested files leave storage")
+
+        try await store(again, fs).download(m)
+        #expect(again.downloadCount == 0, "the manifest still covers the files left in storage")
+    }
+
+    @Test func manifestsFromTwoWritersKeepEachOthersEntries() {
+        let shared = Manifest.Entry(path: "labels.json", size: 2, sha256: "a")
+        let mine = Manifest(requested: ["labels.json", "small.tflite"],
+                            entries: [shared, .init(path: "small.tflite", size: 5, sha256: "b")])
+        let theirs = Manifest(requested: ["labels.json", "large.tflite"],
+                              entries: [shared, .init(path: "large.tflite", size: 9, sha256: "c")])
+        let merged = mine.adding(theirs)
+        #expect(merged.requested == ["labels.json", "small.tflite", "large.tflite"])
+        #expect(merged.entries.map(\.path) == ["labels.json", "small.tflite", "large.tflite"])
+        #expect(Manifest.parse(merged.serialized()) == merged)
     }
 
     /// Records and downloads at one location never lose each other's manifest entries, however they overlap.

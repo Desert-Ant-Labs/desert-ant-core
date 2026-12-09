@@ -335,8 +335,8 @@ export async function browserReadModelSource(source) {
   return source;
 }
 
-/** No managed on-disk cache in the browser; the runtime caches (Cache API /
- *  IndexedDB) with an empty base. */
+/** No cache directory in the browser: the core keeps models at the root of the
+ *  origin's private file system. */
 export async function browserCacheRoot() {
   return "";
 }

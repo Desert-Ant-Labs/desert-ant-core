@@ -12,6 +12,7 @@ mise.local.toml
 .build
 .build-wasm-pkg/
 .build-wasi/
+.build-browser/
 .build-host/
 .build-universal/
 .build-android/

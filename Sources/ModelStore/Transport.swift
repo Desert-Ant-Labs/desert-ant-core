@@ -71,6 +71,14 @@ public protocol FileSystem: Sendable {
     /// over (the `Data` and the `[UInt8]` copy): checking Voz's 449 MB would
     /// take 914 MB against the 91 MB running it needs, on every launch.
     func digest(_ path: String) throws -> (size: Int64, sha256: String)
+    /// Bring `files` (a spec's entries, folders ending in `/`) stored for
+    /// `directory` within reach of the synchronous calls, before the store
+    /// looks there. Only a backend whose real storage is asynchronous (the
+    /// browser's) has anything to do.
+    func restore(_ directory: String, files: [String]) async
+    /// Keep `directory`'s files past this process, once its manifest is
+    /// written. Every other backend's writes already last.
+    func persist(_ directory: String) async
 }
 
 public extension FileSystem {
@@ -85,6 +93,11 @@ public extension FileSystem {
     /// Backends without directory enumeration (the wasm in-memory store) list
     /// nothing rather than failing to conform.
     func listDirectory(_ path: String) -> [String] { [] }
+}
+
+public extension FileSystem {
+    func restore(_ directory: String, files: [String]) async {}
+    func persist(_ directory: String) async {}
 }
 
 public enum ModelStoreError: Error, CustomStringConvertible {

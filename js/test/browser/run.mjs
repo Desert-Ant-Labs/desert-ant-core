@@ -30,7 +30,8 @@
 // be a fixed part of the page the way LiteRT.js is.
 //
 // Needs `mise run build:wasm` first (a stub dist cannot infer) and network for
-// the model download.
+// the model download. The browser profile is kept between runs (PROFILE below),
+// so a model downloads again only when its pinned revision changes.
 //
 // Usage:
 //   node test/browser/run.mjs                # every model
@@ -54,8 +55,19 @@ const only = (() => {
   return i === -1 ? null : args[i + 1]?.split(",").map((s) => s.trim());
 })();
 
-const log = (...m) => console.log(...m);
+// In a terminal a page's download progress is one line rewritten in place (see
+// showDownloads), so anything else ends that line first.
+let progressLine = false;
+const endProgressLine = () => {
+  if (progressLine) process.stdout.write("\n");
+  progressLine = false;
+};
+const log = (...m) => {
+  endProgressLine();
+  console.log(...m);
+};
 const die = (m) => {
+  endProgressLine();
   console.error(`error: ${m}`);
   process.exit(1);
 };
@@ -161,9 +173,24 @@ function renderPage(entry) {
   // imports it itself.
   const litert = ${litert ? 'await import("@litertjs/core")' : "null"};
   const mod = await import("@desert-ant-labs/${entry.model}");
+  // Time the case's first load() here, so every model reports one whether or
+  // not its case measures it.
+  let loadMs = null;
+  for (const model of Object.values(mod)) {
+    if (typeof model !== "function" || typeof model.load !== "function") continue;
+    const load = model.load;
+    model.load = async function (...args) {
+      const t = performance.now();
+      try {
+        return await load.apply(this, args);
+      } finally {
+        loadMs ??= Math.round(performance.now() - t);
+      }
+    };
+  }
   const started = performance.now();
   run(mod, { litert, litertWasmDir: "${wasmDir}", caseDir: "${caseDir}" }).then(
-    (result) => { window.__result = { result, ms: Math.round(performance.now() - started) }; },
+    (result) => { window.__result = { result, ms: Math.round(performance.now() - started), loadMs }; },
     (error) => { window.__error = String((error && error.stack) || error); },
   );
 </script>
@@ -235,6 +262,8 @@ try {
 if (!engine) die(`unknown DAL_BROWSER_ENGINE "${ENGINE}" (chromium, webkit, firefox)`);
 
 const pages = new Map(cases.map((c) => [`/__browser-test__/${c.model}`, renderPage(c)]));
+// An empty page on the same origin, for forgetLicenseState.
+pages.set("/__browser-test__/", "<!doctype html>");
 const server = serve(pages);
 await new Promise((resolve, reject) => {
   server.once("error", reject);
@@ -257,7 +286,15 @@ const gpuArgs = process.env.DAL_BROWSER_SOFTWARE === "1"
   : process.platform === "darwin"
     ? ["--use-angle=metal"]
     : ["--use-angle=vulkan", "--enable-unsafe-swiftshader"];
-const browser = await engine.launch({
+// A kept profile, not a fresh context per case: the SDK stores models in the
+// origin's private file system, as an app's visitors get, and a fresh context
+// starts with none. It sits in the repo, gitignored, where a CI runner that
+// keeps its checkout keeps it too. DAL_BROWSER_PROFILE moves it; delete it to
+// download again.
+// Resolved, because Chromium's storage fails in a profile whose path holds a `..`.
+const PROFILE = path.resolve(process.env.DAL_BROWSER_PROFILE ?? path.join(REPO, ".build-browser", ENGINE));
+fs.mkdirSync(PROFILE, { recursive: true });
+const context = await engine.launchPersistentContext(PROFILE, {
   headless: !args.includes("--headed"),
   args: ENGINE !== "chromium" ? [] : [
     "--enable-unsafe-webgpu",
@@ -302,6 +339,56 @@ function waitAtMost(promise, ms) {
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
+const isHub = (url) => /(^|\.)(huggingface\.co|hf\.co)$/.test(new URL(url).hostname);
+
+/** Show the model files a page is downloading from the Hub, each in steps of
+ *  10%: `voz  decoder.onnx 100%, encoder.onnx.data (349 MB) 40%`. A terminal
+ *  gets one line per page, rewritten in place, because a page can download
+ *  several files at once. A log gets a line per file at 0, 50 and 100%, so a
+ *  stalled file is one that never reached its next line. Read off the browser's network events, so the page runs as
+ *  it would without. Chromium only: the other engines have no such events. */
+async function showDownloads(tab, label) {
+  if (ENGINE !== "chromium") return;
+  const cdp = await tab.context().newCDPSession(tab);
+  await cdp.send("Network.enable");
+  const downloads = new Map();
+  const show = (changed) => {
+    if (!process.stdout.isTTY) {
+      if (changed.step % 5 === 0) log(`     ${label}  ${changed.name} (${changed.size}) ${changed.step * 10}%`);
+      return;
+    }
+    const files = [...downloads.values()].filter((d) => d.step >= 0)
+      .map((d) => `${d.name}${d.step < 10 ? ` (${d.size})` : ""} ${d.step * 10}%`);
+    const line = `     ${label}  ${files.join(", ")}`;
+    process.stdout.write(`\r\x1b[K${line.slice(0, (process.stdout.columns ?? 120) - 1)}`);
+    progressLine = true;
+  };
+  cdp.on("Network.requestWillBeSent", (e) => {
+    // A redirect to the CDN keeps the request's id: the first URL has the file's name.
+    if (downloads.has(e.requestId) || !isHub(e.request.url)) return;
+    const name = decodeURIComponent(new URL(e.request.url).pathname.split("/").pop());
+    downloads.set(e.requestId, { name, total: 0, done: 0, step: -1 });
+  });
+  cdp.on("Network.responseReceived", (e) => {
+    const d = downloads.get(e.requestId);
+    const length = Number(e.response.headers["content-length"] ?? e.response.headers["Content-Length"]);
+    // Small files finish before a percentage means anything.
+    if (!d || e.response.status >= 300 || !(length >= 1_000_000)) return;
+    d.total = length;
+    d.size = `${Math.round(length / 1e6)} MB`;
+  });
+  cdp.on("Network.dataReceived", (e) => {
+    const d = downloads.get(e.requestId);
+    if (!d?.total) return;
+    d.done += e.dataLength;
+    const step = Math.min(10, Math.floor((d.done / d.total) * 10));
+    while (d.step < step) {
+      d.step += 1;
+      show(d);
+    }
+  });
+}
+
 async function runPage(entry, context, outage) {
   const tab = await context.newPage();
   const globals = outage
@@ -316,6 +403,12 @@ async function runPage(entry, context, outage) {
     errors.push(e.message);
     logs.push(`[${label}] pageerror: ${e.message}`);
   });
+  // Requests to the Hub or its CDN: none once the model is in storage.
+  let hubRequests = 0;
+  tab.on("request", (r) => {
+    if (isHub(r.url())) hubRequests += 1;
+  });
+  await showDownloads(tab, label);
   const license = { requests: 0 };
   const licenseRequested = new Promise((resolve) => (license.seen = resolve));
   if (outage) {
@@ -339,9 +432,10 @@ async function runPage(entry, context, outage) {
     if (typeof value === "string") throw new Error(value);
     if (outage) await waitAtMost(licenseRequested, 10_000);
     if (outage && errors.length) throw new Error(`license ${outage}: the page threw ${errors.join("; ")}`);
-    return { ...value, licenseRequests: license.requests };
+    return { ...value, licenseRequests: license.requests, hubRequests };
   } catch (error) {
     const detail = await tab.evaluate(() => window.__error).catch(() => null);
+    endProgressLine();
     logs.forEach((l) => console.error(l));
     throw new Error(detail ?? error.message);
   } finally {
@@ -349,14 +443,29 @@ async function runPage(entry, context, outage) {
   }
 }
 
+// The kept profile is for the models alone. The license client keeps its state
+// in localStorage, and each case must start without the last one's, as it did
+// when every case had a context of its own.
+async function forgetLicenseState() {
+  const tab = await context.newPage();
+  try {
+    await tab.goto(`http://localhost:${PORT}/__browser-test__/`);
+    await tab.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+  } finally {
+    await tab.close();
+  }
+}
+
 let outageCasesRan = 0;
 for (const entry of cases) {
-  const context = await browser.newContext();
   try {
+    await forgetLicenseState();
     const baseline = await runPage(entry, context, null);
     // The case owns its own assertion, so the harness stays model-agnostic.
     entry.module.check(baseline.result);
-    log(`ok   ${entry.model}  (${baseline.ms} ms in browser)  ${JSON.stringify(baseline.result).slice(0, 120)}`);
+    // The load time is in the line already, measured the same way for every model.
+    const shown = { ...baseline.result, loadMs: undefined };
+    log(`ok   ${entry.model}  (${baseline.ms} ms in browser, ${baseline.loadMs} ms to load, ${baseline.hubRequests} Hub requests)  ${JSON.stringify(shown).slice(0, 120)}`);
 
     // A license server that answers 503 or never answers must change neither
     // the output nor the time. Only for the cases that opted in: see the top
@@ -368,11 +477,13 @@ for (const entry of cases) {
         const run = await runPage(entry, context, outage);
         entry.module.check(run.result);
         if (!run.licenseRequests) throw new Error(`license ${outage}: the page sent no license request`);
+        // The baseline stored the model, so a later page must not fetch it again.
+        if (run.hubRequests) throw new Error(`license ${outage}: the page made ${run.hubRequests} Hub requests for a stored model`);
         if (!sameText(run.result, baseline.result)) {
           throw new Error(`license ${outage}: the output changed to ${JSON.stringify(run.result).slice(0, 200)}`);
         }
         runs[outage] = run;
-        log(`ok   ${entry.model}  license ${outage}  (${run.ms} ms in browser)`);
+        log(`ok   ${entry.model}  license ${outage}  (${run.ms} ms in browser, ${run.loadMs} ms to load)`);
       }
       if (runs.silent.ms - runs.unavailable.ms > 5000) {
         throw new Error(`license silent: the page took ${runs.silent.ms} ms against ${runs.unavailable.ms} ms`);
@@ -380,12 +491,10 @@ for (const entry of cases) {
     }
   } catch (error) {
     failures.push(`${entry.model}: ${error.message}`);
-  } finally {
-    await context.close();
   }
 }
 
-await browser.close();
+await context.close();
 server.close();
 
 // --only narrows the run on purpose; a full run with no outage coverage means
@@ -394,6 +503,7 @@ if (!only && cases.length && !outageCasesRan) {
   failures.push("no case exports checksLicense, so the license outage path went untested");
 }
 
+endProgressLine();
 if (failures.length) {
   console.error(`\n${failures.length} of ${cases.length} browser cases failed:`);
   for (const f of failures) console.error(`  ${f}`);
