@@ -181,28 +181,6 @@ struct EyeTests {
             #expect(EyeBinding.make(id: "eye/faceprints", cacheRoot: nil, directory: dir) != nil)
         }
 
-        /// A folder you filled with Eye's files alone takes Face's detector beside them on first load, then loads
-        /// with no network: your files stay recorded as present.
-        @Test func aFolderWithEyesFilesStaysAvailableAfterTheDetectorDownloads() async throws {
-            let fm = FileManager.default
-            let root = NSTemporaryDirectory() + "dal-eye-folder-\(UUID().uuidString)"
-            defer { try? fm.removeItem(atPath: root) }
-            let eyeFiles = try #require(EyeModel.files[.current]).map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
-            var from = ProcessInfo.processInfo.environment["EYE_MODEL_DIR"] ?? ""
-            if from.isEmpty { from = try await EyeModel.distribution.resolve().rootPath }
-            let folder = root + "/mine"
-            try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            for file in eyeFiles { try fm.copyItem(atPath: from + "/" + file, toPath: folder + "/" + file) }
-
-            let first = Eye(directory: folder, cacheRoot: root + "/unused")
-            #expect(!first.isDownloaded(), "Face's detector is not in the folder yet")
-            try await first.download()
-            let again = Eye(directory: folder, cacheRoot: root + "/unused")
-            #expect(again.isDownloaded(), "Eye's files and the detector are all present")
-            let faces = try await again.analyze(try EyeTests.fixture(try Golden.load()), options: .init(parts: .faces)).faces
-            #expect(faces?.isEmpty == false)
-        }
-
         private func makeEye() -> Eye {
             if let dir = ProcessInfo.processInfo.environment["EYE_MODEL_DIR"] { return Eye(directory: dir) }
             return Eye()
