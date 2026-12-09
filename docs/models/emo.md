@@ -16,17 +16,13 @@ Multilingual on-device emoji suggestion.
 Type a word or a sentence and get the emoji that fits. Emo is tuned for to-dos, calendar entries, notes, and message drafts across **22 languages** (including CJK, Arabic, Thai, Hindi, and more). The model and tokenizer together are small (**5MB** on Apple via Core ML, **11MB** via LiteRT elsewhere) and runs in well under 2ms on device.
  > `"Dentist appointment"` → 🦷 · `"réserver un vol pour Tokyo"` → ✈️ · `"犬の散歩"` → 🐕 · `"จองโรงแรม"` → 🏨
 
-## Try it
-
-- **Live demo:** [desert-ant-labs/emo-demo](https://huggingface.co/spaces/desert-ant-labs/emo-demo): type a phrase, get emojis, fully in your browser.
-
 <!-- model-install:start -->
 ## Install
 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
 ```
 
 Then add the `Emo` product to your target.
@@ -34,7 +30,7 @@ Then add the `Emo` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.1"))
+implementation(platform("ai.desertant:bom:6.1.0"))
 implementation("ai.desertant:emo")
 ```
 

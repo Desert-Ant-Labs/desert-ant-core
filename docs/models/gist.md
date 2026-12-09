@@ -20,17 +20,13 @@ Pass Gist a title, a post or a longer description and get its topics back, from 
 > `"Tips for adopting a rescue dog"` → **pets-animals** ·
 > `"投资指数基金入门"` → **finance**
 
-## Try it
-
-- **Live demo:** [desert-ant-labs/gist-demo](https://huggingface.co/spaces/desert-ant-labs/gist-demo), paste a post in any language and see its topics.
-
 <!-- model-install:start -->
 ## Install
 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
 ```
 
 Then add the `Gist` product to your target.
@@ -38,7 +34,7 @@ Then add the `Gist` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.1"))
+implementation(platform("ai.desertant:bom:6.1.0"))
 implementation("ai.desertant:gist")
 ```
 

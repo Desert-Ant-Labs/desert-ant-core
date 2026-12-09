@@ -18,17 +18,13 @@ Strip names, addresses, emails, phone numbers, cards, IBANs and national IDs out
 > `"Call Anna Kovács at anna@example.hu, IBAN GB29NWBK60161331926819"` →
 > `"Call [GIVEN_NAME_1] [SURNAME_1] at [EMAIL_1], IBAN [BANK_ACCOUNT_1]"`
 
-## Try it
-
-- **Live demo:** [desert-ant-labs/redact-demo](https://huggingface.co/spaces/desert-ant-labs/redact-demo): paste text and watch PII get highlighted or masked, fully in your browser.
-
 <!-- model-install:start -->
 ## Install
 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
 ```
 
 Then add the `Redact` product to your target.
@@ -36,7 +32,7 @@ Then add the `Redact` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.1"))
+implementation(platform("ai.desertant:bom:6.1.0"))
 implementation("ai.desertant:redact")
 ```
 
