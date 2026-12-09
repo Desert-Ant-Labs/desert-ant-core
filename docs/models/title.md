@@ -21,7 +21,7 @@ Title is fine-tuned on transcript clips, but it works on any prose. The register
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0",
         traits: ["MLX"])
 ```
 
@@ -30,7 +30,7 @@ Then add the `Title` product to your target. The `MLX` trait is required: withou
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.1"))
+implementation(platform("ai.desertant:bom:6.1.0"))
 implementation("ai.desertant:title")
 ```
 <!-- model-install:end -->
