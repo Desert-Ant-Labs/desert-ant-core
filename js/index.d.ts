@@ -162,11 +162,11 @@ export interface DesertAntSettings {
   deviceIdSecret?: string;
 }
 
-/** Internal: a model package registers each core it starts, so `DesertAnt.configure` reaches it. */
-export function registerCore(apply: (settings: { apiKey: string; deviceIdSecret: string | null }) => void): void;
+/** Internal: a model package registers each core it starts, so `DesertAnt.configure` reaches it. Returns a function that removes the core; one registered twice is removed for both. */
+export function registerCore(apply: (settings: { apiKey: string; deviceIdSecret: string | null }) => void): () => void;
 
-/** Internal: a model package registers the flush of each core it starts, so `flushLicenses()` on any model reaches it. */
-export function registerFlush(flush: () => Promise<boolean>): void;
+/** Internal: a model package registers the flush of each core it starts, so `flushLicenses()` on any model reaches it. Returns a function that removes the flush; one registered twice is removed for both. */
+export function registerFlush(flush: () => Promise<boolean>): () => void;
 
 /** Internal: flush every registered core, and `own` when it is not one of them. Resolves true when every core sent everything. */
 export function flushCores(own?: () => Promise<boolean>): Promise<boolean>;
