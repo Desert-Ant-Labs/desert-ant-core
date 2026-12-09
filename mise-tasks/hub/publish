@@ -170,11 +170,11 @@ for (const model of models) {
   const currentNotices = await readCard("model", repo, "THIRD_PARTY_NOTICES.md");
   writeFileSync(`.build/hub/${model.id}.md`, next);
   writeFileSync(`.build/hub/${model.id}.live.md`, current);
-  writeFileSync(`.build/hub/${model.id}.notices.md`, nextNotices);
+  writeFileSync(`.build/hub/${model.id}.notices.md`, nextNotices ?? "");
   writeFileSync(`.build/hub/${model.id}.notices.live.md`, currentNotices);
   const files = {};
   if (next !== current) files["README.md"] = next;
-  if (nextNotices !== currentNotices) files["THIRD_PARTY_NOTICES.md"] = nextNotices;
+  if (nextNotices !== undefined && nextNotices !== currentNotices) files["THIRD_PARTY_NOTICES.md"] = nextNotices;
   if (!Object.keys(files).length) {
     skipped++;
     continue;
