@@ -1,0 +1,103 @@
+{
+ "model": "groove",
+ "version": "1.0.0",
+ "task": "music-timeline",
+ "audio": {
+  "sample_rate": 22050,
+  "channels": 1,
+  "downmix": "mean of channels"
+ },
+ "frontend": {
+  "n_fft": 1024,
+  "hop_length": 441,
+  "n_mels": 128,
+  "fps": 50,
+  "window": "hann_periodic",
+  "center": true,
+  "pad": "reflect",
+  "spectrum": "magnitude / sqrt(n_fft)",
+  "log": "log1p(log_multiplier * mel)",
+  "log_multiplier": 1000.0,
+  "filterbank": "mel_filters.f32",
+  "layout": "frame-major (frames, n_mels)"
+ },
+ "windows": {
+  "frames": 1500,
+  "context": 150,
+  "stitch": "keep each window's frames except `context` at inner edges"
+ },
+ "outputs": {
+  "events": [
+   "beat",
+   "downbeat",
+   "onset",
+   "kick",
+   "snare",
+   "hihat",
+   "boundary"
+  ],
+  "sections": 8,
+  "note": "events are logits; beat already includes downbeat (sum head)"
+ },
+ "artifacts": {
+  "coreml": {
+   "file": "groove.mlmodelc",
+   "precision": "int4",
+   "input": "mel",
+   "outputs": {
+    "events": "events",
+    "sections": "sections"
+   }
+  },
+  "litert": {
+   "file": "groove.tflite",
+   "precision": "fp16-fused",
+   "input": "args_0",
+   "outputs": {
+    "events": "output_0",
+    "sections": "output_1"
+   }
+  }
+ },
+ "analysis": {
+  "beat": {
+   "threshold": 0.5,
+   "radius": 3
+  },
+  "hits": {
+   "threshold": 0.5,
+   "radius": 2,
+   "heads": [
+    "kick",
+    "snare",
+    "hihat"
+   ]
+  },
+  "bars": {
+   "meters": [
+    3,
+    4
+   ],
+   "switch": 0.01,
+   "sharpness": 2.0,
+   "window": 2
+  },
+  "sections": {
+   "boundary_weight": 0.7,
+   "context_bars": 4,
+   "threshold": 0.45,
+   "min_bars": 4,
+   "pooled_bands": 16,
+   "boundary_window_seconds": 0.5
+  },
+  "energy": {
+   "smooth": 5,
+   "percentiles": [
+    2,
+    99.5
+   ],
+   "low_bands": 12,
+   "high_from_band": 80
+  }
+ }
+}

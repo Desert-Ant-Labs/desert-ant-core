@@ -186,6 +186,17 @@ let models: [ModelPackage] = [
         testResources: [.copy("Resources/filler-uh.wav"), .copy("Resources/README.md")]
     ),
     .init(
+        name: "Groove",
+        dependencies: ["AudioIO", "AudioDSP"],
+        testResources: [
+            .copy("Resources/groove_frontend_golden.json"),
+            .copy("Resources/groove_analysis_golden.json"),
+            .copy("Resources/groove_pipeline_golden.json"),
+            .copy("Resources/groove_meta.json"),
+            .copy("Resources/mel_filters.f32"),
+        ]
+    ),
+    .init(
         name: "Ear",
         dependencies: ["AudioIO", "AudioDSP"],
         testResources: [.copy("Resources/ear_frontend_golden.json"), .copy("Resources/ear-parity.json")]

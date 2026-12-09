@@ -1,0 +1,88 @@
+{
+  "name": "@desert-ant-labs/groove",
+  "version": "6.1.0",
+  "description": "Find the beats, bars, tempo, drum hits, sections and energy of a song, in the browser (WebAssembly and LiteRT.js) or in Node (native).",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "homepage": "https://desertant.com/models/groove/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Desert-Ant-Labs/desert-ant-core.git",
+    "directory": "packages/groove-node"
+  },
+  "keywords": [
+    "music",
+    "beat-tracking",
+    "downbeat",
+    "tempo",
+    "drums",
+    "music-structure",
+    "audio",
+    "on-device",
+    "wasm",
+    "litert",
+    "isomorphic"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./browser.js",
+  "browser": "./browser.js",
+  "types": "./index.d.ts",
+  "scripts": {
+    "test": "DAL_LICENSE_ENDPOINT=http://127.0.0.1:9/api/v1 node --test test/groove.test.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./browser.js"
+    },
+    "./native": {
+      "types": "./index.d.ts",
+      "default": "./node.js"
+    },
+    "./browser": {
+      "types": "./index.d.ts",
+      "default": "./browser.js"
+    },
+    "./wasm": "./dist/GrooveWeb.wasm"
+  },
+  "imports": {
+    "#platform": {
+      "browser": "./platform-browser.js",
+      "default": "./platform-node.js"
+    }
+  },
+  "files": [
+    "browser.js",
+    "groove.js",
+    "codec.js",
+    "node.js",
+    "platform-browser.js",
+    "platform-node.js",
+    "index.d.ts",
+    "dist",
+    "native",
+    "LICENSE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.3.0",
+    "@desert-ant-labs/core": "^6.1.0"
+  },
+  "optionalDependencies": {
+    "koffi": "^2.16.3"
+  },
+  "peerDependencies": {
+    "@litertjs/core": "2.6.0"
+  },
+  "peerDependenciesMeta": {
+    "@litertjs/core": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@litertjs/core": "2.6.0"
+  }
+}

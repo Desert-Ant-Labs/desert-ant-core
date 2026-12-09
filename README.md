@@ -40,6 +40,7 @@ let clean = try await Redact().redaction(of: "Email Anna at anna@example.hu.")
 | **Eye** | On-device photo understanding: scenes, quality, faces, people, pets, crops and sharpness. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/eye.md) [Model](https://huggingface.co/desert-ant-labs/eye) |
 | **Face** | On-device face matching across a photo library or through a video. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/face.md) [Model](https://huggingface.co/desert-ant-labs/face) |
 | **Gist** | Multilingual on-device content topic tagging across a 36-topic taxonomy. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/gist.md) [Model](https://huggingface.co/desert-ant-labs/gist) |
+| **Groove** | On-device music analysis: beats, bars, tempo, drum hits, sections and energy. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/groove.md) [Model](https://huggingface.co/desert-ant-labs/groove) |
 | **Moderator** | On-device NSFW image detection, trained only on licensed and synthetic data. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/moderator.md) [Model](https://huggingface.co/desert-ant-labs/moderator) |
 | **Redact** | Multilingual on-device PII detection and redaction. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/redact.md) [Model](https://huggingface.co/desert-ant-labs/redact) |
 | **Shapes** | On-device shape recognition for pen, touch and mouse input. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/shapes.md) [Model](https://huggingface.co/desert-ant-labs/shapes) |
@@ -69,7 +70,7 @@ On Apple platforms, the Swift package requires iOS 18+, macOS 15+, tvOS 18+, vis
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
 ```
 
 Then add a product for each model you use, such as `Emo`. Your app includes only the models you add.
@@ -89,7 +90,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("ai.desertant:bom:6.0.1"))
+    implementation(platform("ai.desertant:bom:6.1.0"))
     implementation("ai.desertant:emo")
     implementation("ai.desertant:redact")
     implementation("ai.desertant:clear")
@@ -171,11 +172,11 @@ Commands pass JSON to each other, so you can transcribe a video once and cut cli
 
 The SDK downloads each model from [Hugging Face](https://huggingface.co/desert-ant-labs) on first use. The models are public, so the download needs no Hugging Face account or token. Each SDK version pins one model revision, so your app gets the same model until you update the SDK. The SDK verifies every download before using it. Tongue's 2MB model ships inside each package, so Tongue never downloads anything.
 
-- By default, the SDK keeps the files in the platform cache directory and reuses them across launches.
+- By default, the SDK keeps the files in the platform cache directory and reuses them across launches. On Windows, the folder is `%USERPROFILE%\.cache\desert-ant-models`, which the Swift and Node SDKs share. In a browser, the SDK keeps them in the site's private storage (the origin private file system) and reuses them across visits. A browser can clear that storage, and a private window has none, so the model then downloads again.
 - Pass `directory` to keep the model in your own folder. If the model files are already in the folder, the SDK uses them and downloads nothing. Otherwise the SDK downloads the model into the folder.
 - On the web, you can serve the files yourself and pass `modelBaseUrl`.
 
-`isDownloaded()` tells you whether a model works with no network. `download()` fetches the model ahead of time and reports progress.
+`isDownloaded()` tells you whether a model works with no network. `download()` fetches the model ahead of time and reports progress. In a browser, `isDownloaded()` returns `false` even when the model is stored, because browser storage can't answer a synchronous call.
 
 `HF_TOKEN` is optional. When the environment sets `HF_TOKEN`, the SDK sends the token to Hugging Face, and Hugging Face allows more downloads per hour. Leave `HF_TOKEN` unset unless downloads hit Hugging Face's rate limit.
 
@@ -184,7 +185,7 @@ The SDK downloads each model from [Hugging Face](https://huggingface.co/desert-a
 Our Hugging Face repos use [Xet](https://huggingface.co/docs/hub/en/xet/index) storage, which splits each file into deduplicated chunks that download in parallel instead of as one stream. On Apple platforms, the Swift package can download through Xet when you turn on a package trait:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0",
         traits: ["Xet"])
 ```
 

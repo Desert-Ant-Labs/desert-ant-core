@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": "6.0.1",
+  "sdkVersion": "6.1.0",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -241,7 +241,7 @@
         { "kind": "data", "name": "Unicode CLDR", "by": "Unicode, Inc.", "license": "Unicode-DFS-2016", "source": "https://cldr.unicode.org", "note": "Emoji annotations in many languages." }
       ],
       "demo": {
-        "space": "desert-ant-labs/emo-demo",
+        "space": null,
         "embed": null,
         "page": "https://desertant.com/models/emo/"
       }
@@ -363,10 +363,42 @@
         { "kind": "file", "name": "IAB Content Taxonomy 2.2", "by": "IAB Tech Lab", "license": "CC-BY-3.0", "source": "https://github.com/InteractiveAdvertisingBureau/Taxonomies", "note": "`taxonomy.json` and `taxonomy_crosswalk.json` include its node IDs and names, adapted to Gist's topics." }
       ],
       "demo": {
-        "space": "desert-ant-labs/gist-demo",
+        "space": null,
         "embed": null,
         "page": "https://desertant.com/models/gist/"
       }
+    },
+    {
+      "id": "groove",
+      "name": "Groove",
+      "tagline": "Find the beats, bars and drum hits of any song.",
+      "summary": "On-device music analysis: beats, bars, tempo, drum hits, sections and energy.",
+      "category": "Music analysis",
+      "lifecycle": "stable",
+      "visibility": "public",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": { "status": "live", "package": "Groove", "platforms": ["apple", "linux", "windows"] },
+        "kotlin": { "status": "live", "package": "ai.desertant:groove", "platforms": ["android"] },
+        "js": { "status": "live", "package": "@desert-ant-labs/groove", "platforms": ["web", "node"] }
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/groove",
+        "url": "https://huggingface.co/desert-ant-labs/groove",
+        "revision": "v1.0.0",
+        "license": "desert-ant-labs-source-available"
+      },
+      "runtime": ["coreml", "litert"],
+      "variants": [],
+      "hub": {
+        "tags": ["audio", "music", "beat-tracking", "downbeat-tracking", "tempo-estimation", "drum-transcription", "music-structure", "on-device", "core-ml", "apple-neural-engine", "litert", "ios", "android"],
+        "pipelineTag": "audio-classification",
+        "libraryName": null
+      },
+      "languages": null,
+      "notices": [],
+      "demo": null
     },
     {
       "id": "moderator",
@@ -452,8 +484,8 @@
         { "kind": "data", "name": "FineWeb-2", "by": "Hugging Face", "license": "ODC-By-1.0", "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2" }
       ],
       "demo": {
-        "space": "desert-ant-labs/redact-demo",
-        "embed": "https://desert-ant-labs-redact-demo.static.hf.space",
+        "space": null,
+        "embed": null,
         "page": "https://desertant.com/models/redact/"
       }
     },
@@ -531,8 +563,8 @@
         { "kind": "data", "name": "DIDI: Digital Ink Diagram data", "by": "Google", "license": "CC-BY-4.0", "source": "https://github.com/google-research/google-research/tree/master/didi_dataset" }
       ],
       "demo": {
-        "space": "desert-ant-labs/shapes-demo",
-        "embed": "https://desert-ant-labs-shapes-demo.static.hf.space",
+        "space": null,
+        "embed": null,
         "page": "https://desertant.com/models/shapes/"
       }
     },
@@ -698,7 +730,7 @@
         { "kind": "data", "name": "Portuguese toxicity annotations", "by": "Nicholas Kluge Corrêa, Aniket Sen, Shiza Fatimah, Sophia Falk, Lennard Landgraf, Julia Kastner and Lucie Flek", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/Polygl0t/portuguese-toxicity-qwen-annotations", "note": "The labels; the texts keep their sources' licenses." }
       ],
       "demo": {
-        "space": "desert-ant-labs/toxic-demo",
+        "space": null,
         "embed": null,
         "page": "https://desertant.com/models/toxic/"
       }
