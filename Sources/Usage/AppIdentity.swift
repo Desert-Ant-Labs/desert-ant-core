@@ -3,6 +3,7 @@
 //
 //   Apple      Bundle.main.bundleIdentifier (e.g. com.acme.app), else process name
 //   Linux      process name (server-side)
+//   Windows    process name, with its extension (e.g. server.exe)
 //   Android    the package name, via the host bridge (context.packageName)
 //   WASI       the page's hostname (browser), else process.title (Node), server-side
 //   other      "unknown"
@@ -98,7 +99,7 @@ public func defaultAppIdentifier() -> String {
 #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS) || os(watchOS)
     if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty { return bundleID }
     return ProcessInfo.processInfo.processName
-#elseif os(Linux)
+#elseif os(Linux) || os(Windows)
     return ProcessInfo.processInfo.processName
 #elseif os(Android)
     guard let raw = host_app_id() else { return "unknown" }
