@@ -11,18 +11,27 @@ import Foundation
 final class CoreAISession: InferenceSession, @unchecked Sendable {
     let runsConcurrently = true
 
+    /// Keeps a Core AI value out of a class's stored layout. A Core AI struct
+    /// stored inline makes the runtime lay the class out through Core AI, and
+    /// looking the class up by name (`NSClassFromString`) then crashes on an OS
+    /// without Core AI, even though no session is ever made there.
+    private final class Boxed<Value> {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     /// Inputs are reused: the runtime binds a buffer on first use, and a new
     /// one per call costs more than the model.
     private final class Instance: @unchecked Sendable {
-        let function: InferenceFunction
+        let function: Boxed<InferenceFunction>
         var inputs: [String: NDArray] = [:]
-        init(function: InferenceFunction) { self.function = function }
+        init(function: InferenceFunction) { self.function = Boxed(function) }
     }
 
     /// The depth `ParallelRuns` keeps in flight.
     static let instanceCount = 4
 
-    private let descriptor: InferenceFunctionDescriptor
+    private let descriptor: Boxed<InferenceFunctionDescriptor>
     private let lock = NSLock()
     private var idle: [Instance]
     private var waiting: [CheckedContinuation<Instance, Never>] = []
@@ -40,7 +49,7 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
               let descriptor = models[0].functionDescriptor(for: name) else {
             throw InferenceError.sessionUnavailable("'\(modelPath)' exposes no inference function")
         }
-        self.descriptor = descriptor
+        self.descriptor = Boxed(descriptor)
         self.idle = try models.map { model in
             guard let function = try model.loadFunction(named: name) else {
                 throw InferenceError.sessionUnavailable("'\(modelPath)' exposes no '\(name)'")
@@ -58,7 +67,7 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
     }
 
     func inputWidth(_ name: String) -> Int? {
-        guard case .ndArray(let array)? = descriptor.inputDescriptor(of: name),
+        guard case .ndArray(let array)? = descriptor.value.inputDescriptor(of: name),
               let last = array.shape.last, last > 0 else { return nil }
         return last
     }
@@ -67,7 +76,7 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
         let instance = await acquire()
         defer { release(instance) }
         for (name, tensor) in inputs {
-            guard case .ndArray(let declared)? = descriptor.inputDescriptor(of: name) else {
+            guard case .ndArray(let declared)? = descriptor.value.inputDescriptor(of: name) else {
                 throw InferenceError.invalidTensor("the model has no tensor input '\(name)'")
             }
             if instance.inputs[name]?.shape != tensor.shape {
@@ -75,7 +84,7 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
             }
             try write(tensor, into: &instance.inputs[name]!, scalarType: declared.scalarType)
         }
-        var produced = try await instance.function.run(inputs: instance.inputs)
+        var produced = try await instance.function.value.run(inputs: instance.inputs)
         return try outputs.map { name in
             guard let value = produced.remove(name), let array = value.ndArray else {
                 throw InferenceError.runFailed("the model returned no '\(name)'")
