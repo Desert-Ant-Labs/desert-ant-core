@@ -334,12 +334,17 @@ public struct FoundationFileSystem: FileSystem {
 
     public func defaultCacheRoot() -> String {
         if let cacheRoot { return cacheRoot }
+        #if os(Windows)
+        // Foundation's caches folder on Windows is %TEMP%, which Storage Sense empties; ~/.cache is where the Node SDK keeps them.
+        return (NSHomeDirectory() as NSString).appendingPathComponent(".cache")
+        #else
         if let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             return url.path
         }
         // Fallback: NSHomeDirectory() is portable (homeDirectoryForCurrentUser is
         // macOS/Linux-only, unavailable on iOS/tvOS/watchOS).
         return NSHomeDirectory() + "/.cache"
+        #endif
     }
 }
 

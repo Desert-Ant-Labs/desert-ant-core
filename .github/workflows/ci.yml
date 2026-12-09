@@ -664,20 +664,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      # The store roots at Foundation's cachesDirectory; ask Foundation itself
-      # where that lands on Windows rather than guessing a path that may not
-      # exist (which would cache nothing and re-download every model).
+      # The store roots at ~/.cache on Windows (FoundationBackend.defaultCacheRoot).
       - name: Locate model cache
         id: modelcache
         shell: pwsh
         run: |
-          'import Foundation; print(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!.path)' |
-            Out-File -Encoding ascii probe.swift
-          swiftc probe.swift -o probe.exe
-          $root = (./probe.exe | Select-Object -Last 1).Trim()
-          Remove-Item probe.swift, probe.exe
-          Write-Host "model cache root: $root\desert-ant-models"
-          "path=$root\desert-ant-models" >> $env:GITHUB_OUTPUT
+          "path=$env:USERPROFILE\.cache\desert-ant-models" >> $env:GITHUB_OUTPUT
 
       - name: Cache downloaded models
         id: models-cache
@@ -754,7 +746,7 @@ jobs:
         run: |
           $env:Path = "$PWD\Vendor\litert\lib\windows-x64;$env:Path"
           $log = "test-license.log"
-          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests|StorageTests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
+          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests|StorageTests|AppIdentityTests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Path $log -Pattern 'Test run with [1-9]' -Quiet)) {
             Write-Host "::error::the license suites discovered no tests, so this run proves nothing"
