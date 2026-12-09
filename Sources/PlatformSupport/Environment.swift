@@ -9,24 +9,32 @@ import Darwin
 #elseif canImport(WASILibc)
 import WASILibc
 #elseif os(Windows)
-import CRT
+import WinSDK
 #endif
 
 /// Read a process environment variable without importing Foundation or a
 /// platform C module in model code.
 public func environmentVariable(_ name: String) -> String? {
-    name.withCString { key in
 #if os(Windows)
-        // The MSVC CRT deprecates getenv (every call site warns), and its
-        // replacement returns a heap copy the caller owns. A missing variable
-        // is a zero return with a nil buffer, not an error.
-        var buffer: UnsafeMutablePointer<CChar>? = nil
-        var length = 0
-        guard _dupenv_s(&buffer, &length, key) == 0, let buffer else { return nil }
-        defer { free(buffer) }
-        return decodeCString(buffer)
-#else
-        return getenv(key).map { decodeCString($0) }
-#endif
+    // The Win32 call, not the CRT's getenv family: the CRT answers from its
+    // own copy of the environment, taken when it started, so it never sees a
+    // variable the host set since through Win32, as Node's process.env does.
+    // _putenv_s writes both, so nothing set through the CRT is lost here.
+    name.withCString(encodedAs: UTF16.self) { key in
+        var buffer = [WCHAR](repeating: 0, count: 256)
+        while true {
+            // Zero is both "not set" and "set to nothing"; only the error tells them apart.
+            SetLastError(DWORD(ERROR_SUCCESS))
+            let length = Int(GetEnvironmentVariableW(key, &buffer, DWORD(buffer.count)))
+            if length == 0 { return GetLastError() == DWORD(ERROR_ENVVAR_NOT_FOUND) ? nil : "" }
+            if length < buffer.count { return String(decoding: buffer[..<length], as: UTF16.self) }
+            // Too small: the return was the size the value needs.
+            buffer = [WCHAR](repeating: 0, count: length)
+        }
     }
+#else
+    name.withCString { key in
+        getenv(key).map { decodeCString($0) }
+    }
+#endif
 }
