@@ -11,9 +11,9 @@ dal_require_swift_packages
 # which is the C ABI in CABI.swift. koffi binds <model>_* over it.
 #
 # Cross-OS builds are not possible, so this runs on each target OS and the
-# release gathers the results. Backends match the rest of the SDK: Linux links
-# the vendored LiteRT and a static Swift+Foundation so the .so is
-# self-contained; macOS uses Core ML against the OS-provided runtime.
+# release gathers the results. Backends match the rest of the SDK: Linux and
+# Windows link the vendored LiteRT and a static Swift+Foundation so the library
+# is self-contained; macOS uses Core ML against the OS-provided runtime.
 #
 # Three Linux distribution rules:
 #   * build against glibc <= 2.28 and libstdc++ <= GLIBCXX_3.4.25, the
@@ -35,15 +35,30 @@ dal_require_swift_packages
 #     on Ubuntu 20.04 because that libcurl's OpenSSL 1.1 binds to the OpenSSL 3
 #     Node exports. The file says more; the check after the ceilings guards it.
 
-# No Windows lane: the npm packages ship natives for linux-x64, linux-arm64 and
-# darwin-arm64 (the three js/src/native.js names), and nothing consumes a
-# win32-x64 core today. Not a toolchain limit - `swift build --product
-# <Product>Node` does produce <Product>Node.dll on a Windows host, which
-# js/src/native.js already knows how to name - but shipping it is a packaging
-# decision, so this skips rather than staging an artifact no package declares.
+# Windows builds a win32-x64 core for test:node and CI. No npm package ships
+# it: the release gathers linux-x64, linux-arm64 and darwin-arm64 only. Three
+# things differ from the other hosts, all at the link:
+#   * the Swift runtime and Foundation link statically, as on Linux, so the
+#     DLL needs no Swift install on the host. Static FoundationNetworking
+#     autolinks `curl`, a name the SDK's static libcurl.lib does not answer
+#     to, and leaves libcurl's own zlib and brotli for the caller to add;
+#   * a DLL exports only what is marked for export, and a static link marks
+#     nothing, so the C ABI koffi binds is exported by name: <model>_create
+#     and every dal_* @_cdecl in Sources;
+#   * Inference links ONNX Runtime on Windows, which no model with a native
+#     core runs. Delay-loaded, the DLL loads without onnxruntime.dll beside it.
+# libLiteRt.dll still needs the Visual C++ runtime (MSVCP140.dll) on the host.
+windows_flags=()
 if [ "$(dal_host_os)" = windows ]; then
-    echo "skip: the npm packages ship no win32-x64 native core"
-    exit 0
+    dal_vendor_onnxruntime
+    eval "$(dal_onnxruntime_link_flags)"
+    windows_flags=(-Xswiftc -static-stdlib ${onnx_flags[@]+"${onnx_flags[@]}"}
+        -Xlinker /NODEFAULTLIB:curl.lib -Xlinker libcurl.lib
+        -Xlinker zlibstatic.lib -Xlinker brotlidec.lib -Xlinker brotlicommon.lib
+        -Xlinker /DELAYLOAD:onnxruntime.dll -Xlinker delayimp.lib)
+    for symbol in $(grep -rhoE '@_cdecl\("dal_[a-z_]+"\)' Sources | sed -E 's/.*"(.*)".*/\1/' | sort -u); do
+        windows_flags+=(-Xlinker "/EXPORT:$symbol")
+    done
 fi
 
 dal_vendor_litert
@@ -80,6 +95,25 @@ for model in $(dal_select "${usage_model:-all}" node); do
         # -x drops local symbols; the exported <model>_* C ABI koffi binds
         # lives in the export table, which strip never touches.
         strip -x "$dest/lib${product}Node.dylib"
+    elif [ "$(dal_host_os)" = windows ]; then
+        dest="packages/$model-node/native/win32-$arch"
+        rm -rf "$dest" && mkdir -p "$dest"
+        eval "$(dal_litert_link_flags)"
+        swift build --scratch-path .build-host -c release --product "${product}Node" ${traits[@]+"${traits[@]}"} \
+            "${litert_flags[@]}" "${windows_flags[@]}" -Xlinker "/EXPORT:${model}_create"
+        # Not .build-host/release: that alias is a symlink, which SwiftPM can
+        # only make with Developer Mode on (see dal_can_symlink).
+        cp ".build-host/out/Products/Release-windows-x86_64/${product}Node.dll" "$(dal_litert_dir)/libLiteRt.dll" "$dest/"
+        llvm-strip --strip-debug "$dest/${product}Node.dll"
+        # A Swift or ONNX Runtime DLL among the load-time imports means the
+        # core only loads on a machine that has this toolchain installed.
+        imports=$(llvm-readobj --coff-imports "$dest/${product}Node.dll" | awk '/^Import \{/ { getline; print $2 }')
+        if grep -qiE '^(swift|Foundation|_Foundation|onnxruntime)' <<< "$imports"; then
+            echo "error: ${product}Node.dll imports a runtime the package does not carry:" >&2
+            grep -iE '^(swift|Foundation|_Foundation|onnxruntime)' <<< "$imports" >&2
+            exit 1
+        fi
+        dal_sweep_bundle_leaks .build-host
     else
         dest="packages/$model-node/native/linux-$arch"
         rm -rf "$dest" && mkdir -p "$dest"
