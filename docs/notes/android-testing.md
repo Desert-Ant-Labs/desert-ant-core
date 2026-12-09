@@ -68,8 +68,8 @@ mise run test:android
 ```
 
 That task also runs the core's plain JVM and Robolectric tests. The focused
-runtime checks and their preparation commands are described in
-[Android SDK verification](android-verification.md). Full CI runs use those runtime checks as the compatibility gate.
+runtime checks run in the Android compatibility workflow
+(`.github/workflows/android-compatibility.yml`). Full CI runs use those runtime checks as the compatibility gate.
 
 ## Published artifacts and version alignment
 
@@ -81,7 +81,7 @@ aligns without an explicit BOM import.
 
 The Android compatibility workflow stages three consumer APK pairs with
 `mise run test:android-prepare`. Full runs test APIs 24 and 37. The tests construct Emo from matching artifacts, force an older core, and substitute a pre-handshake native library into a current AAR. CI also installs the minified
-release app and creates every model in it (see [R8 and the minified consumer](android-verification.md#r8-and-the-minified-consumer)).
+release app and creates every model in it, and `Tools/android/r8_check.py` checks that R8 kept every name native code looks up.
 These smoke tests need no model weights or network access on the device. CI stages only the emulator ABI for these APKs. To run
 the smoke test on a connected Android target:
 
