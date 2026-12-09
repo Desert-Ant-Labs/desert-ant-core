@@ -467,7 +467,7 @@ dal_vendor_onnxruntime() {
     dest=$(dal_onnxruntime_dir)
     [ -n "$dest" ] || return 0
     [ -f "$dest/onnxruntime.dll" ] && [ -f "$dest/onnxruntime.lib" ] \
-        && [ -f "$dest/DirectML.dll" ] && return 0
+        && [ -f "$dest/DirectML.dll" ] && [ -f "$dest/ThirdPartyNotices.txt" ] && return 0
 
     mkdir -p "$dest"
     echo "Fetching ONNX Runtime $DAL_ORT_VERSION (DirectML, windows-x64, one-time)..." >&2
@@ -494,6 +494,8 @@ dal_vendor_onnxruntime() {
     cp "$capi/onnxruntime.dll" "$capi/DirectML.dll" "$dest/"
     [ -f "$capi/onnxruntime_providers_shared.dll" ] \
         && cp "$capi/onnxruntime_providers_shared.dll" "$dest/"
+    # The notices for the code onnxruntime.dll contains, for anything that ships the DLL.
+    cp "$tmp/x/onnxruntime/ThirdPartyNotices.txt" "$dest/"
     dal_windows_import_lib "$dest/onnxruntime.dll" "$dest/onnxruntime.lib"
     rm -rf "$tmp"
 }
