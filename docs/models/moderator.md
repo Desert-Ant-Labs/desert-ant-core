@@ -22,7 +22,7 @@ Per-region detail (nipples, genitals, buttocks, nudity, sexual activity) is avai
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
 ```
 
 Then add the `Moderator` product to your target.
@@ -30,7 +30,7 @@ Then add the `Moderator` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.0.1"))
+implementation(platform("ai.desertant:bom:6.1.0"))
 implementation("ai.desertant:moderator")
 ```
 
