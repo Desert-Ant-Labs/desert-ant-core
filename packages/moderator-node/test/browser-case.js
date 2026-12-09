@@ -134,8 +134,8 @@ export function check(r) {
   };
   const max = (g) => Math.max(g.nipples, g.genitals, g.buttocks, g.nude, g.sexAct);
 
-  // Not asserted: the browser core's model store is in memory (persistence is the
-  // HTTP cache), so isDownloaded() reads false there for every model, Shapes too.
+  // Not asserted: the browser keeps models in storage that only answers
+  // asynchronously, so isDownloaded() reads false there for every model, Shapes too.
   if (typeof r.isDownloaded !== "boolean") fail("isDownloaded() is not a boolean");
   // 0.03, not the 0.02 of the native suites: LiteRT.js's wasm kernels land up
   // to 0.019 from the fp32 reference on these images, and the int8 file drifts

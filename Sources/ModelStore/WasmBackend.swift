@@ -1,8 +1,8 @@
 // wasm backend: HTTP via JS `fetch`; filesystem via node's `fs` (whose *Sync
-// methods match the synchronous FileSystem seam) on node, or an in-memory store
-// in the browser (browser persistence is async - OPFS/Cache API - and would need
-// its own backend; the browser HTTP cache covers refetch). The download
-// and SHA-256 verification are the shared Swift ModelStore on every platform.
+// methods match the synchronous FileSystem seam) on node, or in the browser an
+// in-memory store kept in the origin private file system (MemoryFileSystem says
+// how). The download and SHA-256 verification are the shared Swift ModelStore
+// on every platform.
 #if os(WASI)
 import JSHost
 import JavaScriptKit
@@ -14,12 +14,21 @@ public func jsIsNode() -> Bool {
     JSObject.global.process.object?.versions.object?.node.string != nil
 }
 
-/// In-memory filesystem for the browser, where there is no synchronous disk.
-/// A class so writes made by the transport are visible to the store and to the
-/// caller that reads the files back after downloading.
+/// The browser's filesystem. The store's calls are synchronous and the browser's
+/// storage (the origin private file system) is not, so the files live in memory
+/// and are copied in from storage before the store looks (``restore(_:files:)``) and
+/// out to it after a download (``persist(_:)``). Storage holds the same layout
+/// as every other platform's cache, manifest included, so a model downloads
+/// once per revision. A class so writes made by the transport are visible to
+/// the store and to the caller that reads the files back after downloading.
+///
+/// Storage is best effort: a browser without it, a private window or a full
+/// quota leaves the model in memory, where it downloads again on the next load.
 public final class MemoryFileSystem: FileSystem, @unchecked Sendable {
     private let cacheRoot: String
     private var files: [String: [UInt8]] = [:]
+    /// Paths whose bytes storage already holds.
+    private var stored: Set<String> = []
 
     public init(cacheRoot: String) { self.cacheRoot = cacheRoot }
     public func defaultCacheRoot() -> String { cacheRoot }
@@ -29,13 +38,135 @@ public final class MemoryFileSystem: FileSystem, @unchecked Sendable {
         guard let b = files[path] else { throw ModelStoreError.io("read(\(path))") }
         return b
     }
-    public func write(_ path: String, _ bytes: [UInt8]) throws { files[path] = bytes }
+    public func write(_ path: String, _ bytes: [UInt8]) throws { files[path] = bytes; stored.remove(path) }
     public func makeDirectory(_ path: String) throws {}
     public func move(_ from: String, to: String) throws {
         guard let b = files[from] else { throw ModelStoreError.io("move(\(from))") }
         files[to] = b; files[from] = nil
+        stored.remove(to)
     }
     public func remove(_ path: String) { files[path] = nil }
+
+    private func manifestPath(_ directory: String) -> String {
+        directory + "/" + ModelStore.metadataDirectory + "/manifest"
+    }
+
+    public func restore(_ directory: String, files requested: [String]) async {
+        let manifest = manifestPath(directory)
+        do {
+            // The whole manifest comes in, so a download here merges with every stored spec's
+            // entries. Only the requested files' bytes do: a location can hold several models.
+            if files[manifest] == nil {
+                guard let bytes = try await BrowserStorage.read(manifest) else { return }
+                files[manifest] = bytes
+            }
+            guard let parsed = files[manifest].flatMap(Manifest.parse) else { return }
+            for entry in parsed.entries where ModelStore.belongs(entry.path, to: requested) {
+                let path = directory + "/" + entry.path
+                guard files[path] == nil, let file = try await BrowserStorage.read(path) else { continue }
+                files[path] = file
+                stored.insert(path)
+            }
+        } catch {
+            jsTransportDebugLog("restore \(directory): \(error)")
+        }
+    }
+
+    public func persist(_ directory: String) async {
+        let manifest = manifestPath(directory)
+        guard let parsed = files[manifest].flatMap(Manifest.parse) else { return }
+        do {
+            // The manifest goes last, as on disk: it is what marks the files complete.
+            for entry in parsed.entries {
+                let path = directory + "/" + entry.path
+                guard !stored.contains(path), let file = files[path] else { continue }
+                try await BrowserStorage.write(path, file)
+                stored.insert(path)
+            }
+            // Another tab may have stored its own model here since this one read the manifest.
+            let theirs = try await BrowserStorage.read(manifest).flatMap(Manifest.parse)
+            let merged = (theirs.map(parsed.adding) ?? parsed).serialized()
+            try await BrowserStorage.write(manifest, merged)
+            files[manifest] = merged
+        } catch {
+            jsTransportDebugLog("persist \(directory): \(error)")
+        }
+    }
+}
+
+/// The origin private file system, by path. Every call can fail (no such API,
+/// a private window, a full quota), and a JS exception raised through a
+/// non-throwing JavaScriptKit call cannot be caught, so each goes through `call`.
+private enum BrowserStorage {
+    private static func call(_ object: JSObject, _ method: String, _ arguments: [ConvertibleToJSValue] = []) async throws -> JSValue {
+        guard let function = object[method].function else {
+            throw ModelStoreError.io("\(method): not in this browser")
+        }
+        let result: JSValue
+        do {
+            result = try function.throws(this: object, arguments: arguments)
+        } catch {
+            throw ModelStoreError.io("\(method): \(error)")
+        }
+        guard let promise = JSPromise(from: result) else { return result }
+        do {
+            return try await promise.value
+        } catch {
+            throw ModelStoreError.io("\(method): \(error)")
+        }
+    }
+
+    private static func handle(_ value: JSValue, _ what: String) throws -> JSObject {
+        guard let object = value.object else { throw ModelStoreError.io("\(what): no handle") }
+        return object
+    }
+
+    /// The directory holding `path`, and the file's name in it.
+    private static func locate(_ path: String, create: Bool) async throws -> (JSObject, String) {
+        guard let storage = JSObject.global.navigator.object?.storage.object else {
+            throw ModelStoreError.io("no storage in this browser")
+        }
+        var names = path.split(separator: "/").map(String.init)
+        guard let name = names.popLast() else { throw ModelStoreError.io("no file in \(path)") }
+        var directory = try handle(try await call(storage, "getDirectory"), "getDirectory")
+        for component in names {
+            directory = try handle(
+                try await call(directory, "getDirectoryHandle", [component, options(create: create)]), component)
+        }
+        return (directory, name)
+    }
+
+    private static func options(create: Bool) -> JSValue {
+        guard let options = JSObject.global.Object.function?.new() else { return .undefined }
+        options.create = create.jsValue
+        return .object(options)
+    }
+
+    /// The file's bytes, or `nil` when storage has no such file.
+    static func read(_ path: String) async throws -> [UInt8]? {
+        guard let (directory, name) = try? await locate(path, create: false),
+              let file = try? await call(directory, "getFileHandle", [name]).object else { return nil }
+        let blob = try handle(try await call(file, "getFile"), "getFile")
+        let buffer = try await call(blob, "arrayBuffer")
+        guard let constructor = JSObject.global.Uint8Array.function,
+              let array = JSTypedArray<UInt8>(from: .object(constructor.new(buffer))) else {
+            throw ModelStoreError.io("bytes(\(path))")
+        }
+        return array.withUnsafeBytes { Array($0) }
+    }
+
+    static func write(_ path: String, _ bytes: [UInt8]) async throws {
+        let (directory, name) = try await locate(path, create: true)
+        let file = try handle(try await call(directory, "getFileHandle", [name, options(create: true)]), name)
+        let writable = try handle(try await call(file, "createWritable"), "createWritable")
+        do {
+            _ = try await call(writable, "write", [JSTypedArray<UInt8>(bytes)])
+        } catch {
+            _ = try? await call(writable, "abort")
+            throw error
+        }
+        _ = try await call(writable, "close")
+    }
 }
 
 
@@ -217,13 +348,14 @@ public extension StoredModel {
 
 public extension ModelStore {
     /// `cacheRoot` is the base for the managed nested layout (node `~/.cache`);
-    /// empty in the browser (in-memory filesystem).
+    /// empty in the browser, where the layout sits at the root of the origin's
+    /// private file system.
     static func platformDefault(cacheRoot: String?) throws -> ModelStore {
         ModelStore.js(cacheRoot: cacheRoot ?? "").0
     }
 
-    /// Default wasm store: JS `fetch` + node `fs` (persistent) or, in the
-    /// browser, an in-memory filesystem. Returns the filesystem too so the
+    /// Default wasm store: JS `fetch` + node `fs` or, in the browser, the
+    /// in-memory filesystem kept in storage. Returns the filesystem too so the
     /// caller can read the downloaded files back from the same store.
     static func js(cacheRoot: String, endpoint: String = "https://huggingface.co") -> (ModelStore, FileSystem) {
         let fs: FileSystem = jsIsNode() ? JSFileSystem(cacheRoot: cacheRoot) : MemoryFileSystem(cacheRoot: cacheRoot)
