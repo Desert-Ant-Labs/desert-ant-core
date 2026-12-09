@@ -42,11 +42,12 @@
 # the LiteRT runtime that Tools/dal.sh vendors out of the win_amd64 wheel, and
 # the import library it needs is generated from the DLL's export table with the
 # llvm-readobj and llvm-lib that ship in the Swift toolchain, so no MSVC
-# developer prompt is involved. The other three skip with a reason: there is no
-# win32-x64 npm native to stage, the Android cross-compile has no unattended
-# Windows toolchain install, and the wasm build needs symbolic links (turn on
-# Developer Mode) plus a Swift release that has a published wasm SDK. `mise run
-# build` stays green on all three hosts and builds what each one can.
+# developer prompt is involved. `mise run build:node-native` builds a win32-x64
+# core for test:node, which no npm package ships. The other two skip with a
+# reason: the Android cross-compile has no unattended Windows toolchain
+# install, and the wasm build needs symbolic links (turn on Developer Mode)
+# plus a Swift release that has a published wasm SDK. `mise run build` stays
+# green on all three hosts and builds what each one can.
 #
 # `mise run test` on Windows runs every check and suite but test:wasi and
 # test:browser, which skip for the same wasm reasons. test:swift runs debug

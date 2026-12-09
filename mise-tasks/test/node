@@ -47,12 +47,6 @@ for model in $(dal_select "${usage_model:-all}" node); do
         ( cd "$dir" && npm test ${npm_args[@]+"${npm_args[@]}"} )
         continue
     fi
-    # build:node-native has no Windows lane, so there is nothing to point the
-    # reader at here: the suite cannot run and that is not a setup mistake.
-    if [ "$(dal_host_os)" = windows ] && [ ! -d "$dir/native/$key" ]; then
-        echo "== $model: skipped, the package ships no $key native core =="
-        continue
-    fi
     [ -d "$dir/native/$key" ] || {
         echo "error: $dir/native/$key is missing; run 'mise run build:node-native $model' first" >&2
         exit 1
