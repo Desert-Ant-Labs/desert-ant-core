@@ -34,6 +34,8 @@ private nonisolated(unsafe) var gHttpDownload: jmethodID?
 private nonisolated(unsafe) var gHttpRequest: jmethodID?
 private nonisolated(unsafe) var gPrefsGet: jmethodID?
 private nonisolated(unsafe) var gPrefsSet: jmethodID?
+private nonisolated(unsafe) var gLicenseRecordLock: jmethodID?
+private nonisolated(unsafe) var gLicenseRecordUnlock: jmethodID?
 private nonisolated(unsafe) var gAppId: jmethodID?
 private nonisolated(unsafe) var gApiKey: jmethodID?
 private nonisolated(unsafe) var gAudioDecode: jmethodID?
@@ -200,6 +202,26 @@ private func hostPrefsGet(_ key: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
             env.pointee!.pointee.CallStaticObjectMethodA(env, gHostClass, gPrefsGet, $0.baseAddress)
         }
         return resultBytes(env, result)
+    }
+}
+
+// 1 when the host's lock is held. 0 when the host threw or its wait ran out, so nothing is held.
+private func hostLicenseRecordLock() -> Int32 {
+    withHostEnv { env -> Int32? in
+        let held = env.pointee!.pointee.CallStaticBooleanMethodA(env, gHostClass, gLicenseRecordLock, nil)
+        if env.pointee!.pointee.ExceptionCheck(env) == JNI_TRUE {
+            env.pointee!.pointee.ExceptionClear(env)
+            return 0
+        }
+        return held == JNI_TRUE ? 1 : 0
+    } ?? -1
+}
+
+private func hostLicenseRecordUnlock() {
+    _ = withHostEnv { env -> Void? in
+        env.pointee!.pointee.CallStaticVoidMethodA(env, gHostClass, gLicenseRecordUnlock, nil)
+        if env.pointee!.pointee.ExceptionCheck(env) == JNI_TRUE { env.pointee!.pointee.ExceptionClear(env) }
+        return ()
     }
 }
 
@@ -425,6 +447,9 @@ public func installHostBridge(_ env: HostEnv, _ cls: jclass?) {
     // Optional: persistence via SharedPreferences.
     gPrefsGet = optionalStaticMethod(env, cls, "prefsGet", "([B)[B")
     gPrefsSet = optionalStaticMethod(env, cls, "prefsSet", "([B[B)V")
+    // Optional: the lock every model library takes around the stored license.
+    gLicenseRecordLock = optionalStaticMethod(env, cls, "licenseRecordLock", "()Z")
+    gLicenseRecordUnlock = optionalStaticMethod(env, cls, "licenseRecordUnlock", "()V")
     // Optional: the app identity a license grant names.
     gAppId = optionalStaticMethod(env, cls, "appId", "()[B")
     // Optional: the API key the host app set in code.
@@ -449,6 +474,9 @@ public func installHostBridge(_ env: HostEnv, _ cls: jclass?) {
     if gHttpRequest != nil { host_set_http_request(hostHttpRequest) }
     if gPrefsGet != nil { host_set_prefs_get(hostPrefsGet) }
     if gPrefsSet != nil { host_set_prefs_set(hostPrefsSet) }
+    if gLicenseRecordLock != nil, gLicenseRecordUnlock != nil {
+        host_set_license_record_lock(hostLicenseRecordLock, hostLicenseRecordUnlock)
+    }
     if gAppId != nil { host_set_app_id(hostAppId) }
     if gApiKey != nil { host_set_api_key(hostApiKey) }
     if gAudioDecode != nil { host_set_audio_decode(hostAudioDecode) }

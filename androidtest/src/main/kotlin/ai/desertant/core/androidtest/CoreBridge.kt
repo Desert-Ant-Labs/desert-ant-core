@@ -26,4 +26,7 @@ object CoreBridge {
 
     // Whether the Swift core accepts the license [token] under the `kid=key` lines in [keys] (both UTF-8).
     @JvmStatic external fun verifyLicense(host: Class<*>, token: ByteArray, keys: ByteArray): Boolean
+
+    // Runs Swift's withLicenseRecordLock on a thread the JVM does not know, and returns when it held the lock.
+    @JvmStatic external fun withLicenseRecordLock(host: Class<*>)
 }

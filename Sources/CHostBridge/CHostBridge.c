@@ -63,6 +63,16 @@ char *host_prefs_get(const char *key) { return g_prefs_get ? g_prefs_get(key) : 
 void host_set_prefs_set(HostPrefsSetFn fn) { g_prefs_set = fn; }
 void host_prefs_set(const char *key, const char *value) { if (g_prefs_set) g_prefs_set(key, value); }
 
+static HostLicenseRecordLockFn g_license_record_lock = 0;
+static HostLicenseRecordUnlockFn g_license_record_unlock = 0;
+
+void host_set_license_record_lock(HostLicenseRecordLockFn lock, HostLicenseRecordUnlockFn unlock) {
+    g_license_record_lock = lock;
+    g_license_record_unlock = unlock;
+}
+int32_t host_license_record_lock(void) { return g_license_record_lock ? g_license_record_lock() : -1; }
+void host_license_record_unlock(void) { if (g_license_record_unlock) g_license_record_unlock(); }
+
 static HostAppIdFn g_app_id = 0;
 
 void host_set_app_id(HostAppIdFn fn) { g_app_id = fn; }
