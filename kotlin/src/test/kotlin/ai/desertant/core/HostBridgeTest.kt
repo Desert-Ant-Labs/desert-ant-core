@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -13,6 +14,33 @@ class HostBridgeTest {
     @Before @After fun reset() {
         HostBridge.applicationId = null
         HostBridge.preferences = null
+        DesertAnt.logger = null
+        DesertAnt.logLevel = LogLevel.WARNING
+    }
+
+    /** A failed file list or download reaches the app's logger as an `http`
+     *  warning naming the URL and the exception. */
+    @Test fun httpFailuresGoToTheAppLogger() {
+        val logged = mutableListOf<Triple<LogLevel, String, String>>()
+        DesertAnt.logger = { level, source, message -> logged.add(Triple(level, source, message)) }
+
+        assertArrayEquals(ByteArray(0), HostBridge.httpTree(bytes("nope://tree")))
+        assertEquals(-1, HostBridge.httpDownload(bytes("nope://file"), bytes("unused")))
+
+        assertEquals(listOf(LogLevel.WARNING, LogLevel.WARNING), logged.map { it.first })
+        assertEquals(listOf("http", "http"), logged.map { it.second })
+        assertTrue(logged[0].third.startsWith("model file list failed: nope://tree: java.net.MalformedURLException"))
+        assertTrue(logged[1].third.startsWith("model download failed: nope://file: java.net.MalformedURLException"))
+    }
+
+    @Test fun httpFailuresRespectTheLogLevel() {
+        val logged = mutableListOf<String>()
+        DesertAnt.logger = { _, _, message -> logged.add(message) }
+        DesertAnt.logLevel = LogLevel.ERROR
+
+        HostBridge.httpTree(bytes("nope://tree"))
+
+        assertEquals(emptyList<String>(), logged)
     }
 
     /** Unattached, the native side reads an empty app id and store, which is
