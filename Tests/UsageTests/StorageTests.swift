@@ -123,4 +123,11 @@ struct AppIdentityTests {
         // On macOS this is the bundle id or the test process name.
         #expect(!defaultAppIdentifier().isEmpty)
     }
+
+    #if os(Linux) || os(Windows)
+    @Test func theIdentityIsTheProcessName() {
+        #expect(defaultAppIdentifier() == ProcessInfo.processInfo.processName)
+        #expect(defaultAppIdentifier() != "unknown")
+    }
+    #endif
 }
