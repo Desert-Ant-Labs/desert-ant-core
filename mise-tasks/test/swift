@@ -21,6 +21,11 @@ if [ "${usage_model:-all}" != all ]; then
 fi
 
 dal_vendor_litert
+dal_vendor_litert_lm
+title_flags=()
+if [ "$(dal_host_os)" = linux ] || [ "$(dal_host_os)" = windows ]; then
+    title_flags=(-Xcc "-I$PWD/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")
+fi
 dal_drop_stale_archives .build-host
 # Own port: the umbrella `test` runs this and test:wasi in parallel, and both
 # start an echo server. The suites read DAL_ECHO_PORT (8199 when unset).
@@ -68,7 +73,8 @@ elif [ "$(dal_host_os)" = windows ]; then
     # onnxruntime.dll into. dal_stage_onnxruntime says why PATH will not do
     # for that one: System32 ships a Windows ML copy that outranks it.
     swift build --scratch-path .build-host -c "$config" --build-tests \
-        ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
+        ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"} \
+        ${title_flags[@]+"${title_flags[@]}"}
     case "$config" in
         release) products=Release-windows-x86_64 ;;
         *) products=Debug-windows-x86_64 ;;
@@ -76,10 +82,10 @@ elif [ "$(dal_host_os)" = windows ]; then
     dal_stage_onnxruntime ".build-host/out/Products/$products"
     log=$(mktemp)
     status=0
-    PATH="$PWD/$(dal_litert_dir):$PATH" \
+    PATH="$PWD/$(dal_litert_dir):$PWD/$(dal_litert_lm_dir):$PATH" \
         swift test --scratch-path .build-host -c "$config" -Xswiftc -O --disable-xctest \
         ${filter[@]+"${filter[@]}"} ${litert_flags[@]+"${litert_flags[@]}"} \
-        ${onnx_flags[@]+"${onnx_flags[@]}"} \
+        ${onnx_flags[@]+"${onnx_flags[@]}"} ${title_flags[@]+"${title_flags[@]}"} \
         2>&1 | tee "$log" || status=$?
 
     # Before any exit below: SwiftPM copies every resource bundle into the
@@ -108,7 +114,8 @@ elif [ "$(dal_host_os)" = windows ]; then
     fi
 else
     litert=$(dal_litert_dir)
-    LD_LIBRARY_PATH="$litert${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    litert_lm=$(dal_litert_lm_dir)
+    LD_LIBRARY_PATH="$litert${litert_lm:+:$litert_lm}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         swift test --scratch-path .build-host -c release --disable-xctest \
-        ${filter[@]+"${filter[@]}"} -Xlinker "-L$litert"
+        ${filter[@]+"${filter[@]}"} -Xlinker "-L$litert" ${title_flags[@]+"${title_flags[@]}"}
 fi
