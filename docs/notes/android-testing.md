@@ -54,7 +54,7 @@ To run just the Robolectric storage cases while developing:
 
 ## Instrumented tests
 
-Use `src/androidTest` for shipping native libraries, JNI callbacks, LiteRT,
+Use `src/androidTest` for shipping native libraries, JNI callbacks, the Ant Kernels,
 model inference and platform behavior that host simulation cannot establish.
 This includes real codecs, hardware bitmaps, pre-unlock access and persistence
 across process death. JVM HTTP or signature tests can check the bridge's logic,
@@ -69,18 +69,26 @@ mise run test:android
 
 That task also runs the core's plain JVM and Robolectric tests. The focused
 runtime checks run in the Android compatibility workflow
-(`.github/workflows/android-compatibility.yml`). Full CI runs use those runtime checks as the compatibility gate.
+(`.github/workflows/android-compatibility.yml`). Full CI runs use those runtime
+checks as the compatibility gate. For device tests they do not use that task:
+they build every model's test APK on the host, then `Tools/android/models.py`
+installs and runs them on a separate emulator runner with `adb` alone.
+
+The Ant Kernels need AVX2 on x86_64. An emulator's default CPU doesn't have it,
+so Moderator and Uhm run the slow scalar fallback and Title doesn't load. CI
+starts its API 37 emulator with `-qemu -cpu host`; do the same when you run the
+model tests on an x86_64 emulator. The API 24 image doesn't boot with it.
 
 ## Published artifacts and version alignment
 
 `mise run check:android-consumer` publishes the BOM, core, and every SDK into
 the fixture's own Maven Local repository. It checks the POM and Gradle module
 metadata, builds against versionless dependencies with the pinned Kotlin
-compiler, runs Tongue on a plain JVM, and checks that an older model request
-aligns without an explicit BOM import.
+compiler, and checks that an older model request aligns without an explicit
+BOM import.
 
-The Android compatibility workflow stages three consumer APK pairs with
-`mise run test:android-prepare`. Full runs test APIs 24 and 37. The tests construct Emo from matching artifacts, force an older core, and substitute a pre-handshake native library into a current AAR. CI also installs the minified
+The Android compatibility workflow stages the consumer APKs with
+`mise run test:android-prepare`. Full runs test APIs 24 and 37. The handshake test constructs Emo from matching artifacts. CI also installs the minified
 release app and creates every model in it, and `Tools/android/r8_check.py` checks that R8 kept every name native code looks up.
 These smoke tests need no model weights or network access on the device. CI stages only the emulator ABI for these APKs. To run
 the smoke test on a connected Android target:
