@@ -6,13 +6,19 @@ import JavaScriptKit
 // `nonisolated(unsafe)` because `JSObject` is not Sendable: a JS reference belongs
 // to the context that made it, and this module only ever runs on wasm, which is
 // single-threaded. Same basis as every other wasm-only unchecked global here.
-private nonisolated(unsafe) let jsNormalize: JSObject =
-    JSObject.global.Function.function!.new("s", "return s.normalize('NFKC')")
+//
+// The method is called through `call`, with no JavaScript made from text: a page
+// whose Content Security Policy has no 'unsafe-eval' refuses the `Function`
+// constructor.
+private nonisolated(unsafe) let jsNormalize: JSObject? =
+    JSObject.global.String.function?.prototype.object?.normalize.object
 
-func nfkcNormalize(_ s: String) -> String { jsNormalize(s).string ?? s }
+private func normalize(_ s: String, _ form: String) -> String {
+    guard let call = jsNormalize?.call.function else { return s }
+    return call(this: jsNormalize!, s, form).string ?? s
+}
 
-private nonisolated(unsafe) let jsNormalizeNFC: JSObject =
-    JSObject.global.Function.function!.new("s", "return s.normalize('NFC')")
+func nfkcNormalize(_ s: String) -> String { normalize(s, "NFKC") }
 
-func nfcNormalize(_ s: String) -> String { jsNormalizeNFC(s).string ?? s }
+func nfcNormalize(_ s: String) -> String { normalize(s, "NFC") }
 #endif
