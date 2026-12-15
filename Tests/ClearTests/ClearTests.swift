@@ -161,15 +161,15 @@ struct ClearTests {
         #expect(ModelVariant.clearStudio.rawValue == "clear-studio")
         #expect(ModelVariant.clearNatural.rawValue == "clear-natural")
         #expect(ModelVariant.clearNatural.coreML == "clear-natural.mlmodelc")
-        #expect(ModelVariant.clearNatural.tflite == "clear-natural.tflite")
+        #expect(ModelVariant.clearNatural.antKernels == "ant/clear-natural.antk")
 
         // A variant's manifest carries that variant alone.
         let natural = ModelVariant.clearNatural.distribution
         #expect(natural.repo == ClearModel.repo)
         #expect(natural.revision == ClearModel.revision)
-        for (_, files) in natural.files {
-            #expect(files.allSatisfy { $0.hasPrefix("clear-natural") }, "got \(files)")
-        }
+        #expect(natural.files == [.apple: ["ant/clear-natural.antk"]])
+        #expect(natural.runtimeFiles == [.antKernels: ["ant/clear-natural.antk"]])
+        #expect(natural.sha256.keys.sorted() == ["ant/clear-natural.antk"])
 
         // The catalog entry stays the default variant, which is what the shared
         // fixture and tooling read.
@@ -177,7 +177,7 @@ struct ClearTests {
 
         // A path identifies its variant; anything else is not a published one.
         #expect(ModelVariant.inferred(fromPath: "/tmp/x/clear-studio.mlmodelc") == .clearStudio)
-        #expect(ModelVariant.inferred(fromPath: "clear-natural.tflite") == .clearNatural)
+        #expect(ModelVariant.inferred(fromPath: "ant/clear-natural.antk") == .clearNatural)
         #expect(ModelVariant.inferred(fromPath: "/tmp/my-own-export.tflite") == nil)
     }
 }
@@ -189,11 +189,9 @@ struct ClearTests {
 // never does).
 #if !os(WASI)
 @Suite(.serialized, .modelBacked) struct ClearModelTests {
-    /// An enhancer over the cached artifact for this platform: the Core ML
-    /// directory on Apple, the LiteRT file elsewhere. The fixture downloads it
-    /// once per process and every test here reuses it.
+    /// The fixture builds the Core ML program once from the same weights the other platforms open directly.
     private func enhancer() async throws -> Clear {
-        let files = try await ModelFixture.files(ClearModel.self)
+        let files = try await ModelFixture.preparedFiles(ClearModel.self)
         return try Clear(modelPath: files.path(ClearModel.artifact), revision: ClearModel.revision)
     }
 
@@ -612,7 +610,7 @@ struct ClearTests {
 #if !os(WASI)
 @Suite(.serialized, .modelBacked) struct ClearBindingTests {
     private func enhancer() async throws -> Clear {
-        let files = try await ModelFixture.files(ClearModel.self)
+        let files = try await ModelFixture.preparedFiles(ClearModel.self)
         return try Clear(modelPath: files.path(ClearModel.artifact), revision: ClearModel.revision)
     }
 

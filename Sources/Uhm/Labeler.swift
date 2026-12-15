@@ -11,6 +11,7 @@
 import AVFoundation
 import Foundation
 import CoreML
+import DesertAnt
 import SoundAnalysis
 
 /// Per-filler type labeler. Used by `Uhm` to attach a `FillerType` to each
@@ -35,16 +36,15 @@ final class FillerTypeClassifier: NSObject, @unchecked Sendable {
     let config: Config
     private let model: MLModel
 
-    init(modelURL: URL, config: Config = .default) throws {
+    init(modelURL: URL, config: Config = .default, units: ComputeUnits = .all) throws {
         self.config = config
-        let url = modelURL
-        let compiled: URL
-        if url.pathExtension == "mlmodelc" {
-            compiled = url
-        } else {
-            compiled = try MLModel.compileModel(at: url)
+        let compiled = modelURL.pathExtension == "mlmodelc" ? modelURL : try MLModel.compileModel(at: modelURL)
+        let policy = CoreMLPolicy.policy(units, model: UhmModel.labelerPolicy)
+        self.model = try CoreMLPolicy.open(model: UhmModel.labelerID, policy: policy) { units in
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = units.mlComputeUnits
+            return try MLModel(contentsOf: compiled, configuration: configuration)
         }
-        self.model = try MLModel(contentsOf: compiled)
     }
 
     /// The winning filler type for one clip of samples, or `nil` when nothing

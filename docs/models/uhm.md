@@ -9,7 +9,7 @@ On-device filler-word detection: frame-precise "uh"/"um"/"hmm" spans.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 5 |
-| **Weights** | [v1.2.0](https://huggingface.co/desert-ant-labs/uhm/tree/v1.2.0) |
+| **Weights** | [v1.2.1](https://huggingface.co/desert-ant-labs/uhm/tree/v1.2.1) |
 | **Demo** | https://desertant.com/models/uhm/ |
 <!-- model:end -->
 
@@ -21,7 +21,7 @@ Find every "uh", "um" and "hmm" in an audio file, down to 20ms. Uhm runs on devi
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Uhm` product to your target.
@@ -29,15 +29,14 @@ Then add the `Uhm` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:uhm")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/uhm @litertjs/core   # browser
-npm i @desert-ant-labs/uhm                  # Node, prebuilt native core
+npm i @desert-ant-labs/uhm
 ```
 <!-- model-install:end -->
 
@@ -93,7 +92,7 @@ uhm.close()
 
 ### JavaScript
 
-The default import is the browser build, which runs on WebAssembly and LiteRT.js. For inference in Node, import the `/native` subpath, which runs a prebuilt native core.
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```js
 import { Uhm } from "@desert-ant-labs/uhm";           // browser
@@ -131,11 +130,10 @@ The SDK downloads the weights from Hugging Face on first use and caches them. Se
 
 | File | Format | Size | Use |
 |---|---|---:|---|
-| `uhm.mlmodelc/` | Core ML fp16 (compiled) | 45MB | iOS and macOS, on device |
-| `uhm.aimodel/` | Core AI | 45MB | iOS 27 and macOS 27, where the Swift SDK prefers it over Core ML |
-| `uhm.tflite` | LiteRT (int8 weight-only) | 24MB | Android, Linux, Windows and the browser. Matches `uhm.onnx` at 99.7-100% per-frame argmax. |
-| `uhm-web-fp16.onnx` | ONNX fp16 | 51MB | Browser, server, Python (`onnxruntime`) |
-| `uhm.onnx` | ONNX fp32 | 98MB | Unquantized reference |
+| `ant/uhm.antk` | Ant Kernels (int8 weights) | 25MB | Weights for the Core ML build and the Ant Kernels on Android, Linux, Windows and the web |
+| `UhmLabel.mlmodel` | Core ML | 13KB | Optional filler types on Apple platforms |
+
+On Apple platforms, the Swift SDK builds the detector from `ant/uhm.antk`. The SDK also downloads `UhmLabel.mlmodel`, a separate classifier that tells fillers like "uh", "um" and "hmm" apart.
 
 ## Inputs and outputs
 
@@ -143,13 +141,11 @@ The SDK downloads the weights from Hugging Face on first use and caches them. Se
 - Uhm outputs a softmax over 6 classes for each 20ms frame.
 - The class indices are `0 = not_filler, 1 = uh, 2 = um, 3 = hmm, 4 = and, 5 = other`.
 
-The Core ML input shape is `(30, 1, 1, 16080)` float16: the 30s window, pre-cut into 30 overlapping tiles. The Core ML output shape is `(1, 6, 1, 1499)` float16. The SDK builds the tiled layout for you. The Neural Engine caps every tensor axis at 16384, and the tiled layout lets the whole model run on the Neural Engine. The Core ML model requires iOS 17 or macOS 14 or newer.
-
-The LiteRT and ONNX files keep the plain shapes, `(1, 480000)` float32 input and `(1, 1499, 6)` output, because the tiled layout runs slower on a GPU.
+The Core ML input shape is `(30, 1, 1, 16080)` float16: the 30s window, pre-cut into 30 overlapping tiles. The Core ML output shape is `(1, 6, 1, 1499)` float16. The SDK builds the tiled layout for you. The Neural Engine caps every tensor axis at 16384, and the tiled layout lets the whole model run on the Neural Engine. The Swift SDK requires iOS 18 or macOS 15 or later.
 
 ## Performance
 
-We measured warm runs of the published fp16 Core ML model on Apple devices, with the model load excluded:
+We measured warm runs of an earlier fp16 Core ML build, with the model load excluded.
 
 | Device | Realtime factor |
 |---|---:|
@@ -159,18 +155,16 @@ We measured warm runs of the published fp16 Core ML model on Apple devices, with
 
 The realtime factor is the audio duration divided by the time `analyze` takes.
 
-We measured the table on the previous export. The current export runs every operation on the Neural Engine. On an M1, the current export runs 1.6x faster, at 188x end to end against 115x. We haven't measured the current export on the devices in the table yet.
+In the browser, Uhm runs `ant/uhm.antk` on the Ant Kernels in WebAssembly (`@desert-ant-labs/ant-web`). Core ML on an M4 Mac runs at 272x.
 
-In the browser, Uhm runs `uhm.tflite` through LiteRT.js on one thread. On an M4 Mac in Chromium, 5 minutes of audio take 81s, a realtime factor of 3.7x. Core ML on the same Mac runs at 272x.
+### `uhm.tflite` against Core ML
 
-### LiteRT against Core ML
-
-On Android, Linux, Windows, and in the browser, Uhm runs `uhm.tflite` instead of the Core ML model. We ran both on three episodes from the [PodcastFillers](https://zenodo.org/records/7121457) test set, 2.1 hours of real podcast audio. The two models agree on 635 of 642 fillers. For those fillers, 95% of start and end times match to within 20ms, and 95% of confidences differ by less than 0.02. Both score the same against the human labels:
+We compared the LiteRT and Core ML reference builds on three episodes from the [PodcastFillers](https://zenodo.org/records/7121457) test set, 2.1 hours of real podcast audio. The two models agree on 635 of 642 fillers. For those fillers, 95% of start and end times match to within 20ms, and 95% of confidences differ by less than 0.02. Both score the same against the human labels:
 
 | Runtime | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | Core ML, macOS | 0.80 | 0.74 | 0.77 |
-| LiteRT, browser | 0.80 | 0.74 | 0.77 |
+| `uhm.tflite`, LiteRT.js in the browser | 0.80 | 0.74 | 0.77 |
 
 A detected filler counts as correct when the filler starts within 0.2s of a labeled filler.
 
@@ -184,7 +178,7 @@ A detected filler counts as correct when the filler starts within 0.2s of a labe
 
 - Base architecture and pretrained weights: [`ntu-spml/distilhubert`](https://huggingface.co/ntu-spml/distilhubert), a distilled variant of [`facebook/hubert-base-ls960`](https://huggingface.co/facebook/hubert-base-ls960). Apache 2.0.
 - Public fine-tuning audio: [AMI Meeting Corpus](https://huggingface.co/datasets/edinburghcstr/ami) (`edinburghcstr/ami`, IHM split). CC BY 4.0, Edinburgh CSTR.
-- Internal video content created by the Desert Ant Labs team.
+- Video recorded by the Desert Ant Labs team.
 
 <!-- model-footer:start -->
 ## License

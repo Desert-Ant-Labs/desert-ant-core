@@ -2,52 +2,24 @@
 import Foundation
 import Testing
 import DesertAnt
-@_spi(ClipBindings) @testable import Clips
+import Clips
 
-/// Decode real output from the artifact that ships, through the consumer
-/// surface, before anything is pushed.
+/// Run the reference transcripts through the same on-device build an app uses.
 ///
-/// The rest of `ClipsTests` runs against a 24 KB weightless fixture. That is the
-/// right shape for testing the loading contract - it proves a path names the
-/// file and not the graph - but it deliberately does not carry weights, so a
-/// green run of that suite says nothing about whether the shipping 281 MB
-/// package produces clips a reader would accept: a fixture check validates the
-/// loader, not the model.
-///
-/// Opt in by pointing these at a resolved model directory and the reference
-/// transcripts, because the assets are 268 MB and not in the repo:
-///
-///     DAL_CLIP_REAL_MODEL_DIR=<dir with clips.mlmodelc + clip_tokenizer.bin> \
-///     DAL_CLIP_REAL_TRANSCRIPTS=<clips-training/release/clip/test_transcripts.json> \
-///     swift test --filter ShippingArtifact
-///
-/// Build the two assets with:
-///
-///     python python/build_tokenizer_bin.py release/clip/tokenizer/tokenizer.json \
-///            -o <dir>/clip_tokenizer.bin
-///     xcrun coremlcompiler compile \
-///            release/clip-mf/mf/int8_linear_perchannel.mlpackage <dir>
-///     mv <dir>/int8_linear_perchannel.mlmodelc <dir>/clips.mlmodelc
-@Suite(.enabled(if: realAssetsPresent, "set DAL_CLIP_REAL_MODEL_DIR + DAL_CLIP_REAL_TRANSCRIPTS"))
+///     DAL_CLIP_REAL_MODEL_DIR=<writable folder with ant/clips.antk and clip_tokenizer.bin> \
+///     DAL_CLIP_REAL_TRANSCRIPTS=<test_transcripts.json> \
+///     mise run test:swift --filter ShippingArtifact
+@Suite(.enabled(if: hasReferenceInputs, "set DAL_CLIP_REAL_MODEL_DIR + DAL_CLIP_REAL_TRANSCRIPTS"))
 struct ShippingArtifactTests {
 
-    /// Real weights, real vocab, real transcripts, through `Model.clips(in:)`.
-    ///
-    /// The assertions are the ones a consumer's correctness depends on, not a
-    /// quality bar: quality is settled by blind reads, and no test can stand in
-    /// for one. What this pins is that the shipping bytes produce *decodable*
-    /// clips - indices addressable in the caller's own array, text that is not
-    /// empty, an ordering the API promises, and no overlap between moments. Each
-    /// can be wrong while a numeric gate stays green.
-    @Test func theShippingPackageProducesDecodableClips() async throws {
-        let model = try Model(assets: await ModelAssets.clip(files: try realModelDirectory(), computeUnits: .cpuAndNeuralEngine))
+    @Test func weightsProduceDecodableClips() async throws {
+        let root = try #require(ProcessInfo.processInfo.environment["DAL_CLIP_REAL_MODEL_DIR"])
+        let model = Clips(directory: root, computeUnits: .cpuAndNPU)
+        try #require(model.isDownloaded(), "Expected \(ClipModel.antKernels) and \(ClipModel.tokenizer) in \(root)")
         var totalClips = 0
 
         for sample in try referenceTranscripts() {
             let transcript = sample.sentences
-            // `limit: nil` = the duration curve, i.e. what the model itself would emit. This is
-            // about whether the shipping bytes decode, so it should not be measured through a
-            // product ceiling that a host can change.
             let moments = try await model.clips(in: transcript, limit: nil)
 
             #expect(!moments.isEmpty,
@@ -92,21 +64,10 @@ struct ShippingArtifactTests {
         return try JSONDecoder().decode([Sample].self,
                                         from: Data(contentsOf: URL(fileURLWithPath: path)))
     }
-
-    private func realModelDirectory() throws -> StoredModel {
-        let root = try #require(ProcessInfo.processInfo.environment["DAL_CLIP_REAL_MODEL_DIR"])
-        for asset in [ClipModel.coreML, ClipModel.tokenizer] {
-            #expect(FileManager.default.fileExists(atPath: root + "/" + asset),
-                    "\(asset) missing from \(root); see this file's header for how to build it")
-        }
-        return try StoredModel.platformLocal(rootPath: root)
-    }
 }
 
-private let realAssetsPresent: Bool = {
+private let hasReferenceInputs: Bool = {
     let env = ProcessInfo.processInfo.environment
-    guard let dir = env["DAL_CLIP_REAL_MODEL_DIR"], env["DAL_CLIP_REAL_TRANSCRIPTS"] != nil
-    else { return false }
-    return FileManager.default.fileExists(atPath: dir + "/" + ClipModel.coreML)
+    return env["DAL_CLIP_REAL_MODEL_DIR"] != nil && env["DAL_CLIP_REAL_TRANSCRIPTS"] != nil
 }()
 #endif

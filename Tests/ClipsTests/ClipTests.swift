@@ -247,45 +247,22 @@ func vocabBytes(pieces: [String], scores: [Float]) -> [UInt8] {
 
 /// The catalog declaration, which is the model's whole contract with tooling.
 struct ClipCatalogTests {
-    /// Selection runs two graphs, and both must be in the platform manifest -
-    /// the shared `manifestsContainTheirArtifact` only proves the first.
-    @Test func everyPlatformShipsBothHalvesAndTheTokenizer() {
-        for (platform, files) in ClipModel.files {
-            let selector = ClipModel.selector(for: platform)
-            let scorer = ClipModel.scorer(for: platform)
-            #expect(selector != scorer,
-                    "\(platform.rawValue): the two halves must be addressable apart")
-            for export in [selector, scorer] {
-                #expect(files.contains(export.file) || files.contains(export.file + "/"),
-                        "\(platform.rawValue): manifest is missing \(export.file)")
-            }
-            #expect(files.contains(ClipModel.tokenizer),
-                    "\(platform.rawValue): manifest is missing the tokenizer")
-        }
-    }
-
-    /// Apple ships ONE asset carrying both graphs over the encoder they share -
-    /// 281 MB rather than the 535 MB two packages cost - so there the file name
-    /// cannot tell the halves apart and the function name is what does. A path
-    /// with no function is not a model: Core ML loads the package's default and
-    /// says nothing, which would run the selector for both halves.
-    ///
-    /// LiteRT has no multifunction packaging, so everywhere else the halves are
-    /// two files and name no function.
-    @Test func appleAddressesOneAssetByFunctionAndEveryoneElseByFile() {
+    /// Core ML loads the default function when its name is missing, so both calls would run the selector.
+    @Test func appleAddressesOneAssetByFunctionAndOffAppleUsesAntKernels() {
         let selector = ClipModel.selector(for: .apple)
         let scorer = ClipModel.scorer(for: .apple)
         #expect(selector.file == ClipModel.coreML && scorer.file == ClipModel.coreML)
         #expect(selector.function == "select" && scorer.function == "score")
         #expect(ClipModel.artifact(for: .apple) == ClipModel.coreML)
-        #expect(ClipModel.files[.apple] == [ClipModel.coreML + "/", ClipModel.tokenizer])
+        #expect(ClipModel.files[.apple] == [ClipModel.antKernels, ClipModel.tokenizer])
 
         for platform in [ModelPlatform.linux, .android, .windows] {
             let selector = ClipModel.selector(for: platform)
             let scorer = ClipModel.scorer(for: platform)
-            #expect(selector.file != scorer.file, "\(platform.rawValue): two files, not one")
+            #expect(selector.file == ClipModel.antKernels && scorer.file == ClipModel.antKernels,
+                    "\(platform.rawValue): both halves share one Ant Kernels file")
             #expect(selector.function == nil && scorer.function == nil,
-                    "\(platform.rawValue): LiteRT has no function to name")
+                    "\(platform.rawValue): Ant Kernels selects the function by outputs")
         }
     }
 

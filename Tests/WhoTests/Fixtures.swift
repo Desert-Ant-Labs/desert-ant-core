@@ -3,20 +3,21 @@ import Foundation
 
 @testable import Who
 
-/// The local model directory the gated suites run against, one subdirectory per precision:
+/// The local Ant Kernels weights and sidecars for the gated suites.
 ///
 ///     WHO_MODEL_DIR=~/work/who/model swift test --filter WhoTests
 enum WhoFixtures {
     static var modelDirectory: String? {
         let path = ProcessInfo.processInfo.environment["WHO_MODEL_DIR"] ?? NSHomeDirectory() + "/work/who/model"
         let expanded = NSString(string: path).expandingTildeInPath
-        let artifact = WhoModel.artifact(for: .current)
-        return FileManager.default.fileExists(atPath: expanded + "/" + artifact) ? expanded : nil
+        guard let inputs = WhoModel.distribution.currentFiles,
+              inputs.allSatisfy({ FileManager.default.fileExists(atPath: expanded + "/" + $0) }) else { return nil }
+        return expanded
     }
 
     static func sidecar(_ name: String, variant: ModelVariant = .default) -> Data? {
         guard let directory = modelDirectory else { return nil }
-        return try? Data(contentsOf: URL(fileURLWithPath: directory + "/\(variant.directory(for: .current))/" + name))
+        return try? Data(contentsOf: URL(fileURLWithPath: directory + "/" + name))
     }
 
     /// `WHO_FIXTURES_DIR`: the speech golden and its WAV, which live outside the repo.

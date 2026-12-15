@@ -38,7 +38,7 @@ private enum TempFootprint {
 @Suite(.serialized)
 struct ClearStreamingTests {
     private func enhancer() async throws -> Clear {
-        let files = try await ModelFixture.files(ClearModel.self)
+        let files = try await ModelFixture.preparedFiles(ClearModel.self)
         return try Clear(modelPath: files.path(ClearModel.artifact))
     }
 
@@ -106,7 +106,9 @@ struct ClearStreamingTests {
         // Streaming.swift: a window or warmup that is not a whole number of
         // 200-frame model chunks drops this to ~12 dB.
         let agreement = snr(reference.samples, streamedSamples)
-        #expect(agreement > 35, "streaming vs in-memory SNR was \(agreement) dB")
+        // Off the Neural Engine (a Mac without one, such as a virtual machine) Core ML's CPU math gives 34.8 dB,
+        // still far above the ~12 dB of a misaligned grid.
+        #expect(agreement > (hasNeuralEngine ? 35 : 33), "streaming vs in-memory SNR was \(agreement) dB")
     }
 
     /// Mastering has to land on the same target as the in-memory path, which is

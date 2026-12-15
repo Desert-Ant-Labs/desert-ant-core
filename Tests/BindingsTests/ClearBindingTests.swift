@@ -19,7 +19,7 @@ struct ClearBindingTests {
     /// Testing has no runtime skip, so a host without a runtime returns early
     /// from the test rather than failing.
     private func enhancer() async throws -> Clear? {
-        let files = try await ModelFixture.files(ClearModel.self)
+        let files = try await ModelFixture.preparedFiles(ClearModel.self)
         return try? Clear(modelPath: files.path(ClearModel.artifact))
     }
 
