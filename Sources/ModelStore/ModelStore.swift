@@ -55,6 +55,7 @@ public struct ModelStore: Sendable {
     static let metadataDirectory = ".dal-meta"
 
     private func manifestPath(_ model: ModelSpec) -> String { join(location(of: model), Self.metadataDirectory, "manifest") }
+    private func stampsPath(_ model: ModelSpec) -> String { join(location(of: model), Self.metadataDirectory, "stamps") }
     private func filePath(_ model: ModelSpec, _ file: String) -> String { join(location(of: model), file) }
     private func fileURL(_ model: ModelSpec, _ file: String) -> String {
         "\(endpoint)/\(hubRepo(model.repo))/resolve/\(model.revision)/\(file)"
@@ -67,9 +68,10 @@ public struct ModelStore: Sendable {
 
     /// Whether the model is fully present and intact. Reads the resolved
     /// manifest written at download time (so it knows the exact files, folders
-    /// already expanded) and re-hashes each of this spec's files against its
-    /// recorded SHA-256. A truncated/corrupted file reports `false` and
-    /// re-downloads. Fully offline.
+    /// already expanded) and checks each of this spec's files against its
+    /// recorded SHA-256, hashing it again only when its size, modification time
+    /// or file number changed since the store last hashed it. A truncated or
+    /// replaced file reports `false` and re-downloads. Fully offline.
     ///
     /// Specs that share a location (one repo and revision, different files) share
     /// its manifest: each counts as downloaded once every file it asks for is
@@ -81,14 +83,26 @@ public struct ModelStore: Sendable {
               model.files.allSatisfy(manifest.requested.contains) else { return false }
         let entries = manifest.entries.filter { Self.belongs($0.path, to: model.files) }
         guard !entries.isEmpty else { return false }
+        var stamps = Stamps.parse(try? fs.read(stampsPath(model)))
+        var hashed = false
         for e in entries {
             guard isSafeRelativePath(e.path), e.size >= 0,
                   e.sha256.count == 64, e.sha256.allSatisfy({ $0.isHexDigit }),
-                  let d = try? fs.digest(filePath(model, e.path)),
-                  d.size == e.size,
-                  d.sha256 == e.sha256 else { return false }
+                  model.sha256[e.path].map({ $0.lowercased() == e.sha256.lowercased() }) ?? true else { return false }
+            let path = filePath(model, e.path)
+            let stamp = fs.stamp(path)
+            if let stamp, stamp.size == e.size, stamps.entries[e.path] == .init(stamp: stamp, sha256: e.sha256) { continue }
+            guard let d = try? fs.digest(path), d.size == e.size, d.sha256 == e.sha256 else { return false }
+            if let stamp { stamps.entries[e.path] = .init(stamp: stamp, sha256: e.sha256); hashed = true }
         }
+        if hashed { try? fs.write(stampsPath(model), stamps.serialized()) }
         return true
+    }
+
+    /// Throws ``ModelStoreError/pinMismatch(_:)`` when `model` pins `path` to another SHA-256 than `sha256`.
+    static func checkPin(_ model: ModelSpec, _ path: String, _ sha256: String) throws {
+        guard let pinned = model.sha256[path], pinned.lowercased() != sha256.lowercased() else { return }
+        throw ModelStoreError.pinMismatch("\(path) has sha256 \(sha256), not the pinned \(pinned)")
     }
 
     /// Whether a resolved file is one of `requested`, itself or inside a requested folder.
@@ -112,8 +126,10 @@ public struct ModelStore: Sendable {
         // would otherwise write the same `.part` temps and corrupt the result
         // (see DownloadCoordinator). A caller that waited finds the files the
         // first one fetched and downloads only what its own spec still lacks.
-        return try await DownloadCoordinator.shared.run(location: location(of: model)) {
-            try await self.performDownload(model, progress: progress)
+        return try await DownloadCoordinator.shared.run(location: coordinationKey(model)) {
+            let stored = try await self.performDownload(model, progress: progress)
+            self.cleanCache(after: model)
+            return stored
         }
     }
 
@@ -132,13 +148,17 @@ public struct ModelStore: Sendable {
             return storedModel(for: model)
         }
 
+        // The limits hold from the first request: the listing's time counts against the model's deadline.
+        let budget = DownloadBudget()
         // One tree call resolves folders and gives size + LFS sha256 per file.
-        let tree = try await transport.tree(treeURL(model))
+        let tree = try await transport.tree(treeURL(model), within: budget)
         let resolved = try resolve(model.files, in: tree, repo: model.repo)
+        // A pinned file the Hub already describes by its LFS hash is refused before any byte is fetched.
+        for entry in resolved { if let sha = entry.sha256 { try Self.checkPin(model, entry.path, sha) } }
 
         let manifest: [Manifest.Entry]
         do {
-            manifest = try await fetchAll(model, resolved, progress: progress)
+            manifest = try await fetchAll(model, resolved, within: budget, progress: progress)
         } catch {
             // The transport gets its end-of-model signal whether or not the
             // model arrived, or a failed download leaks its connections.
@@ -147,6 +167,8 @@ public struct ModelStore: Sendable {
         }
         await transport.finishDownloads()
 
+        // Every file is hashed as it arrives, so this covers the small ones the Hub gives no LFS hash for.
+        for entry in manifest { try Self.checkPin(model, entry.path, entry.sha256) }
         try recordInManifest(model, manifest)
         await fs.persist(location(of: model))
         return storedModel(for: model)
@@ -159,7 +181,7 @@ public struct ModelStore: Sendable {
         guard isValid(model) else { throw ModelStoreError.invalidSpec }
         // A download at this location rewrites the same manifest: one at a time, or one loses the other's entries.
         let store = self
-        try await DownloadCoordinator.shared.run(location: location(of: model)) { try store.recordNow(model) }
+        try await DownloadCoordinator.shared.run(location: coordinationKey(model)) { try store.recordNow(model) }
     }
 
     private func recordNow(_ model: ModelSpec) throws {
@@ -186,6 +208,12 @@ public struct ModelStore: Sendable {
         }
         try fs.makeDirectory(parentDir(manifestPath(model)))
         try fs.write(manifestPath(model), merged.serialized())
+        // Each file was hashed as it arrived: its stamp now spares the next launch hashing it again.
+        var stamps = Stamps.parse(try? fs.read(stampsPath(model)))
+        for e in entries {
+            if let stamp = fs.stamp(filePath(model, e.path)) { stamps.entries[e.path] = .init(stamp: stamp, sha256: e.sha256) }
+        }
+        try? fs.write(stampsPath(model), stamps.serialized())
     }
 
     /// The files inside `folder` (relative to `root`), every level down, as repo-relative paths.
@@ -201,6 +229,7 @@ public struct ModelStore: Sendable {
     private func fetchAll(
         _ model: ModelSpec,
         _ resolved: [RemoteEntry],
+        within budget: DownloadBudget,
         progress: @Sendable @escaping (DownloadProgress) -> Void
     ) async throws -> [Manifest.Entry] {
         let totalBytes = resolved.reduce(0) { $0 + $1.size }
@@ -223,7 +252,7 @@ public struct ModelStore: Sendable {
                 continue
             }
             let base = completedBytes
-            let sha = try await fetch(model, e) { fileBytes in report(base + fileBytes) }
+            let sha = try await fetch(model, e, within: budget) { fileBytes in report(base + fileBytes) }
             completedBytes += fs.size(dest) ?? e.size
             manifest.append(.init(path: e.path, size: e.size, sha256: sha))
             report(completedBytes)
@@ -299,7 +328,7 @@ public struct ModelStore: Sendable {
 
     /// Download one file to a temp path, verify size + (LFS) SHA-256, atomically
     /// move into place, and return the content SHA-256.
-    private func fetch(_ model: ModelSpec, _ e: RemoteEntry,
+    private func fetch(_ model: ModelSpec, _ e: RemoteEntry, within budget: DownloadBudget,
                        onBytes: @Sendable @escaping (Int64) -> Void) async throws -> String {
         let dest = filePath(model, e.path)
         let part = join(location(of: model), Self.metadataDirectory, e.path + ".part")
@@ -308,7 +337,7 @@ public struct ModelStore: Sendable {
         fs.remove(part)
 
         do {
-            try await transport.download(fileURL(model, e.path), to: part, onBytes: onBytes)
+            try await transport.download(fileURL(model, e.path), to: part, expecting: e.size, within: budget, onBytes: onBytes)
         } catch {
             fs.remove(part)  // don't leave a half-written temp file behind
             throw error
@@ -343,6 +372,111 @@ public struct ModelStore: Sendable {
               !trimmed.contains("\t"), !trimmed.contains("\n"), !trimmed.contains("\r") else { return false }
         return trimmed.split(separator: "/", omittingEmptySubsequences: false)
             .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    // A replacement can retire files in another revision of the same managed repo.
+    private func coordinationKey(_ model: ModelSpec) -> String {
+        model.cacheDirectory ?? parentDir(location(of: model))
+    }
+
+    // A detector or language variant can be installed independently of its siblings.
+    private func obsolete(_ file: String, in manifest: Manifest, replacedBy model: ModelSpec, sameRevision same: Bool) -> Bool {
+        let installed = same ? manifest.requested : model.files
+        if same && model.files.contains(file) { return false }
+        if model.repo.hasSuffix("/clear") {
+            for stem in ["clear-natural", "clear-studio"] where file.contains(stem) {
+                if !installed.contains("ant/\(stem).antk") { return false }
+            }
+        }
+        if model.repo.hasSuffix("/gist") {
+            let english = file.hasPrefix("en/") || file.hasPrefix("en_") || file == "ant/gist-en.antk"
+            if !installed.contains(english ? "ant/gist-en.antk" : "ant/gist.antk") { return false }
+        }
+        if model.repo.hasSuffix("/face"), file.hasPrefix("face.") || file == "ant/face.antk" {
+            if !installed.contains("ant/face.antk") { return false }
+        }
+        if !same {
+            // Editions and draft heads share a repo and tokenizer but upgrade independently.
+            if file.hasSuffix(".antk") && file != "en/ant/gist.antk" {
+                return installed.contains(file)
+            }
+            if file == "tokenizer.json" || file.hasSuffix("/tokenizer.json") {
+                return !manifest.requested.contains { $0.hasSuffix(".antk") && !installed.contains($0) }
+            }
+            return true
+        }
+        let name = file.hasSuffix("/") ? String(file.dropLast()) : file
+        if [".mlmodelc", ".mlmodelc.zip", ".tflite", ".onnx", ".aimodel"].contains(where: name.hasSuffix) { return true }
+        if model.repo.hasSuffix("/gist") && file.hasPrefix("en/") { return true }
+        if model.repo.hasSuffix("/voz") && file.hasPrefix("meta.") && file != "meta.web.json" && file != "meta.json" { return true }
+        return file.contains("/") && installed.contains(String(file.split(separator: "/").last ?? ""))
+    }
+
+    private func cleanCache(after model: ModelSpec) {
+        guard model.cacheDirectory == nil, model.repo.hasPrefix("desert-ant-labs/"),
+              model.repo.split(separator: "/").count == 2, !model.repo.contains("\\"),
+              let current = SemanticVersion(tag: model.revision),
+              model.files.contains(where: { $0.hasPrefix("ant/") && $0.hasSuffix(".antk") }),
+              let disk = fs as? CacheDisk else { return }
+        let base = parentDir(location(of: model))
+        guard disk.isDirectory(parentDir(base)), disk.isDirectory(base) else { return }
+        for tag in fs.listDirectory(base) {
+            guard let version = SemanticVersion(tag: tag), version < current || tag == model.revision else { continue }
+            let root = join(base, tag)
+            let meta = join(root, Self.metadataDirectory)
+            let path = join(meta, "manifest")
+            guard disk.isDirectory(root), disk.isDirectory(meta),
+                  let data = try? fs.read(path), var manifest = Manifest.parse(data) else { continue }
+
+            let retired = manifest.requested.filter {
+                obsolete($0, in: manifest, replacedBy: model, sameRevision: tag == model.revision)
+            }
+            guard !retired.isEmpty else { continue }
+            let keep = manifest.requested.filter { !retired.contains($0) }
+            func remove(_ entry: Manifest.Entry) -> Bool {
+                Self.belongs(entry.path, to: retired) && !Self.belongs(entry.path, to: keep)
+            }
+            let removed = manifest.entries.filter(remove)
+            var complete = true
+            for entry in removed {
+                let file = entry.path
+                guard isSafeRelativePath(file), !file.contains("\\"), !file.contains(":"), !file.hasSuffix("/") else { continue }
+                let folders = ancestors(of: file, under: root)
+                guard folders.allSatisfy(disk.isDirectory) else { continue }
+                disk.unlinkFile(join(root, file))
+                if fs.exists(join(root, file)) { complete = false }
+                for folder in folders.reversed() { disk.removeEmptyDirectory(folder) }
+                // Temporary downloads leave a parallel directory tree under .dal-meta.
+                let staging = ancestors(of: file, under: meta)
+                if staging.allSatisfy(disk.isDirectory) {
+                    for folder in staging.reversed() { disk.removeEmptyDirectory(folder) }
+                }
+            }
+            guard complete else { continue }
+            if keep.isEmpty {
+                fs.remove(path)
+                fs.remove(join(meta, "stamps"))
+                fs.remove(join(root, ".antcompiled"))
+                disk.removeEmptyDirectory(meta)
+                disk.removeEmptyDirectory(root)
+            } else {
+                manifest.requested = keep
+                manifest.entries.removeAll(where: remove)
+                try? fs.write(path, manifest.serialized())
+                let stampsPath = join(meta, "stamps")
+                var stamps = Stamps.parse(try? fs.read(stampsPath))
+                for entry in removed { stamps.entries.removeValue(forKey: entry.path) }
+                try? fs.write(stampsPath, stamps.serialized())
+            }
+        }
+    }
+
+    private func ancestors(of file: String, under root: String) -> [String] {
+        var parent = root
+        return file.split(separator: "/").dropLast().map {
+            parent = join(parent, String($0))
+            return parent
+        }
     }
 
     // MARK: path helpers (POSIX-style, all target platforms use "/")

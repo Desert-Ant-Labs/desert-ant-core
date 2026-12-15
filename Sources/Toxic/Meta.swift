@@ -1,4 +1,4 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -10,10 +10,6 @@ import Foundation
 struct Meta: Decodable, Sendable {
     struct Graph: Decodable, Sendable {
         let file: String
-        /// `cpu_and_ne` for the Core ML program, `cpu` for LiteRT.
-        let computeUnits: String
-        /// The LiteRT signature; absent for Core ML.
-        let signature: String?
     }
 
     struct Port: Decodable, Sendable {
