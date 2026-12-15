@@ -9,8 +9,8 @@ import Testing
 /// ink, one of every kind with a template and four cut to half their points: the
 /// strokes as an app hands them over, the model input the Python code prepares,
 /// the model's outputs in torch, through Core ML on the CPU and through the
-/// LiteRT build on the CPU, the sidecar the
-/// published build carries, the top kind's numbers decoded, in the drawing's
+/// LiteRT build on the CPU (v2.2.0's, which the SDK no longer runs), the sidecar
+/// the published build carries, the top kind's numbers decoded, in the drawing's
 /// frame and on the canvas, and the template fit from them (40 steps).
 struct InkParityTests {
     struct Case: @unchecked Sendable {
@@ -19,11 +19,11 @@ struct InkParityTests {
         let strokes: [[InkPoint]]
         let x: [Double]
         let stroke: [Int32]
+        /// The checkpoint's logits in torch, the reference where the SDK runs the Ant Kernels' file, which holds the
+        /// checkpoint's weights exactly.
+        let torchLogits: [Float]
         let coremlLogits: [Float]
         let coremlNumbers: [Float]
-        /// The LiteRT build's logits on the CPU, the reference where the SDK
-        /// runs LiteRT (Android, Linux, Windows, the web).
-        let litertLogits: [Float]?
         let top: String
         let decoded: [String: Any]?
         let fit: [String: Any]?
@@ -49,9 +49,9 @@ struct InkParityTests {
                 strokes: (c["strokes"] as! [[[Double]]]).map { $0.map { InkPoint(x: $0[0], y: $0[1], t: $0[2]) } },
                 x: (c["x"] as! [[Double]]).flatMap { $0 },
                 stroke: (c["stroke"] as! [Int]).map(Int32.init),
+                torchLogits: ((c["torch"] as! [String: Any])["kind_logits"] as! [Double]).map(Float.init),
                 coremlLogits: (coreml["kind_logits"] as! [Double]).map(Float.init),
                 coremlNumbers: (coreml["numbers"] as! [Double]).map(Float.init),
-                litertLogits: ((c["litert_cpu"] as? [String: Any])?["kind_logits"] as? [Double])?.map(Float.init),
                 top: c["top"] as! String, decoded: c["decoded"] as? [String: Any], fit: c["fit"] as? [String: Any])
         }
         return (String(decoding: metaData, as: UTF8.self), cases)

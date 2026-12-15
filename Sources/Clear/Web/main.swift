@@ -1,13 +1,12 @@
-#if os(WASI)
+// Clear's browser core: the enhancement network on the Ant Kernels' wasm build (ant/clear-studio.antk).
+// Only a build with the kernels (DAL_WASM_SIMD, which build:wasm sets for this core) has a body.
+#if os(WASI) && DAL_WASM_ANT
 import DesertAnt
 import WasmBindings
 @_spi(ClearBindings) import Clear
 
-// Clear's WebAssembly entry point. The exported surface is the shared one in
-// `WasmBindings`, with payloads from `Clear/Binding.swift`. Clear has no sidecars,
-// so the self-hosted path needs nothing but the session.
 installWasmModel(
-    WasmModel(ClearModel.self, binding: ClearBinding.self) { _, session in
-        Clear(assets: ModelAssets(session: session))
+    WasmModel(ClearModel.self, binding: ClearBinding.self, sidecars: []) { _, session in
+        Clear(assets: ModelAssets(session: session, variant: ClearModel.variant, antKernels: true))
     })
 #endif

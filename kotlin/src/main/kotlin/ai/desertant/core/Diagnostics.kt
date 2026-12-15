@@ -25,10 +25,7 @@ enum class FallbackReason(internal val code: Int) {
     /** The GPU compile succeeded, but its input and output buffers could not be mapped. */
     BUFFERS_UNAVAILABLE(3),
 
-    /**
-     * The GPU accelerator library never loaded, usually because the app's APK
-     * leaves out `libLiteRtClGlAccelerator.so`. [DesertAnt.checkHealth] reports it.
-     */
+    /** The GPU accelerator library could not be loaded on this device. */
     ACCELERATOR_MISSING(4),
     ;
 
@@ -42,9 +39,8 @@ enum class FallbackReason(internal val code: Int) {
  * several) and where it ran. Where a graph runs is decided when it is
  * compiled, so it is the same on every run of a loaded model.
  *
- * @property processors more than one means LiteRT split the graph: what the
- *   accelerator cannot run stays on the CPU. Empty when the runtime could not
- *   say where an accelerated graph runs.
+ * @property processors the processors the graph ran on. Empty when the runtime
+ *   could not say where an accelerated graph runs.
  * @property requested what the model asked for. A model that asks for the CPU
  *   alone does so on purpose, for a graph the GPU runs slower.
  * @property fallbackReason why it runs on the CPU although it asked for more,
@@ -67,7 +63,6 @@ data class GraphRun(
  * @property succeeded false when the call failed; the graphs that ran before
  *   it failed are still listed.
  * @property graphs each graph the call ran, once, in the order it first ran.
- *   Empty for a model that runs no LiteRT graph.
  */
 data class RunRecord(
     val modelId: String,

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Run the @desert-ant-labs/core JavaScript unit tests"
+#MISE description="Run the @desert-ant-labs/core JavaScript unit tests, and ant-web's"
 #MISE dir="{{config_root}}/js"
 #MISE depends=["npm-install"]
 #MISE tools={node="22"}
+set -euo pipefail
 
+node --test test/*.test.mjs
+# ant-web's worker, GPU encoder and defaults on stubs (its cores' checks skip without builds/).
+cd ../packages/ant-web
 node --test test/*.test.mjs

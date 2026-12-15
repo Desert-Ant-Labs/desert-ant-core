@@ -1,5 +1,6 @@
 #if !os(WASI)
 import Testing
+import DesertAnt
 import TestSupport
 @testable import Shapes
 
@@ -17,6 +18,12 @@ struct HubDownloadTests {
                 Issue.record("expected an ellipse from a traced circle, got \(String(describing: traced))")
                 return
             }
+            #if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows)) && (arch(arm64) || arch(x86_64))
+            // Off Apple the downloaded build is the Ant Kernels' file, and recognition runs it.
+            let recorder = RunRecorder()
+            _ = try await InferenceContext.$runRecorder.withValue(recorder) { try await shapes.recognize(points: ShapesTests.circle()) }
+            #expect(!recorder.recorded.isEmpty && recorder.recorded.allSatisfy { $0.graph == "shapes.antk" && $0.fallback == nil }, "\(recorder.recorded)")
+            #endif
             // The second recognizer reads the same directory with no network.
             let diagonal = try await cached.recognize(points: ShapesTests.diagonal())
             guard case .line = diagonal else {

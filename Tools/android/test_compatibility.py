@@ -264,7 +264,8 @@ class RegularAndroidSuiteTests(unittest.TestCase):
             subprocess.run(['bash', str(root_script)], cwd=root, env=environment, check=True)
             actual = arguments.read_text().splitlines()
             self.assertIn(':androidtest:connectedAndroidTest', actual)
-            self.assertIn('-Pandroid.testInstrumentationRunnerArguments.class=ai.desertant.core.androidtest.CoreBridgeTest', actual)
+            self.assertIn('-Pandroid.testInstrumentationRunnerArguments.class=ai.desertant.core.androidtest.CoreBridgeTest,'
+                          'ai.desertant.core.androidtest.ModelDownloadTest', actual)
             self.assertIn('-Pandroid.testInstrumentationRunnerArguments.DAL_LICENSE_ENDPOINT=http://127.0.0.1:9/api/v1', actual)
 
 

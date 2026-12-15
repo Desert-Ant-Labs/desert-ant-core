@@ -1,5 +1,6 @@
 package ai.desertant.toxic
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiReader
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
@@ -85,12 +86,15 @@ class ToxicException(message: String) : Exception(message)
  *
  * @param directory the model's home. Files already there are adopted, otherwise
  *   the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
-class Toxic(
+class Toxic @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ToxicException, ToxicNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ToxicException, ToxicNative, null, computeUnits)
 
     /** Whether the model is available with no network. */
     fun isDownloaded(): Boolean = model.isDownloaded()

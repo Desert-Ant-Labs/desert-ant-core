@@ -8,13 +8,13 @@ On-device speech enhancement: denoise, dereverb, and loudness-normalize.
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v0.3.0](https://huggingface.co/desert-ant-labs/clear/tree/v0.3.0) |
+| **Weights** | [v0.4.1](https://huggingface.co/desert-ant-labs/clear/tree/v0.4.1) |
 | **Demo** | https://desertant.com/models/clear/ |
 <!-- model:end -->
 
 Record in a coffee shop and get studio sound, for podcasters, video creators and voice apps.
 
-Clear reduces noise, removes room echo and normalizes volume on noisy speech, and outputs 48kHz audio. It works on meeting recorders, Bluetooth microphones, built-in phone mics, a laptop in a coffee shop. It runs entirely on the Apple Neural Engine through Core ML, and through LiteRT on Android, Linux, Windows and the browser.
+Clear reduces noise, removes room echo and normalizes volume on noisy speech, and outputs 48kHz audio. It works on meeting recorders, Bluetooth microphones, built-in phone mics, a laptop in a coffee shop. It runs on Apple devices through Core ML, and on the Ant Kernels on Android, Linux, Windows, and the browser.
 
 <!-- model-install:start -->
 ## Install
@@ -22,7 +22,7 @@ Clear reduces noise, removes room echo and normalizes volume on noisy speech, an
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Clear` product to your target.
@@ -30,15 +30,14 @@ Then add the `Clear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:clear")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/clear @litertjs/core   # browser
-npm i @desert-ant-labs/clear                  # Node, prebuilt native core
+npm i @desert-ant-labs/clear
 ```
 <!-- model-install:end -->
 
@@ -96,8 +95,10 @@ Clear(context).use { clear ->
 
 ### JavaScript
 
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+
 ```ts
-import { Clear } from "@desert-ant-labs/clear";       // browser
+import { Clear } from "@desert-ant-labs/clear";         // browser
 // import { Clear } from "@desert-ant-labs/clear/native"; // server-side Node
 
 const clear = await Clear.load();
@@ -129,6 +130,8 @@ Clear delivers a rich, present, close-miked podcast sound.
 
 Clear is available in two variants. The variants are the same size and run at the same speed, so pick one by the sound you want. Both variants have files for every runtime. Only the Swift SDK can select a variant: `Clear(variant: .clearNatural)`.
 
+On Apple platforms, the Swift SDK builds the Core ML program from `ant/clear-studio.antk` or `ant/clear-natural.antk` for the chosen variant.
+
 ### clear-studio
 
 `clear-studio` is the default. `clear-studio` has a quiet, studio-like character. Silences sit close to true zero.
@@ -137,9 +140,7 @@ Use `clear-studio` for solo podcasts, tutorials, voiceover, video demos, screen 
 
 | File | Purpose | Size |
 |---|---|---:|
-| `clear-studio.mlmodelc` | Core ML for the Apple Neural Engine (iOS 16 model format) | 9.0MB |
-| `clear-studio.mlmodelc.zip` | Same compiled model, zipped | 8.6MB |
-| `clear-studio.onnx` | Cross-platform ONNX | 24MB |
+| `ant/clear-studio.antk` | Ant Kernels (fp16) | 24MB |
 
 ### clear-natural
 
@@ -149,13 +150,9 @@ Use `clear-natural` for treated podcast studios, intentional voiceover, intervie
 
 | File | Purpose | Size |
 |---|---|---:|
-| `clear-natural.mlmodelc` | Core ML for the Apple Neural Engine (iOS 16 model format) | 9.0MB |
-| `clear-natural.mlmodelc.zip` | Same compiled model, zipped | 8.6MB |
-| `clear-natural.onnx` | Cross-platform ONNX | 24MB |
+| `ant/clear-natural.antk` | Ant Kernels (fp16) | 24MB |
 
 ## Performance
-
-On Apple platforms, all 492 operations of the Core ML model run on the Neural Engine, as reported by `MLComputePlan`.
 
 We timed `clear-studio` through the whole SDK pipeline on a 60s clip, on Apple devices, and kept the best of three runs:
 
@@ -164,18 +161,14 @@ We timed `clear-studio` through the whole SDK pipeline on a 60s clip, on Apple d
 | iPhone 16 Pro | **302x** |
 | MacBook Pro (M5) | **345x** |
 
-On iPhone 16 Pro, the first model load takes 3.4s while Core ML compiles the model for the Neural Engine. After that, a load takes 62ms. Warm the model in the background so your users don't wait on the first load. We have no timings for Android, Linux, Windows or the browser.
-
-### Core AI
-
-On iOS 27 and macOS 27, the Swift SDK loads `clear-studio.aimodel` and `clear-natural.aimodel`, Core AI builds with fp16 weights, and falls back to Core ML elsewhere. On an iPhone 17 Pro, the studio variant runs the whole SDK pipeline at 413x realtime, against 366x for the Core ML build on the same device and clip.
+On iPhone 16 Pro, the first model load takes 3.4s while Core ML compiles the model for the Neural Engine. After that, a load takes 62ms. Warm the model in the background so your users don't wait on the first load. We have no timings for Android, Linux or Windows yet.
 
 ## Deployment target
 
-- **Core ML model**: iOS/iPadOS 16.0+ model format. Neural Engine placement depends on the hardware and the OS version.
 - **Swift SDK**: iOS 18+, macOS 15+, tvOS 18+, visionOS 2+.
-- **Android**: API 24+ (arm64-v8a, x86_64), via LiteRT.
-- **Other platforms**: the `.tflite` runs wherever LiteRT does: Linux, Windows, and the browser through LiteRT.js. Use the ONNX files to run Clear in a runtime the SDK doesn't cover.
+- **Android**: API 24+ (arm64-v8a, x86_64), on the Ant Kernels.
+- **Linux and Windows**: arm64 and x86_64, on the Ant Kernels.
+- **Browser**: WebAssembly on the Ant Kernels (`@desert-ant-labs/ant-web`).
 
 ## What Clear is good for
 

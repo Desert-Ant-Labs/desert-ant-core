@@ -1,9 +1,11 @@
-import { browserSetup, browserWasmDir, browserReadModelSource, browserCacheRoot } from "@desert-ant-labs/core";
+// Browser half of the `#platform` seam, resolved through the "browser" import
+// condition so the node-only code in platform-node.js never enters the browser
+// module graph.
 
-export function setupCore() {
-  return browserSetup({ init: () => import("./dist/index.js") });
+/** The Ant Kernels' runtime, imported on demand: a page that imports Face
+ *  without loading it downloads none of it. */
+export async function ant() {
+  const [{ AntModel }, { configure }] = await Promise.all([
+    import("@desert-ant-labs/ant-web/model"), import("@desert-ant-labs/ant-web")]);
+  return { AntModel, configure };
 }
-
-export const defaultWasmDir = browserWasmDir;
-export const readModelSource = browserReadModelSource;
-export const defaultCacheRoot = browserCacheRoot;

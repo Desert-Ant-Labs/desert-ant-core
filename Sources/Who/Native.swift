@@ -3,7 +3,7 @@
 // the Kotlin class. They are model-scoped so two models can link into one
 // binary (`who_create`, `Java_ai_desertant_who_...`).
 
-#if !os(WASI) && (canImport(CoreML) || canImport(CLiteRt))
+#if !os(WASI)
 import DesertAnt
 import NativeBindings
 #if os(Android)
@@ -31,6 +31,14 @@ public func androidCreateWho(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass
                              _ directory: jbyteArray?) -> jlong {
     androidCreate(WhoBinding.self, env: env, cls: cls, modelId: modelId,
                   cacheRoot: cacheRoot, directory: directory)
+}
+
+@_cdecl("Java_ai_desertant_who_WhoNative_createWithComputeUnits")
+public func androidCreateWhoWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(WhoBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
 }
 
 @_cdecl("Java_ai_desertant_who_WhoNative_destroy")

@@ -26,11 +26,19 @@ public struct RemoteEntry: Sendable, Equatable {
 /// verification hashes; `download` streams a file, reporting cumulative bytes.
 public protocol ModelTransport: Sendable {
     func tree(_ url: String) async throws -> [RemoteEntry]
+    /// `tree` within `budget`, the same one the model's downloads then share: the listing fails with
+    /// ``ModelStoreError/unreachable(_:)`` once `budget.stallSeconds` pass without a byte or the deadline passes.
+    func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry]
     /// Tag names published for a repo (the Hub refs API). Only ranged
     /// ``RevisionRequirement`` resolution calls this; backends without it
     /// throw, and resolution falls back to the downloaded cache.
     func tags(_ url: String) async throws -> [String]
     func download(_ url: String, to destinationPath: String, onBytes: @escaping @Sendable (Int64) -> Void) async throws
+    /// `download` within `budget`: the file fails with ``ModelStoreError/unreachable(_:)`` once
+    /// `budget.stallSeconds` pass without a byte or the budget's deadline passes, and nothing is left at
+    /// `destinationPath` that the store would keep. `size` is what the listing says the file holds, for the message.
+    func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                  onBytes: @escaping @Sendable (Int64) -> Void) async throws
     /// Called once when the store stops downloading a model, on success and on
     /// failure alike. A stateless transport ignores it; one that keeps
     /// connections alive across a model's files (the Xet transport) releases
@@ -47,11 +55,34 @@ public extension ModelTransport {
 
     /// Most transports hold nothing between files.
     func finishDownloads() async {}
+
+    /// A transport with no limits of its own (a test's): the plain listing.
+    func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
+        try await tree(url)
+    }
+
+    /// A transport with no limits of its own (a test's): the plain download.
+    func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                  onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await download(url, to: destinationPath, onBytes: onBytes)
+    }
 }
 
 /// Filesystem seam: the small set of operations the store needs. `move` must be
 /// atomic on the same volume (rename), so a crash never leaves a half file at a
 /// final path.
+/// What changes when a file's bytes are replaced or rewritten: its size, modification time (nanoseconds since 1970)
+/// and file number. The store records it beside a file's SHA-256 and hashes the file again only when it changes.
+public struct FileStamp: Equatable, Sendable {
+    public let size: Int64
+    public let modified: Int64
+    public let inode: UInt64
+
+    public init(size: Int64, modified: Int64, inode: UInt64) {
+        self.size = size; self.modified = modified; self.inode = inode
+    }
+}
+
 public protocol FileSystem: Sendable {
     func exists(_ path: String) -> Bool
     func size(_ path: String) -> Int64?
@@ -71,6 +102,8 @@ public protocol FileSystem: Sendable {
     /// over (the `Data` and the `[UInt8]` copy): checking Voz's 449 MB would
     /// take 914 MB against the 91 MB running it needs, on every launch.
     func digest(_ path: String) throws -> (size: Int64, sha256: String)
+    /// The file's ``FileStamp``, or nil where the backend has none, and then the store hashes the file each time.
+    func stamp(_ path: String) -> FileStamp?
     /// Bring `files` (a spec's entries, folders ending in `/`) stored for
     /// `directory` within reach of the synchronous calls, before the store
     /// looks there. Only a backend whose real storage is asynchronous (the
@@ -115,6 +148,18 @@ public enum ModelStoreError: Error, CustomStringConvertible {
     case integrityCheckFailed(String)
     /// A transport/HTTP or filesystem failure.
     case io(String)
+    /// The server gave no answer, or one other than "not found": no network, a TLS failure, an HTTP error.
+    case unreachable(String)
+    /// A file's SHA-256 is not the one the model's catalog entry pins: the reason names the file and both hashes.
+    case pinMismatch(String)
+
+    /// A file the platform declares is not in the directory you gave or not in the repo at this revision.
+    public var isMissingFile: Bool {
+        switch self {
+        case .notInRepo, .localFileMissing: true
+        default: false
+        }
+    }
 
     public var description: String {
         switch self {
@@ -125,6 +170,19 @@ public enum ModelStoreError: Error, CustomStringConvertible {
         case let .notInRepo(f): "\(f) is not in the repo at that revision"
         case let .integrityCheckFailed(f): "integrity check failed for \(f)"
         case let .io(m): m
+        case let .unreachable(m): m
+        case let .pinMismatch(m): m
         }
     }
+}
+
+public extension FileSystem {
+    func stamp(_ path: String) -> FileStamp? { nil }
+}
+
+// Cleanup must neither follow directory symlinks nor recursively delete untracked files.
+protocol CacheDisk: FileSystem {
+    func isDirectory(_ path: String) -> Bool
+    func unlinkFile(_ path: String)
+    func removeEmptyDirectory(_ path: String)
 }

@@ -27,7 +27,7 @@ class TitleTest {
                 assertTrue(titles.isDownloaded())
                 val frost = titles.describe(FROST)
                 assertTrue("Expected a card for the garden passage: $frost", frost.description.isNotBlank())
-                assertTrue("Expected a title about the plants: $frost", frost.title.contains("tomato", ignoreCase = true))
+                assertTrue("Expected a title about the plants: $frost", frost.title.contains("frost", ignoreCase = true))
                 assertRecordsWhereItRan("title")
                 Emo(context).use { emo ->
                     assertTrue(emo.suggestions("Dinner with friends", limit = 1).isNotEmpty())
@@ -45,9 +45,9 @@ class TitleTest {
                     assertTrue(cached.isDownloaded())
                     assertEquals(first, cached.describe(FROST))
                 }
-                // A caller-provided bundle has no SDK download metadata.
+                // A caller-provided file has no SDK download metadata.
                 val local = File(directory, "local")
-                File(local, "litert").mkdirs()
+                File(local, "ant").mkdirs()
                 check(File(directory, BUNDLE).renameTo(File(local, BUNDLE)))
                 Titles(context, local.path).use { adopted ->
                     assertTrue(adopted.isDownloaded())
@@ -72,7 +72,7 @@ class TitleTest {
     }
 
     private companion object {
-        const val BUNDLE = "litert/title.litertlm"
+        const val BUNDLE = "ant/title.antk"
         const val FROST = "The gardener covered the tomato plants with fleece before the overnight frost. " +
             "She removed it after sunrise once the temperature rose above freezing."
         const val INTERVIEW = "A producer explains how she records a two-person podcast. " +

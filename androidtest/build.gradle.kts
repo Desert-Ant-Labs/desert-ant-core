@@ -37,14 +37,16 @@ android.sourceSets["androidTest"].assets.srcDir("../Tests/GistTests/Resources")
 android.sourceSets["androidTest"].assets.srcDir("../Tests/ToxicTests/Resources")
 android.sourceSets["androidTest"].assets.srcDir("../Tests/RedactTests/Resources")
 android.sourceSets["androidTest"].assets.srcDir("../Tests/TongueTests/Resources")
+// alpha-pixels.json and its PNGs, which the Swift decoder tests read too.
+android.sourceSets["androidTest"].assets.srcDir("../Tests/Fixtures")
 android.sourceSets["androidTest"].assets.srcDir("../.build/android-compat/metadata")
 
 dependencies {
     nativeModels.forEach { implementation(project(":$it")) }
 
     implementation(project(":core"))
-    // Exercise the shipping Kotlin APIs and native payload in the same test app.
-    implementation(project(":tongue"))
+    // JavaConstructorsTest: the models' JVM constructors, from Java source.
+    testImplementation(libs.junit)
 
     // CoreBridgeTest reads license_vectors.json. Core keeps the library as an
     // implementation detail, so it is not on this module's classpath otherwise.

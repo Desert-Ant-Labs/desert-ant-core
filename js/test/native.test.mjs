@@ -2,7 +2,8 @@
 // libcurl must get an ordinary error from load(), not an abort later.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkLibcurl, dalSymbols, flushNative } from "../src/native.js";
+import { checkLibcurl, dalSymbols, decodeRunHistory, flushNative } from "../src/native.js";
+import { FfiReader, FfiWriter } from "../src/ffi.js";
 
 const core = (probe) => ({
   func(proto) {
@@ -42,4 +43,19 @@ test("a flush reports whether device licenses are left", async () => {
 test("no call that runs on a worker thread returns void", () => {
   const symbols = dalSymbols("emo");
   for (const name of ["download", "run", "flushLicenses"]) assert.doesNotMatch(symbols[name], /^void /);
+});
+
+test("the run history reads each call's graphs as the core writes them", () => {
+  const w = new FfiWriter();
+  w.u32(2);
+  w.str("moderator"); w.u32(1); w.u32(1); w.f64(12.5); w.u32(1);
+  w.str("moderator.mlmodelc"); w.u32(0); w.u32(0); w.u32(0);
+  w.str("eye"); w.u32(1); w.u32(0); w.f64(3); w.u32(1);
+  w.str("ant/eye.antk"); w.u32(2); w.u32(1); w.u32(4);
+  assert.deepEqual(decodeRunHistory(new FfiReader(w.done())), [
+    { modelId: "moderator", durationMillis: 12.5, succeeded: true,
+      graphs: [{ graph: "moderator.mlmodelc", processors: [], requested: [], fallbackReason: null }] },
+    { modelId: "eye", durationMillis: 3, succeeded: false,
+      graphs: [{ graph: "ant/eye.antk", processors: ["cpu"], requested: ["gpu"], fallbackReason: "acceleratorMissing" }] },
+  ]);
 });

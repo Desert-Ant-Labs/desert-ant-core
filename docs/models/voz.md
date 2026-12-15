@@ -7,12 +7,12 @@ On-device speech recognition: transcripts with word-level timestamps, 25 languag
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser |
 | **Languages** | 25 |
-| **Weights** | [v0.5.0](https://huggingface.co/desert-ant-labs/voz/tree/v0.5.0) |
+| **Weights** | [v0.7.0](https://huggingface.co/desert-ant-labs/voz/tree/v0.7.0) |
 <!-- model:end -->
 
-Voz transcribes speech on device, in 25 languages, with word-level timestamps. It runs on iPhone, iPad, Mac, Android, Linux, Windows, in the browser and in Node, so your audio never leaves the device. On Apple platforms it runs entirely on the Neural Engine and transcribes 10 minutes of audio in about a second.
+Voz transcribes speech on device, in 25 languages, with word-level timestamps. It runs on iPhone, iPad, Mac, Android, Linux, Windows and in the browser, so your audio never leaves the device. On Apple platforms Voz transcribes 10 minutes of audio in about a second, with the encoder on the Neural Engine and the decoder on the CPU.
 
 <!-- model-install:start -->
 ## Install
@@ -20,7 +20,7 @@ Voz transcribes speech on device, in 25 languages, with word-level timestamps. I
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Voz` product to your target.
@@ -28,14 +28,14 @@ Then add the `Voz` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:voz")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/voz onnxruntime-web
+npm i @desert-ant-labs/voz
 ```
 <!-- model-install:end -->
 
@@ -73,7 +73,11 @@ t.words.first().start     // 80 ms resolution
 voz.close()
 ```
 
-On Android the graphs run through LiteRT: XNNPACK on the CPU, or the GPU when its accelerator library is bundled with the app. Expect real-time factors far below the Neural Engine's. Transcribe off the main thread, and keep the recognizer around instead of recreating it.
+On Android, Voz runs on the CPU through the Ant Kernels, our own kernels for the mel spectrogram, the int8 encoder and the decoder. Nothing stands in for the Ant Kernels there: on a device they can't run on, Voz reports it as unsupported. Expect real-time factors far below the Neural Engine's. Transcribe off the main thread, and keep the recognizer around instead of recreating it.
+
+To stop a transcription, cancel the coroutine that called `transcribe`. Voz stops within a window of audio, and `transcribe` throws `CancellationException` right away. `close()` cancels a transcription in progress and returns without waiting for it.
+
+Every failure is a `VozException`. Four subclasses name a cause you can act on: `VozModelFolderException` for a model folder that's missing or holds other files, `VozAudioException` for audio with no samples or a sample that isn't a finite number, `VozModelUnavailableException` when the model version this SDK uses isn't available to download, and `VozDownloadException` when the download fails for lack of a network or a server error. The message says what failed.
 
 ### Names and jargon
 
@@ -87,7 +91,7 @@ Voz prefers these spellings where it was close to choosing them anyway ("SoFi" o
 
 ### Downloading ahead of time
 
-On Apple platforms, the first load after a download typically takes 10-30s, depending on the device, while Core ML prepares the model for the Neural Engine. After that, a load takes 0.2s. Download and load the model during onboarding so your users don't wait on their first transcription.
+On Apple platforms, `Voz.download()` builds and caches the Core ML programs. The first transcription can still take tens of seconds longer while Core ML prepares the encoder for the Neural Engine. Download and load Voz during onboarding to cover both steps.
 
 ```swift
 if !Voz.isDownloaded() {
@@ -115,11 +119,13 @@ let result = try await Voz().transcribe(url)
 
 ### Windows
 
-On Windows the Swift SDK runs Voz on the GPU, through ONNX Runtime and DirectML. The API is the same as on Apple platforms.
+On Windows the Swift SDK runs Voz on the Ant Kernels: on the GPU of an Intel Arc 140V or an AMD Radeon 820M, and on the CPU on every other machine. The API is the same as on Apple platforms.
+
+Voz downloads the files of the runtime it runs on your device, and no others: 399MB for the Ant Kernels. Nothing stands in for the Ant Kernels: if their file doesn't load, or they can't run on the device, Voz reports it as unsupported rather than downloading another runtime.
 
 ### JavaScript
 
-In the browser and in Node, Voz runs the same pipeline as the Swift SDK, compiled to WebAssembly, on ONNX Runtime instead of Core ML.
+In the browser, Voz runs on the Ant Kernels in WebAssembly, the same kernels the Swift SDK runs on Android, Linux and Windows. Voz runs only in the browser and has no `/native` subpath. To transcribe on a server, use the Swift SDK.
 
 ```js
 import { Voz } from "@desert-ant-labs/voz";
@@ -132,34 +138,30 @@ result.words[0];        // { text: "chapter", start: 0.08, end: 0.24 }
 result.realtimeFactor;
 ```
 
-In the browser the encoder runs on WebGPU. When the browser supports WebNN, as Chromium on a Mac does, the decoder runs on the Neural Engine. The SDK loads `onnxruntime-web` when it needs it, so you only have to install the package.
+Where the browser has WebGPU, Voz times one window on the GPU against the CPU kernels when it loads, and runs the encoder on whichever is faster. `Voz.load({ gpu: false })` keeps the CPU kernels. Serve the page cross-origin isolated to run the kernels on several threads.
 
-Voz reads a `File` in pieces, so a five-hour recording needs no more memory than a five-minute one. In Chromium, Voz transcribes 10 minutes of audio at 125x realtime on an M5 and 38x on an M1. Safari runs at 35x. The word error rate matches the Core ML build.
+Voz reads a `File` in pieces, so a five-hour recording needs no more memory than a five-minute one.
 
-In Node, install `onnxruntime-node` and pass it to `load({ ort })`. You get the same API and the same word-level timestamps, running on the CPU. The SDK doesn't import `onnxruntime-node` for you, because a server bundle can't include a native addon.
-
-The SDK streams WAV directly and decodes other formats with WebCodecs. In Node without WebCodecs, convert the audio to WAV first. For load options, self-hosting and browser requirements, see the [JavaScript package docs](../../packages/voz-node/README.md).
+The SDK streams WAV directly and decodes other formats with WebCodecs. For load options, self-hosting and browser requirements, see the [JavaScript package docs](../../packages/voz-node/README.md).
 
 ## Files
 
 | Files | Used on |
 |---|---|
-| `encoder.mlmodelc`, `mel.mlmodelc`, `decoder.mlmodelc`, `meta.json`, `vocab.json`, `embedding.f16` | Apple platforms, through Core ML |
-| `encoder.tflite`, `mel.tflite`, `decoder.tflite`, `meta.litert.json`, `vocab.json`, `embedding.f16` | Android and Linux, through LiteRT |
-| `onnx-fp16/` | Windows, through ONNX Runtime on DirectML, with its own sidecars |
-| `web/` | The browser and Node, through ONNX Runtime, with its own sidecars |
+| `ant/encoder.antk`, `meta.json`, `vocab.json`, `embedding.f16` | Apple platforms, Android, Linux and Windows |
+| `ant/encoder.antk`, `meta.web.json`, `vocab.json`, `embedding.f16` | The browser: the same Ant Kernels file, in WebAssembly, with the encoder on WebGPU where that is faster |
 
-We ship the Core ML models compiled. If you turn them back into an `.mlpackage`, Core ML recompiles them on every launch and a load takes 28s instead of 0.13s.
+On Apple platforms the SDK builds the Core ML encoder and decoder from `ant/encoder.antk` and creates a third program for the mel spectrogram. Android, Linux and Windows run the Ant Kernels directly.
 
 ## How it works
 
-Voz is NVIDIA's Parakeet TDT 0.6B v3, converted and compressed to run on phones, laptops and in the browser. Voz works through a recording window by window and joins the windows where neighbors agree on the words, so a five-hour file needs no more memory than a five-minute one. On Apple devices every step runs on the Neural Engine.
+Voz is NVIDIA's Parakeet TDT 0.6B v3, converted and compressed to run on phones, laptops and in the browser. Voz works through a recording window by window and joins the windows where neighbors agree on the words, so a five-hour file needs no more memory than a five-minute one. On Apple devices the encoder runs on the Neural Engine and the decoder on the CPU. On Android, Linux and Windows, the Ant Kernels run the whole pipeline, mel spectrogram included, on the CPU or on a GPU that passed the accuracy bar.
 
 You can pass audio at any sample rate, mono or stereo. The SDK handles the conversion.
 
 ## Performance
 
-We timed 10 minutes of audio on the Neural Engine and kept the fastest of three runs after the model loaded:
+We timed 10 minutes of audio on Apple devices and kept the fastest of three runs after the model loaded:
 
 | Device | Time | Realtime factor |
 |---|---:|---:|
@@ -170,7 +172,7 @@ We timed 10 minutes of audio on the Neural Engine and kept the fastest of three 
 
 Short clips run slower than long files. On an M3 Ultra, a 5s clip takes 38ms (130x) and a 10s clip 48ms (210x).
 
-On Apple platforms, Voz runs entirely on the Neural Engine, so your app keeps the GPU and CPU. On Windows, Voz runs on the GPU.
+On Apple platforms, Voz leaves your app the GPU: the encoder runs on the Neural Engine and the decoder on the CPU. On Android, Linux and Windows, Voz runs on the CPU, or on a GPU that passed the accuracy bar.
 
 ## Accuracy
 
@@ -179,9 +181,9 @@ On Apple platforms, Voz runs entirely on the Neural Engine, so your app keeps th
 | Word error rate | 6.43% across six Open ASR Leaderboard datasets. Whisper large-v3-turbo scores 7.00%. |
 | On long audio | 2.48% on 5.4 hours of whole audiobook chapters. |
 | Word timestamps | Starts are off by 80ms and ends by 77ms on average, compared with a forced aligner. |
-| Size | 337MB. Whisper large-v3-turbo is 1.6GB. |
+| Size | 388MB for `ant/encoder.antk`. Whisper large-v3-turbo is 1.6GB. |
 
-Voz scores better than Whisper large-v3-turbo at a fifth of the size. Voz scores four points better on meetings, about the same on podcasts and earnings calls, and worse on prepared financial speech.
+Voz scores better than Whisper large-v3-turbo at about a quarter of the size. Voz scores four points better on meetings, about the same on podcasts and earnings calls, and worse on prepared financial speech.
 
 Clean audiobook recordings score around 2%. Meetings, earnings calls and podcasts score 8-11%. Most real recordings sound more like those. On a podcast, plan to check one word in ten.
 
@@ -191,14 +193,13 @@ Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, G
 
 ## Limitations
 
-- On Android and Linux, Voz runs through LiteRT, not through the generic inference path our other models share. The decode loop needs preallocated buffers and lane batching, which that path can't express.
-- The speed figures above are from the Neural Engine. They don't transfer to LiteRT on a phone CPU. Measure on your target device before you promise real-time factors.
-- In the browser, Voz needs its own 409MB download, because a GPU needs the weights in a different layout than the Neural Engine. Voz uses 1.2GB of memory in the browser, mostly for ONNX Runtime's compiled session. We test on Chromium 135+ and Safari 26+.
-- In Node, Voz runs on the CPU. `onnxruntime-node` doesn't use the GPU by default, so a server transcribes slower than a browser on the same machine.
+- The speed figures above are from Apple devices. They don't transfer to a phone or PC CPU. Measure on your target device before you promise real-time factors.
+- In the browser, Voz downloads 399MB and uses 1.1GB of memory in Chrome on a five-minute file. `Voz.load()` throws when the browser can't give Voz 1.2GB. Voz needs WebAssembly SIMD128 and module workers: Chrome and Edge 91+, Firefox 114+, Safari 16.4+.
+- Voz doesn't run in Node. To transcribe on a server, use the Swift SDK.
 - Voz doesn't detect the language. Audio in a language Voz doesn't support comes back as fluent text that's wrong. Voz doesn't raise an error. Use [Ear](ear.md) to check first.
 - Accuracy depends on the language. Italian scores 5.05% and Greek 36.60% on the FLEURS test set. Test your languages before you promise them to your users.
 - Word ends are less precise than word starts. Voz marks where each word starts. The SDK estimates where each word ends from the audio. Timestamps land on 80ms frames, so no timestamp is more precise than 80ms.
-- The model is 337MB. Download the model during onboarding, not on first use.
+- The Swift SDK downloads 399MB. Download the model during onboarding.
 
 ## Built on
 

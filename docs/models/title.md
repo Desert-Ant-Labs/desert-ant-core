@@ -7,8 +7,8 @@ On-device titles and descriptions: a short factual title and a one- to two-sente
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Android |
-| **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/title/tree/v0.2.0) |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
+| **Weights** | [v0.4.0](https://huggingface.co/desert-ant-labs/title/tree/v0.4.0) |
 <!-- model:end -->
 
 Get a title and a one or two sentence description for any passage of text, on device.
@@ -21,27 +21,26 @@ Title is fine-tuned on transcript clips, but it works on any prose. The register
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0",
-        traits: ["MLX"])
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
-Then add the `Title` product to your target. The `MLX` trait is required: without it the module compiles as a stub.
+Then add the `Title` product to your target.
 
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:title")
 ```
 <!-- model-install:end -->
 
 ## Usage
 
-Title runs on the GPU through MLX on Apple platforms and on the CPU through LiteRT-LM on Android. Create one `Titles` and reuse it to keep the model loaded.
+Title runs on the Ant Kernels on every platform. On Apple platforms, Title writes on the GPU through Metal on M1, A14 and later chips from macOS 15 and iOS 18, and on the CPU everywhere else, the simulator included. On Android, Linux and Windows (x86_64), Title runs on the CPU, with nothing standing in for the Ant Kernels: a device they can't run on, such as an x86_64 CPU without AVX2, gets `TitleError.unsupported`. Create one `Titles` and reuse it to keep the model loaded. Title reads 2,048 tokens, the prompt and its reply together, and cuts a longer passage to fit.
 
 ### Kotlin
 
-The first call downloads the model to your app's cache. Call `download()` to fetch and load it ahead of time. To use files you supply, pass a `directory` that contains `litert/title.litertlm`.
+The first call downloads the model to your app's cache. Call `download()` to fetch and load it ahead of time. To use files you supply, pass a `directory` that contains `ant/title.antk`.
 
 ```kotlin
 import ai.desertant.title.Titles
@@ -53,11 +52,11 @@ Titles(context).use { titles ->
 }
 ```
 
-`describe()` runs off the main thread. Each call starts with a fresh generation session. Android limits each reply to 96 tokens and shortens long passages to fit the 1,280-token context.
+`describe()` runs off the main thread. Each call starts with a fresh generation session. Android limits each reply to 96 tokens and shortens long passages to fit the 2,048-token context.
 
 ### Swift
 
-Download the Apple model files from Hugging Face and pass their folder to the initializer.
+Download `ant/title.antk` from Hugging Face and pass the folder that holds `ant/` to the initializer. Apple platforms, Linux and Windows use the same file.
 
 ```swift
 import Title
@@ -76,7 +75,23 @@ On unusual input, Title can keep generating without end. `maxTokens` caps each r
 let titles = try await Titles(directory: modelFolder, maxTokens: 96)
 ```
 
-On iOS, call `suspend()` before your app enters the background and `resume()` when it returns. iOS revokes GPU access in the background. `suspend()` cancels the running generation, and the call retries after `resume()`.
+On iOS, call `suspend()` before your app enters the background and `resume()` when it returns. iOS refuses GPU work in the background, so Title writes cards on the CPU between the two calls.
+
+### In the browser
+
+`@desert-ant-labs/ant-web` runs Title in a Web Worker on the same Ant Kernels, built for WebAssembly. The first load downloads `ant/title.antk` (247MB), checks its sha256 and keeps it in the browser's private storage. Later loads read the file from there.
+
+```js
+import { Titles } from "@desert-ant-labs/ant-web/title";
+
+const titles = await Titles.load({ modelBaseUrl: "/models/title/" });
+const card = await titles.describe(text);
+card.title         // "Filming a two-person podcast on iPhone"
+card.description   // one or two sentences
+titles.dispose();
+```
+
+Serve the page with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. With both headers, the kernels run on up to 16 threads on a desktop and 4 on a phone. Without them, Title runs on one thread. Browsers with relaxed SIMD, such as current Chrome and Safari, get the fast build. Other browsers fall back to plain SIMD, which writes the same cards 11x slower: a median 6.09s against 0.54s per card over 19 public passages on an M3 Ultra. For the same passage, Title in the browser writes the same tokens as the native CPU kernels, with the same 2,048-token context.
 
 ### With Clips
 
@@ -87,7 +102,7 @@ let cards = try await titles.cards(for: moments)   // index-aligned with moments
 let card = try await titles.card(for: moments[0])
 ```
 
-`cards(for:)` writes one card at a time. One generation already keeps the GPU busy, so parallel generations aren't faster. On a phone, parallel generations also add heat, and the phone throttles partway through a long video.
+`cards(for:)` writes one card at a time. One generation already keeps the GPU or every CPU core busy, so parallel generations aren't faster. On a phone, parallel generations also add heat, and the phone throttles partway through a long video.
 
 ### Other kinds of text
 
@@ -95,20 +110,7 @@ We fine-tuned Title on transcript clips. Title also writes accurate cards for ne
 
 ## Files
 
-The Android SDK uses `litert/title.litertlm` (364 MB), which contains the int8 model, tokenizer, and stop-token metadata. LiteRT-LM writes its CPU weights cache beside the bundle. The bundle and cache used about 720 MB together on ARM64.
-
-On Apple platforms, pass the whole MLX folder to `Titles(directory:)`.
-
-| File | Contents |
-|---|---|
-| `model.safetensors` | 6-bit quantized weights |
-| `model.safetensors.index.json` | Shard index. Keep this file: the loader needs it, even with a single shard. |
-| `config.json` | Architecture and quantization config |
-| `generation_config.json` | Decode defaults |
-| `tokenizer.json`, `tokenizer_config.json` | Byte-level BPE with merges |
-| `chat_template.jinja` | The chat template we trained the fine-tune against |
-
-Keep the chat template as shipped. A different template changes the task the model performs.
+Every platform uses `ant/title.antk`, which contains the 4-bit model, tokenizer, and stop token. The Ant Kernels map the file and run it on the CPU. On Apple platforms, Metal runs the same file on the GPU.
 
 ## The prompt
 
@@ -123,14 +125,14 @@ The model sometimes drifts off this format, so parse the reply tolerantly. When 
 
 ## Performance
 
-On a Nothing Phone (3), the Android export took a median 1.20 s per card on CPU for 220 transcript clips, excluding model load. The benchmark used the training prompt for video clips.
+On 19 sample passages, through the Kotlin API, Title writes a card in 0.79s on a Nothing Phone (4a) Pro and in 1.22s on a Nothing Phone (3a), with the app at 421-428MB peak memory. A Raspberry Pi 5 on 4 threads writes one in 1.66s.
 
 ## Limitations
 
 - Title sometimes opens a description with a stock phrase that its instruction forbids. Read each card before it reaches a user.
 - Title can get details wrong on general prose. It's most accurate on transcript clips, news paragraphs, product descriptions and emails.
 - On unusual input, Title can keep generating until it hits the reply token cap. Swift apps can set that cap with `maxTokens`.
-- In the same Android benchmark, 99.4% of the 180 Latin-script clips and 17.5% of the 40 non-Latin-script clips produced both fields and stopped within the token cap. Non-Latin replies often reached the cap.
+- Title is built and checked for Latin-script text. On validation passages, with the SDK's prompt, 98.9% of 276 Latin-script cards had both fields and stopped within the token cap, all 170 passages of 1,200 characters or fewer among them, and none came back empty or in another script. Only 7.3% of 193 non-Latin-script cards did: non-Latin replies often run to the cap.
 
 ## Built on
 

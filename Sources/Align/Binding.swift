@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Align: BoundModel {
     /// Input: samples, sampleRate, wordCount, then text/start/end per word. Options: language. Result: wordCount, then start/end/refined per word.
@@ -26,10 +27,14 @@ extension Align: BoundModel {
     }
 }
 
-public enum AlignBinding: ModelBinding {
+public enum AlignBinding: ComputeUnitsBinding {
     public static let id = AlignModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Align(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Align(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

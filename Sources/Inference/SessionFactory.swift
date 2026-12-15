@@ -1,17 +1,29 @@
 import ModelStore
 import Usage
+#if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows))
+import AntKernels
+#endif
 
 // The platform seam for building sessions, so model SDKs never name a concrete
 // session type (and need no platform conditionals): declare the artifact per
 // platform as data, resolve the files, and ask for "this platform's session".
 
+/// The extension of an Ant Kernels file (``AntSession``), whatever its model family.
+public let antKernelsExtension = ".antk"
+
+/// The message for an app whose SDK is too old for `file`, one of `model`'s Ant Kernels files, when `error` says so;
+/// nil for any other error.
+package func antKernelsNeedNewerSDK(_ error: any Error, model: String, file: String, sdk: String) -> String? {
+    #if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows))
+    (error as? AntKernelsError)?.needsNewerSDK(model: model, file: file, sdk: sdk)
+    #else
+    nil
+    #endif
+}
+
 /// This platform's inference session for a model artifact on disk: Core ML on
-/// Apple platforms and LiteRT on Android/Linux. wasm uses the JS-hosted factory
-/// in `StoredModel.inferenceSession(model:)` instead.
-///
-/// `computeUnits` picks the Core ML compute units, and on LiteRT `.cpuOnly` keeps
-/// the model off the GPU. On Core ML the environment can still override it (see
-/// `CoreMLSession.configuration(for:)`).
+/// Apple platforms, and ``AntSession`` for an Ant Kernels file on Android,
+/// Linux, and Windows.
 public func inferenceSession(modelPath: String, computeUnits: ComputeUnits = .all,
                              functionName: String? = nil,
                              sdk: SDKInfo = SDKInfo()) throws -> any InferenceSession {
@@ -19,10 +31,12 @@ public func inferenceSession(modelPath: String, computeUnits: ComputeUnits = .al
                          gpuPrecision: .fp16WithFp32Accumulation, functionName: functionName, sdk: sdk)
 }
 
-/// The same, with the GPU arithmetic LiteRT runs the model in.
 package func inferenceSession(modelPath: String, computeUnits: ComputeUnits = .all,
                               gpuPrecision: GPUPrecision, functionName: String? = nil,
                               sdk: SDKInfo = SDKInfo()) throws -> any InferenceSession {
+    #if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows))
+    if modelPath.hasSuffix(antKernelsExtension) { return licensed(try AntSession(modelPath: modelPath), sdk: sdk) }
+    #endif
     #if canImport(CoreML)
     if modelPath.hasSuffix(".aimodel") {
         #if canImport(CoreAI)
@@ -34,22 +48,13 @@ package func inferenceSession(modelPath: String, computeUnits: ComputeUnits = .a
     }
     return licensed(try CoreMLSession(modelPath: modelPath, computeUnits: computeUnits,
                                      functionName: functionName), sdk: sdk)
-    #elseif canImport(CLiteRt)
-    return licensed(try LiteRTSession(modelPath: modelPath, accelerator: .init(computeUnits),
-                                      gpuPrecision: gpuPrecision), sdk: sdk)
     #else
     throw InferenceError.sessionUnavailable("no on-device inference runtime on this platform")
     #endif
 }
 
-/// Build a LiteRT session from in-memory model bytes, for example Android
-/// classpath resources.
 public func inferenceSession(modelBytes: [UInt8], sdk: SDKInfo = SDKInfo()) throws -> any InferenceSession {
-    #if canImport(CLiteRt)
-    return licensed(try LiteRTSession(modelPath: "", modelBytes: modelBytes), sdk: sdk)
-    #else
-    throw InferenceError.sessionUnavailable("in-memory models need LiteRT (Android/Linux)")
-    #endif
+    throw InferenceError.sessionUnavailable("in-memory model bytes are unsupported on this platform")
 }
 
 #if os(WASI)
@@ -77,9 +82,9 @@ public func inferenceSession(model: String, signature: String? = nil, sdk: SDKIn
 public extension StoredModel {
     /// Build this platform's inference session for the resolved `model`
     /// artifact (a repo-relative file name). On Apple platforms that is Core
-    /// ML; on Android/Linux, LiteRT; on wasm the artifact (node: cached path;
-    /// browser: bytes) goes to the JS host, whose session is then driven through
-    /// the typed contract in `Sources/JSHost/Host.swift`. This is the one call a
+    /// ML; on Android, Linux and Windows, the Ant Kernels; on wasm an `.antk`
+    /// file opens on the Ant Kernels' wasm build, and any other artifact goes to
+    /// the JS host through the typed contract in `Sources/JSHost/Host.swift`. This is the one call a
     /// model SDK makes to go from resolved files to a runnable session.
     func inferenceSession(model: String, computeUnits: ComputeUnits = .all,
                           functionName: String? = nil,
@@ -91,7 +96,7 @@ public extension StoredModel {
 }
 
 package extension StoredModel {
-    /// The same, with the GPU arithmetic LiteRT runs the model in.
+    /// The same, with an explicit ``GPUPrecision``.
     func inferenceSession(model: String, computeUnits: ComputeUnits = .all,
                           gpuPrecision: GPUPrecision, functionName: String? = nil,
                           sdk: SDKInfo = SDKInfo()) async throws -> any InferenceSession {
@@ -107,28 +112,12 @@ package extension StoredModel {
 }
 
 // Every session the factory builds starts its model's license checks, which never block the session.
-func licensed(_ session: any InferenceSession, sdk: SDKInfo) -> any InferenceSession {
+package func licensed(_ session: any InferenceSession, sdk: SDKInfo) -> any InferenceSession {
     licenseOnLoad(sdk)
     return LicensedSession(base: session, sdk: sdk)
 }
 
-#if canImport(CLiteRt)
-extension LiteRTSession.Accelerator {
-    /// `.cpuOnly` keeps LiteRT off the GPU; everything else prefers it. LiteRT has
-    /// no Neural Engine to skip, so `.cpuAndNeuralEngine` is no different from `.all`.
-    init(_ units: ComputeUnits) {
-        self = units == .cpuOnly ? .cpu : .auto
-    }
-}
-#endif
-
 public extension StoredModel {
-    /// One session per named function of an artifact that carries several graphs
-    /// (one per task): Core ML functions on Apple platforms, LiteRT signatures on
-    /// Android/Linux/Windows and in the native Node core, LiteRT.js signatures on
-    /// wasm. The names are the same on every platform. Where the runtime allows,
-    /// the artifact compiles once and its functions share it: one LiteRT model
-    /// with a session per signature, one JS-hosted model run by signature.
     func inferenceSessions(model: String, functions: [String], computeUnits: ComputeUnits = .all,
                            sdk: SDKInfo = SDKInfo()) async throws -> [String: any InferenceSession] {
         #if os(WASI)
@@ -141,16 +130,6 @@ public extension StoredModel {
         for function in functions {
             sessions[function] = try Inference.inferenceSession(
                 modelPath: path(model), computeUnits: computeUnits, functionName: function, sdk: sdk)
-        }
-        return sessions
-        #elseif canImport(CLiteRt)
-        let compiled = try LiteRTModel(modelPath: path(model), accelerator: .init(computeUnits))
-        var sessions: [String: any InferenceSession] = [:]
-        for function in functions {
-            guard compiled.signatures.contains(function) else {
-                throw InferenceError.sessionUnavailable("\(model) has no signature '\(function)'")
-            }
-            sessions[function] = licensed(try LiteRTSession(model: compiled, signature: function), sdk: sdk)
         }
         return sessions
         #else

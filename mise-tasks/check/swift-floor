@@ -37,16 +37,11 @@ if [ "$(dal_host_os)" = windows ]; then
     exit 0
 fi
 
-# The dynamic products link LiteRT, so vendor it exactly as build:swift does -
-# a check that skipped linking would miss anything the linker only sees.
-dal_vendor_litert
-eval "$(dal_litert_link_flags)"
-
 # macOS builds with the toolchain on PATH, as it always has; the pinned
 # toolchain is a Linux matter, and the Linux jobs are where this check counts.
 if [ "$(dal_host_os)" = darwin ]; then
     echo "== building with Swift $(swift --version | head -1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1), the floor README.md promises =="
-    swift build --scratch-path .build-floor ${litert_flags[@]+"${litert_flags[@]}"}
+    swift build --scratch-path .build-floor
     echo "ok: the package builds on its advertised minimum Swift"
     exit 0
 fi
@@ -69,5 +64,5 @@ case "$ubuntu" in
         ;;
 esac
 echo "== building with Swift $floor, the floor README.md promises =="
-mise x "swift@$floor" -- swift build --scratch-path .build-floor ${litert_flags[@]+"${litert_flags[@]}"}
+mise x "swift@$floor" -- swift build --scratch-path .build-floor
 echo "ok: the package builds on its advertised minimum Swift"

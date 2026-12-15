@@ -1,0 +1,11 @@
+// Amazon Linux 2's libstdc++ (GCC 7) has no <concepts>. Bitcoin Core's crypto/common.h uses only std::same_as from
+// it, so this forwards to the real header where there is one.
+#pragma once
+#if __has_include_next(<concepts>)
+#include_next <concepts>
+#else
+#include <type_traits>
+namespace std {
+template <class T, class U> concept same_as = is_same_v<T, U> && is_same_v<U, T>;
+}
+#endif

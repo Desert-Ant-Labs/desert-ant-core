@@ -1,7 +1,7 @@
 // A voice per lane: the released trunk's columns over the recording in windows, pooled over the
 // columns where that lane speaks alone, through the embedding sidecar; then the lanes clustered.
 
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -23,8 +23,10 @@ struct VoiceWindow: Equatable {
 enum Voices {
     /// Windows over `melFrames` voice-filterbank frames: `width` each, overlapping by `margin` a side,
     /// the first at the recording's start and the last ending at its end; a recording shorter than one
-    /// window is one padded window. Output coordinates are columns, one per `perColumn` frames.
-    static func windows(melFrames: Int, width: Int, margin: Int, perColumn: Int) -> [VoiceWindow] {
+    /// window is one padded window. Output coordinates are columns, one per `perColumn` frames. Margins that
+    /// leave a window no step would lay windows forever, so they are refused.
+    static func windows(melFrames: Int, width: Int, margin: Int, perColumn: Int) throws(WhoError) -> [VoiceWindow] {
+        try step(width: width, margin: margin, perColumn: perColumn)
         let columns = melFrames / perColumn
         if melFrames <= width {
             return [VoiceWindow(start: 0, keepLow: 0, keepHigh: columns, placeLow: 0)]
@@ -40,6 +42,15 @@ enum Voices {
             start += width - 2 * margin
         }
         return out
+    }
+
+    /// The frames each voice window moves on by: its width less a margin on both sides, at least one column.
+    @discardableResult
+    static func step(width: Int, margin: Int, perColumn: Int) throws(WhoError) -> Int {
+        guard perColumn > 0, margin >= 0, width - 2 * margin >= perColumn else {
+            throw WhoError.invalidModel("a voice window of \(width) frames with \(margin) of margin a side never moves on")
+        }
+        return width - 2 * margin
     }
 
     /// A lane's solo frames at 10 ms, placed at its piece's offset, as a mask over the recording's columns:

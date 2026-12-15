@@ -8,6 +8,9 @@ enum Preprocess {
     static func rgb(_ image: ImagePixels) -> Plane { Pillow.rgb(image) }
     static func pyRound(_ v: Double) -> Int { Pillow.pyRound(v) }
     static func tensor(_ image: Plane) -> Tensor { Pillow.tensor(image) }
+    static func tensor(_ image: Plane, for graph: FaceModel.Graph) -> Tensor {
+        graph.pixels ? Pillow.pixels(image) : Pillow.tensor(image)
+    }
     static func resize(_ image: Plane, width: Int, height: Int, filter: Filter) -> Plane {
         Pillow.resize(image, width: width, height: height, filter: filter)
     }

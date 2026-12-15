@@ -1,0 +1,11 @@
+// Amazon Linux 2's libstdc++ (GCC 7), which the Linux native cores build against, has no <bit>. Bitcoin Core's
+// compat/endian.h uses only std::endian from it, so this forwards to the real header where there is one.
+#pragma once
+#if __has_include_next(<bit>)
+#include_next <bit>
+#endif
+#if !defined(__cpp_lib_endian)
+namespace std {
+enum class endian { little = __ORDER_LITTLE_ENDIAN__, big = __ORDER_BIG_ENDIAN__, native = __BYTE_ORDER__ };
+}
+#endif

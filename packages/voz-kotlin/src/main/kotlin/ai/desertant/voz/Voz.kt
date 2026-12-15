@@ -1,7 +1,9 @@
 package ai.desertant.voz
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
+import ai.desertant.core.ModelFailure
 
 /** The catalog id, which is how the shared native layer is asked for Voz. */
 private const val MODEL_ID = "voz"
@@ -29,7 +31,28 @@ data class Transcription(
     val duration: Double,
 )
 
-class VozException(message: String) : Exception(message)
+/** Voz couldn't do what was asked. The subclasses name the causes a caller can act on. */
+open class VozException(message: String) : Exception(message)
+
+/** The model folder is missing, or holds files that aren't Voz's model for this platform. */
+class VozModelFolderException(message: String) : VozException(message)
+
+/** The audio can't be transcribed, such as audio with no samples. */
+class VozAudioException(message: String) : VozException(message)
+
+/** The model version this SDK uses isn't available to download. */
+class VozModelUnavailableException(message: String) : VozException(message)
+
+/** The model couldn't be downloaded: no network, or the server failed. Try again later. */
+class VozDownloadException(message: String) : VozException(message)
+
+private fun vozException(failure: ModelFailure): VozException = when (failure.kind) {
+    ModelFailure.Kind.INVALID_MODEL -> VozModelFolderException(failure.message)
+    ModelFailure.Kind.INVALID_INPUT -> VozAudioException(failure.message)
+    ModelFailure.Kind.MODEL_UNAVAILABLE -> VozModelUnavailableException(failure.message)
+    ModelFailure.Kind.UNREACHABLE -> VozDownloadException(failure.message)
+    else -> VozException(failure.message)
+}
 
 /**
  * On-device speech recognition: a transcript with word-level timestamps.
@@ -55,12 +78,17 @@ class VozException(message: String) : Exception(message)
  * @param directory the model's home. Files already there are adopted (so an app
  *   that ships the model just points at the folder it unpacked it into),
  *   otherwise the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware Voz may run on. [ComputeUnits.CPU_ONLY]
+ *   keeps every GPU off; the default lets the runtime policy put the encoder on
+ *   a GPU where one passes its self-test.
  */
-class Voz(
+class Voz @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::VozException, VozNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::VozException, VozNative, ::vozException, computeUnits)
 
     companion object
 
@@ -71,6 +99,13 @@ class Voz(
      * Download the model ahead of time so the first [transcribe] is instant. A
      * no-op once available (see [isDownloaded]). Suspends on a background
      * dispatcher.
+     *
+     * @throws VozModelUnavailableException when the model version this SDK uses
+     *   isn't available to download.
+     * @throws VozDownloadException when the model can't be downloaded: no
+     *   network, or the server failed.
+     * @throws VozModelFolderException when `directory` holds files that aren't
+     *   Voz's model.
      */
     suspend fun download() = model.download()
 
@@ -80,12 +115,23 @@ class Voz(
      *
      * Long audio is fine: the recognizer windows, decodes and splices
      * natively, so the transcript comes back whole with monotonic word times.
+     *
+     * Cancelling the calling coroutine stops the transcription within one batch
+     * of windows and throws `CancellationException` at once.
+     *
+     * @throws VozAudioException when [samples] is empty.
+     * @throws VozModelFolderException when the model folder is missing or holds
+     *   files that aren't Voz's model.
+     * @throws VozModelUnavailableException when the model has to be downloaded
+     *   and the version this SDK uses isn't available.
+     * @throws VozDownloadException when the model has to be downloaded and
+     *   can't be: no network, or the server failed.
      */
     suspend fun transcribe(
         samples: FloatArray,
         sampleRate: Double = SAMPLE_RATE,
     ): Transcription {
-        require(samples.isNotEmpty()) { "no samples" }
+        if (samples.isEmpty()) throw VozAudioException("the audio has no samples")
         require(sampleRate > 0) { "sampleRate must be positive" }
 
         // Input payload: f32Array samples, then f64 sampleRate.
@@ -102,6 +148,9 @@ class Voz(
         }
     }
 
-    /** Release the model. The recognizer is unusable afterwards. */
+    /**
+     * Release the model. The recognizer is unusable afterwards. A transcription
+     * under way is cancelled, and this returns without waiting for it.
+     */
     override fun close() = model.close()
 }

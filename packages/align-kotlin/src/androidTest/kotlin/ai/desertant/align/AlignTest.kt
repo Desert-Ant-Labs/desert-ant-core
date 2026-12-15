@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 import kotlin.math.PI
 import kotlin.math.sin
 
-// Runs the real JNI path (LiteRT, the Swift refiner, the payload codec) against the pinned revision, downloaded once into the app cache.
+// Runs the real JNI path (the Ant Kernels, the Swift refiner, the payload codec) against the pinned revision, downloaded once into the app cache.
 @RunWith(AndroidJUnit4::class)
 class AlignTest {
     private lateinit var align: Align

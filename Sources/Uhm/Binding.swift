@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Uhm: BoundModel {
     /// Input payload: `f32Array samples` (mono), then `f64 sampleRate`, then
@@ -75,10 +76,14 @@ extension Uhm: BoundModel {
 }
 
 /// How the generic bindings construct Uhm.
-public enum UhmBinding: ModelBinding {
+public enum UhmBinding: ComputeUnitsBinding {
     public static let id = UhmModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Uhm(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Uhm(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

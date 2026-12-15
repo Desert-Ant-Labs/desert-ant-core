@@ -32,12 +32,15 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
     static let instanceCount = 4
 
     private let descriptor: Boxed<InferenceFunctionDescriptor>
+    /// Reported to `InferenceContext.runRecorder` after every successful run.
+    private let placement: GraphPlacement
     private let lock = NSLock()
     private var idle: [Instance]
     private var waiting: [CheckedContinuation<Instance, Never>] = []
 
     init(modelPath: String, computeUnits: ComputeUnits = .all) throws {
         let url = URL(fileURLWithPath: modelPath)
+        placement = .coreML(graph: GraphPlacement.graphName(modelPath: modelPath, modelBytes: nil))
         let options = CoreAISession.options(for: computeUnits)
         // Specialization is async-only; the session factory is synchronous.
         let models = try CoreAISession.blocking {
@@ -61,7 +64,8 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
     static func options(for units: ComputeUnits) -> SpecializationOptions {
         switch units {
         case .all: return .default
-        case .cpuAndNeuralEngine: return SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
+        case .cpuAndNPU: return SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
+        case .cpuAndGPU: return SpecializationOptions(preferredComputeUnitKind: .gpu)
         case .cpuOnly: return .cpuOnly
         }
     }
@@ -85,12 +89,14 @@ final class CoreAISession: InferenceSession, @unchecked Sendable {
             try write(tensor, into: &instance.inputs[name]!, scalarType: declared.scalarType)
         }
         var produced = try await instance.function.value.run(inputs: instance.inputs)
-        return try outputs.map { name in
+        let out = try outputs.map { name in
             guard let value = produced.remove(name), let array = value.ndArray else {
                 throw InferenceError.runFailed("the model returned no '\(name)'")
             }
             return try tensor(from: array)
         }
+        InferenceContext.runRecorder?.record(placement)
+        return out
     }
 
     private func acquire() async -> Instance {

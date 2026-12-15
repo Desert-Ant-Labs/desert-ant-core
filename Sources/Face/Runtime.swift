@@ -27,22 +27,81 @@ package final class FaceRuntime: Sendable {
     private let detectorGraph: FaceModel.Graph
     private let embedderGraph: FaceModel.Graph
 
-    package init(detector: any InferenceSession, embedder: (any InferenceSession)?, platform: ModelPlatform = .current) {
+    package convenience init(detector: any InferenceSession, embedder: (any InferenceSession)?,
+                             platform: ModelPlatform = .current, antKernels: Bool = false) {
+        self.init(detector: detector,
+                  detectorGraph: antKernels ? FaceModel.antDetectorGraph : FaceModel.detectorGraph(for: platform),
+                  embedder: embedder,
+                  embedderGraph: antKernels ? FaceModel.antEmbedderGraph : FaceModel.embedderGraph(for: platform))
+    }
+
+    init(detector: any InferenceSession, detectorGraph: FaceModel.Graph, embedder: (any InferenceSession)?,
+         embedderGraph: FaceModel.Graph) {
         self.detector = detector
         self.embedder = embedder
-        detectorGraph = FaceModel.detectorGraph(for: platform)
-        embedderGraph = FaceModel.embedderGraph(for: platform)
+        self.detectorGraph = detectorGraph
+        self.embedderGraph = embedderGraph
     }
 
     /// The sessions over resolved files: ``FaceModel/detectorFiles`` and, for
-    /// faceprints, ``FaceModel/embedderFiles``.
-    package static func load(detector: StoredModel, embedder: StoredModel?, sdk: SDKInfo = FaceModel.sdkInfo)
-        async throws -> FaceRuntime {
+    /// faceprints, ``FaceModel/embedderFiles``, both on `computeUnits`. Where
+    /// `antTargets` (``FaceModel/antKernelsTargets``)
+    /// include this device, the Ant Kernels are Face's only runtime: a graph whose
+    /// Ant file is missing or doesn't load throws `FaceError.unsupported`, and
+    /// no other runtime stands in. Elsewhere each graph runs on the platform's session.
+    package static func load(detector: StoredModel, embedder: StoredModel?, sdk: SDKInfo = FaceModel.sdkInfo,
+                             computeUnits: ComputeUnits = .all,
+                             antTargets: AntKernelsTargets = FaceModel.antKernelsTargets) async throws -> FaceRuntime {
         let platform = ModelPlatform.current
-        let detect = try await detector.inferenceSession(model: FaceModel.detector(for: platform), sdk: sdk)
-        guard let embedder else { return FaceRuntime(detector: detect, embedder: nil) }
-        return FaceRuntime(detector: detect,
-                           embedder: try await embedder.inferenceSession(model: FaceModel.embedder(for: platform), sdk: sdk))
+        // The detector and the embedder download apart, so each has its own selection.
+        let (detect, detectGraph) = try await session(
+            detector, ant: FaceModel.antDetector, antGraph: FaceModel.antDetectorGraph, side: 768, sdk: sdk,
+            antTargets: antTargets) { files in
+                try await files.policySession(
+                    FaceModel.detector(for: platform), policy: FaceModel.detectorPolicy,
+                    requested: computeUnits, model: FaceModel.detectorID, sdk: sdk)
+            }
+        guard let embedder else {
+            return FaceRuntime(detector: detect, detectorGraph: detectGraph ?? FaceModel.detectorGraph(for: platform),
+                               embedder: nil, embedderGraph: FaceModel.embedderGraph(for: platform))
+        }
+        let (embed, embedGraph) = try await session(
+            embedder, ant: FaceModel.antEmbedder, antGraph: FaceModel.antEmbedderGraph, side: 128, sdk: sdk,
+            antTargets: antTargets) { files in
+                try await files.policySession(
+                    FaceModel.embedder(for: platform), policy: FaceModel.embedderPolicy,
+                    requested: computeUnits, model: FaceModel.embedderID, sdk: sdk)
+            }
+        return FaceRuntime(detector: detect, detectorGraph: detectGraph ?? FaceModel.detectorGraph(for: platform),
+                           embedder: embed, embedderGraph: embedGraph ?? FaceModel.embedderGraph(for: platform))
+    }
+
+    /// One graph's session: its Ant Kernels file `ant`, with its graph, where `antTargets` include this device;
+    /// else the platform's session from `platformSession`, and a nil graph.
+    private static func session(
+        _ files: StoredModel, ant: String, antGraph: FaceModel.Graph, side: Int, sdk: SDKInfo, antTargets: AntKernelsTargets,
+        platformSession: (StoredModel) async throws -> any InferenceSession
+    ) async throws -> (any InferenceSession, FaceModel.Graph?) {
+        #if os(Linux) || os(Android) || os(Windows)
+        guard antTargets.includesCurrent else {
+            throw FaceError.unsupported("Face runs only on the Ant Kernels on this device.")
+        }
+        guard files.exists(ant) else {
+            throw FaceError.unsupported("\(ant) is not in the model's folder, and Face runs only on the Ant Kernels on this device.")
+        }
+        do {
+            let session = try await files.inferenceSession(model: ant, sdk: sdk)
+            guard session.inputWidth(antGraph.input) == side else { throw FaceError.predictionFailed }
+            return (session, antGraph)
+        } catch {
+            if let newer = antKernelsNeedNewerSDK(error, model: FaceModel.product, file: ant, sdk: FaceModel.sdkVersion) {
+                throw FaceError.unsupported(newer)
+            }
+            throw FaceError.unsupported("\(ant) did not load (\(error)), and Face runs only on the Ant Kernels on this device.")
+        }
+        #else
+        return (try await platformSession(files), nil)
+        #endif
     }
 
     /// Whether ``faceprint(_:in:)`` can run.
@@ -55,7 +114,7 @@ package final class FaceRuntime: Sendable {
         async throws -> [PixelFace] {
         let rgb = Preprocess.rgb(image)
         let (frame, scale) = Preprocess.letterbox(rgb)
-        let out = try await detector.run(inputs: [detectorGraph.input: Preprocess.tensor(frame)],
+        let out = try await detector.run(inputs: [detectorGraph.input: Preprocess.tensor(frame, for: detectorGraph)],
                                          outputs: detectorGraph.outputs)
         guard out.count == 4, out[0].shape.count == 4 else { throw FaceError.predictionFailed }
         let h = out[0].shape[2], w = out[0].shape[3]
@@ -76,7 +135,7 @@ package final class FaceRuntime: Sendable {
     package func faceprint(_ face: PixelFace, in image: ImagePixels) async throws -> Faceprint {
         guard let embedder else { throw FaceError.resourceMissing }
         let crop = Align.crop(Preprocess.rgb(image), landmarks: face.landmarks.map { ($0.x, $0.y) })
-        let out = try await embedder.run(inputs: [embedderGraph.input: Preprocess.tensor(crop)],
+        let out = try await embedder.run(inputs: [embedderGraph.input: Preprocess.tensor(crop, for: embedderGraph)],
                                          outputs: embedderGraph.outputs)
         guard let e = out.first?.float32Values, e.count == 128, e.allSatisfy(\.isFinite) else {
             throw FaceError.predictionFailed

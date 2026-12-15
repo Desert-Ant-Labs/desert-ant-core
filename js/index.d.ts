@@ -1,12 +1,5 @@
 // Type declarations for the browser-safe entry of @desert-ant-labs/core.
 
-/** A named tensor exchanged with the wasm core / LiteRT.js host. */
-export interface HostTensor {
-  data: Uint8Array;
-  dims: number[];
-  type: "int32" | "float32" | "uint8" | string;
-}
-
 /** Big-endian cursor over the length-prefixed FFIBuffer payload the native core
  *  returns (the JS counterpart of Kotlin's FfiReader and Swift's FFIWriter). */
 export class FfiReader {
@@ -32,69 +25,6 @@ export class FfiWriter {
   readonly length: number;
   done(): Uint8Array;
 }
-
-export function loadLiteRt(options: {
-  litert?: any;
-  wasmDir?: string;
-  defaultWasmDir: () => Promise<string>;
-  packageName: string;
-}): Promise<any>;
-
-export function assertBrowserRuntime(options: { packageName: string; litert?: any }): void;
-
-/** A tensor crossing to or from the JS host, mirroring `HostTensor` in
- *  Sources/JSHost/Host.swift. */
-export interface HostTensor {
-  data: Uint8Array;
-  dims: number[];
-  type: string;
-}
-
-/** The model host a wasm core is instantiated with: the JS half of the contract
- *  BridgeJS generates from Sources/JSHost/Host.swift, whose generated form is a
- *  package's own `dist/bridge-js.d.ts` (`Imports`). `mise run check:types` proves
- *  this matches it. */
-export interface ModelHost {
-  /** `name` keys the compiled model: the artifact's file name, or `""` for the one the page compiled. */
-  createSessionFromPath(path: string, name: string): Promise<void>;
-  createSessionFromBytes(bytes: Uint8Array, name: string): Promise<void>;
-  /** The last dimension the compiled model declares for `input`, or 0 when it declares none. */
-  inputWidth(input: string, name: string): number;
-  run(inputs: Record<string, HostTensor>, name: string): Promise<Record<string, HostTensor>>;
-  runSignature(signature: string, inputs: Record<string, HostTensor>, name: string): Promise<Record<string, HostTensor>>;
-}
-
-/** The import object a core is instantiated with. */
-export interface HostImports {
-  readonly dalModelHost: ModelHost;
-}
-
-/** A stable import object whose methods forward to whatever host is installed:
- *  a core instantiates at import time, its LiteRT session exists only after
- *  `load()`. */
-export function makeModelHostSeam(): {
-  imports: HostImports;
-  install: (host: ModelHost) => void;
-};
-
-/** The LiteRT.js implementation of that contract, plus the `setModel` hook the
- *  `modelBaseUrl` path uses to supply a model the page compiled itself. */
-export function makeLiteRtHost(options: {
-  accelerator?: "auto" | "wasm" | "webgpu" | string;
-  loadAndCompile: (data: Uint8Array, opts: { accelerator: string }) => Promise<any>;
-  Tensor: new (data: any, dims: number[]) => any;
-  readModelSource: (source: any) => Promise<any>;
-}): {
-  host: ModelHost;
-  setModel: (model: any, compiledFor?: string, name?: string) => void;
-  /** The models named under `prefix` (one loaded instance's) compile for `accelerator`. */
-  scope: (prefix: string, accelerator: string) => void;
-  /** The instance behind `prefix` is gone: free its models, each once the runs using it finish. */
-  release: (prefix: string) => void;
-};
-
-/** The prefix of the models the core instance behind `handle` compiles. */
-export function handleNamespace(handle: number): string;
 
 /** How sure a match must be: the cosine similarity at or above which two faceprints are one person. */
 export declare const Level: Readonly<{ recommended: 0.4129; strict: 0.5116 }>;
@@ -124,30 +54,6 @@ export declare class Faceprint {
 export declare function matches(
   reference: Faceprint, faceprints: Faceprint[], options?: { level?: LevelName | number },
 ): { index: number; similarity: number }[];
-
-/** What a core reports about its model, from the Swift catalog declaration.
- *  Mirrors `ModelInfo` in Sources/WasmBindings/Exports.swift. */
-export interface ModelInfo {
-  id: string;
-  sdkVersion: string;
-  /** The runnable artifact, compiled by the host (never crosses into the core). */
-  artifact: string;
-  /** Sidecars handed to the core, keyed by these names. */
-  sidecars: string[];
-}
-
-/** Names a `modelBaseUrl` must serve, as in the model catalog. */
-export interface ModelFileNames {
-  /** The runnable artifact, compiled by the host (never crosses into the core). */
-  model: string;
-  /** Sidecars handed to the core, keyed by these names. */
-  sidecars: string[];
-}
-
-export function fetchSelfHostedModel(
-  baseUrl: string,
-  files: ModelFileNames,
-): Promise<{ sidecars: Record<string, Uint8Array>; modelBytes: Uint8Array }>;
 
 export interface DesertAntSettings {
   /** The API key from platform.desertant.com. */
@@ -200,24 +106,18 @@ export interface ModelLoadOptions {
   modelBaseUrl?: string;
   cacheRoot?: string;
   onProgress?: (fraction: number) => void;
-  litert?: unknown;
-  litertWasmDir?: string;
-  /** `"auto"`: WebGPU when the page has an adapter, else (or when WebGPU fails to compile) wasm.
-   *  The default is the model package's: `"wasm"` unless it says otherwise. */
-  accelerator?: "auto" | "wasm" | "webgpu" | "webnn";
 }
 
 /** A bound SDK: `open(options)` resolves the model and returns it ready. */
 export interface ModelSdk {
   core: NormalizedCore;
-  /** `variant` is another way to run the model (Face's `"detector"`); `files` is what its `modelBaseUrl` serves. */
-  open(options?: ModelLoadOptions, how?: { variant?: string; files?: { artifact: string; sidecars: string[] } }): Promise<LoadedModel>;
+  /** `variant` is another way to run the model (Face's `"detector"`, Eye's `"faceprints"`). */
+  open(options?: ModelLoadOptions, how?: { variant?: string }): Promise<LoadedModel>;
 }
 
-/** Either core, normalized to what {@link LoadedModel} drives. */
+/** The native core, normalized to what {@link LoadedModel} drives. */
 export interface NormalizedCore {
   create(cacheRoot: string, directory: string | null, variant?: string): number;
-  createSelfHosted?(files: Record<string, Uint8Array>, variant?: string): number;
   isDownloaded(handle: number): boolean;
   download(handle: number, onProgress?: (fraction: number) => void): Promise<void | boolean>;
   run(
@@ -228,14 +128,11 @@ export interface NormalizedCore {
     deviceId: string | null,
   ): Promise<FfiReader>;
   destroy(handle: number): void;
-  /** Wait for the license requests in flight, on either core. */
+  /** Wait for the license requests in flight. */
   flushLicenses?(): Promise<boolean>;
   /** @deprecated Has no effect. */
   withCallGroup<T>(body: (group: string) => Promise<T>): Promise<T>;
 }
-
-/** Wrap the WebAssembly ABI in the normalized core shape. */
-export function wasmCore(exports: WasmCore): NormalizedCore;
 
 /** Download/load a fresh handle and wrap it, so `load()` surfaces failures. */
 export function readyModel(options: {
@@ -246,15 +143,6 @@ export function readyModel(options: {
   /** Called once when the model is disposed, or when it fails to load. */
   onDispose?: () => void;
 }): Promise<LoadedModel>;
-
-/** The browser/WebAssembly half of a model package: instantiate the core through
- *  the package's `#platform` seam and return a bound SDK. */
-export function createWasmSdk(options: {
-  platform: any;
-  packageName: string;
-  /** The accelerator when load options name none. Default `"wasm"`. */
-  defaultAccelerator?: "auto" | "wasm" | "webgpu";
-}): Promise<ModelSdk>;
 
 /** A log level name, from the most talkative to silent. */
 export type LogLevel = "debug" | "info" | "warning" | "error" | "off";
@@ -271,12 +159,58 @@ export const DesertAnt: {
   logLevel: LogLevel;
   /**
    * Receives every SDK message instead of the platform's log (the unified log
-   * on macOS, standard error on Linux and Windows, the console on wasm).
-   * `source` is what wrote it: `core`, `http`, `litert`, `onnxruntime`, or a
-   * model id. Null (the default) is the platform's log.
+   * on macOS, standard error on Linux and Windows, the console in the browser).
+   * `source` is what wrote it: `core`, `http`, or a model id. Null (the
+   * default) is the platform's log.
    */
   logger: ((level: LogLevel, source: string, message: string) => void) | null;
+  /** Seconds a model download may go without a byte before it fails, headers included. 30 by default. */
+  readonly stallSeconds: number;
+  /** Seconds a model's files may take to download in all before the load fails. 1800 by default. */
+  readonly fetchSeconds: number;
+  /**
+   * Set how long a model download may wait: either limit or both, in seconds above 0, or Infinity for none. A value
+   * that isn't seconds above 0 throws a TypeError, and neither limit changes.
+   */
+  setDownloadLimits(limits: { stallSeconds?: number; fetchSeconds?: number }): void;
+  /**
+   * The recent calls of every native model in this process, oldest first
+   * within each model's library, with the graphs each ran. Pass a catalog id
+   * (`"moderator"`) to keep one model's. Meant for debugging; in memory only,
+   * never sent anywhere. Empty in a browser.
+   */
+  recentRuns(modelId?: string): RunRecord[];
+  /** Empty the `recentRuns` history. */
+  clearRecentRuns(): void;
 };
+
+/** A processor a graph ran on. */
+export type Processor = "cpu" | "gpu" | "npu";
+
+/** One graph of a model call. */
+export interface GraphRun {
+  /** The model file, plus the signature or function when the file has several. */
+  graph: string;
+  /** Where it ran. Empty for Core ML, which places work itself and does not say. */
+  processors: Processor[];
+  requested: Processor[];
+  /** Why a graph that asked for an accelerator runs on the CPU, or null. */
+  fallbackReason: "virtualDevice" | "compileFailed" | "buffersUnavailable" | "acceleratorMissing" | null;
+}
+
+/** One model call, as `DesertAnt.recentRuns` keeps it. */
+export interface RunRecord {
+  modelId: string;
+  durationMillis: number;
+  succeeded: boolean;
+  graphs: GraphRun[];
+}
+
+/** Internal: apply the host's log level to a wasm core now, and again whenever `DesertAnt.logLevel` changes. */
+export function installLogLevel(exports: { setLogLevel?: (level: LogLevel) => void }): void;
+
+/** Internal: write one SDK message from JavaScript, to `DesertAnt.logger` or the console, when `DesertAnt.logLevel` allows it. */
+export function log(level: Exclude<LogLevel, "off">, source: string, message: string): void;
 
 /** @deprecated Has no effect: `withCallGroup` runs the body with a group id that nothing reads. */
 export function makeCallGroups(endGroup?: (id: string) => void): {
@@ -286,128 +220,22 @@ export function makeCallGroups(endGroup?: (id: string) => void): {
 /** @deprecated The C prototype of a call-group release the core no longer needs. */
 export const CALL_GROUP_END_SYMBOL: string;
 
-/** The model-agnostic WebAssembly ABI a Desert Ant core exports, the twin of the
- *  native `dal_*` symbols. BridgeJS generates it from the `@JS` declarations in
- *  Sources/WasmBindings, so a model package's own `dist/bridge-js.d.ts` is the
- *  source of truth; core is model-agnostic and cannot import that, so this
- *  restates it and `mise run check:types` proves the two still agree. Handles are
- *  opaque numbers.
- */
-export interface WasmCore {
-  modelInfo(): ModelInfo;
-  create(cacheRoot: string | null, directory: string | null): number;
-  /** One of the model's variants (Face's `"detector"`, Eye's `"faceprints"`), or 0 for a variant it has none of. */
-  createVariant(variant: string, cacheRoot: string | null, directory: string | null): number;
-  createSelfHosted(files: Record<string, Uint8Array>): number;
-  createSelfHostedVariant(variant: string, files: Record<string, Uint8Array>): number;
-  isDownloaded(handle: number): boolean;
-  download(handle: number, onProgress: (fraction: number) => void): Promise<boolean>;
-  run(
-    handle: number,
-    input: Uint8Array,
-    options: Uint8Array | null,
-    group: string | null,
-    deviceId: string | null,
-  ): Promise<Uint8Array>;
-  endCallGroup(id: string | null): void;
-  destroy(handle: number): void;
+/** The browser half of a model package on the Ant Kernels (`@desert-ant-labs/ant-web`), over a model that runs the
+ *  native SDK's payloads in ant-web's worker. `ant` imports ant-web, so a page that never loads the model never
+ *  downloads the runtime. */
+export function createAntSdk(options: {
+  model: string;
+  packageName: string;
+  ant: () => Promise<{ AntModel: any; configure: (settings: { apiKey: string; deviceIdSecret: string | null }) => void }>;
+}): { open(options?: ModelLoadOptions): Promise<AntLoadedModel> };
+
+/** A model loaded into ant-web, with `LoadedModel`'s surface. */
+export class AntLoadedModel {
+  run(input: Uint8Array, options: Uint8Array, call?: CallOptions): Promise<FfiReader>;
+  isDownloaded(): boolean;
+  /** @deprecated Has no effect: runs `body` with a group id that nothing reads. */
+  withCallGroup<T>(body: (group: string) => Promise<T>): Promise<T>;
   flushLicenses(): Promise<boolean>;
-  setLogLevel(level: LogLevel): void;
-  LogLevel: {
-    readonly Debug: "debug";
-    readonly Info: "info";
-    readonly Warning: "warning";
-    readonly Error: "error";
-    readonly Off: "off";
-  };
-  configure(apiKey: string): void;
-  configureDeviceIdSecret(secret: string | null): void;
+  readonly info: Record<string, unknown>;
+  dispose(): void;
 }
-
-/** An instantiated core: its exports, and the hook that installs the model host
- *  it was instantiated with. */
-export interface InstantiatedCore {
-  exports: WasmCore;
-  installHost: (host: ModelHost) => void;
-}
-
-export function browserSetup(options: {
-  init: () => Promise<{ init: (arg: object) => Promise<{ exports: WasmCore }> }>;
-}): Promise<InstantiatedCore>;
-
-export function browserWasmDir(): Promise<string>;
-export function browserReadModelSource(source: any): Promise<any>;
-export function browserCacheRoot(): Promise<string>;
-
-/** Voz's browser runtime: the ONNX Runtime Web half of its wasm core. The
- *  contract is Sources/Voz/Engine+Wasm.swift, one object on
- *  `globalThis.__vozHost`, not the shared `ModelHost` seam above: Voz runs
- *  three models and would need a session name on every call. */
-export interface VozTensor {
-  data: Float32Array | Int32Array | BigInt64Array;
-  dims: readonly number[];
-  type: string;
-}
-
-export interface VozHost {
-  run(model: "mel" | "encoder" | "decoder", inputs: Record<string, VozTensor>):
-    Promise<Record<string, VozTensor>>;
-}
-
-export interface VozTimings {
-  calls: Record<string, number>;
-  millis: Record<string, number>;
-}
-
-export function configureOrt(options: { ort: any; wasmDir?: string }): any;
-
-export function expand(blob: ArrayBuffer | Uint8Array, packed: any): Uint8Array;
-
-export function decodeStepFor(meta: any, webnn: boolean): { file: string; lanes: number };
-
-export function hasWebNN(): boolean;
-
-export type VozFetchFile =
-  (url: string, name: string) => Promise<ArrayBuffer | Uint8Array>;
-
-export function fetchVozBundle(baseUrl: string, options?: {
-  webnn?: boolean;
-  fetchFile?: VozFetchFile;
-}): Promise<{
-  meta: any;
-  metaBytes: Uint8Array;
-  step: { file: string; lanes: number };
-  files: Record<string, Uint8Array>;
-}>;
-
-export function makeVozHost(options: { ort: any; sessions: Record<string, any> }): {
-  host: VozHost;
-  install(target?: object): any;
-  readonly timings: VozTimings;
-  resetTimings(): void;
-};
-
-export function createVozSessions(options: {
-  ort: any;
-  models: Record<string, ArrayBuffer | Uint8Array>;
-  weights?: Record<string, any>;
-  providers?: Record<string, any[]>;
-  ep?: string;
-  onModel?: (name: string) => void;
-  onLoaded?: () => void;
-}): Promise<Record<string, any>>;
-
-export function loadVoz(options: {
-  baseUrl: string;
-  ort: any;
-  wasmDir?: string;
-  webnn?: boolean;
-  fetchFile?: VozFetchFile;
-  ep?: string;
-}): Promise<{
-  host: any;
-  meta: any;
-  metaBytes: Uint8Array;
-  vocab: Uint8Array;
-  embedding: Uint8Array;
-}>;

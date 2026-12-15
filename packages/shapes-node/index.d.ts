@@ -4,6 +4,12 @@
 import type { CallOptions, ModelLoadOptions } from "@desert-ant-labs/core";
 export { DesertAnt, type LogLevel } from "@desert-ant-labs/core";
 
+/** `Shapes.load()` has no way to run Shapes here: the browser build in this release. */
+export declare class UnsupportedError extends Error {
+  readonly name: "UnsupportedError";
+  readonly code: "unsupported";
+}
+
 /** A 2D point, in the same coordinate space as the input strokes. */
 export interface Point {
   x: number;
@@ -209,8 +215,8 @@ export declare function arrowheads(shape: Shape, length: number): Point[][];
 
 /**
  * How the model is loaded, from `@desert-ant-labs/core`: `directory` (Node) or
- * `modelBaseUrl` (browser) adopt self-hosted files, `onProgress` reports the
- * download, and the `litert*` / `accelerator` options tune the browser runtime.
+ * `modelBaseUrl` (browser) adopt self-hosted files, and `onProgress` reports
+ * the download.
  */
 export type LoadOptions = ModelLoadOptions;
 
@@ -222,16 +228,12 @@ export type LoadOptions = ModelLoadOptions;
  * can take a few strokes, such as a cross or a box drawn side by side. For
  * any other ink, `recognize` returns `null`, so you can keep it as ink.
  *
- * The default `@desert-ant-labs/shapes` import is the browser WebAssembly +
- * LiteRT.js build:
+ * The default `@desert-ant-labs/shapes` import is the browser Ant Kernels build:
  * it has no native dependencies, so it builds cleanly for every target of a
  * multi-target bundler (Next, Remix, SvelteKit, Nuxt) and is safe to import
- * during server-side rendering. LiteRT.js initializes only in a browser or Web
- * Worker, so `Shapes.load()` runs inference in the browser; in plain Node it
- * throws and directs you to the native build. For server-side inference in Node
- * import `@desert-ant-labs/shapes/native` (a prebuilt native core, no
- * `@litertjs/core`) from server-only code. Both expose this same `Shapes` API.
- * Create one with `await Shapes.load(...)` and reuse it.
+ * during server-side rendering. For server-side inference in Node import
+ * `@desert-ant-labs/shapes/native` from server-only code. Both expose this same
+ * `Shapes` API. Create one with `await Shapes.load(...)` and reuse it.
  *
  * ```ts
  * const shapes = await Shapes.load();

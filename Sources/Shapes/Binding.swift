@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 /// Wire numbers for ``Shape/Kind``, shared with `packages/shapes-node/codec.js`
 /// and `packages/shapes-kotlin`. A number never changes meaning, and a new kind
@@ -123,10 +124,14 @@ private extension FFIWriter {
 }
 
 /// How the generic bindings construct Shapes.
-public enum ShapesBinding: ModelBinding {
+public enum ShapesBinding: ComputeUnitsBinding {
     public static let id = ShapesModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Shapes(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Shapes(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

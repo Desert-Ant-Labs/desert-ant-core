@@ -9,11 +9,11 @@ Multilingual on-device content topic tagging across a 36-topic taxonomy.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 101 |
-| **Weights** | [v2.2.0](https://huggingface.co/desert-ant-labs/gist/tree/v2.2.0) |
+| **Weights** | [v2.3.0](https://huggingface.co/desert-ant-labs/gist/tree/v2.3.0) |
 | **Demo** | https://desertant.com/models/gist/ |
 <!-- model:end -->
 
-Pass Gist a title, a post or a longer description and get its topics back, from a fixed list of **36**, across **101 languages**. A compact two-stream classifier (static embedding + hashed n-grams), with **no transformer at inference**. The deployable model is **74MB** (int8 vocab-pruned multilingual embedding + a small fp16 head) and runs fully on device with zero per-call cost. Multi-label by design: most items carry two or three topics, and per-item scores can be aggregated across a collection (for example into channel- or feed-level topics).
+Pass Gist a title, a post or a longer description and get its topics back, from a fixed list of **36**, across **101 languages**. A compact two-stream classifier (static embedding + hashed n-grams), with **no transformer at inference**. The multilingual model is **75MB** (int8 embedding and classifier head) and runs fully on device with zero per-call cost. Multi-label by design: most items carry two or three topics, and per-item scores can be aggregated across a collection (for example into channel- or feed-level topics).
 
 > `"How to film a two-person podcast with two iPhones"` → **technology**, **creator-economy** ·
 > `"Cómo invertir en fondos indexados"` → **finance** ·
@@ -26,7 +26,7 @@ Pass Gist a title, a post or a longer description and get its topics back, from 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Gist` product to your target.
@@ -34,15 +34,14 @@ Then add the `Gist` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:gist")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/gist @litertjs/core   # browser
-npm i @desert-ant-labs/gist                  # Node, prebuilt native core
+npm i @desert-ant-labs/gist
 ```
 <!-- model-install:end -->
 
@@ -84,6 +83,8 @@ Gist(context).use { gist ->
 
 ### JavaScript
 
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+
 ```ts
 import { Gist } from "@desert-ant-labs/gist";           // browser
 // import { Gist } from "@desert-ant-labs/gist/native"; // server-side Node
@@ -105,7 +106,7 @@ channelTopics(posts, { topN: 5 });
 
 ### Choosing a variant
 
-For English and Latin-script text, the English-only build is 15MB, against 74MB for the multilingual build. Only the Swift SDK can select the English build:
+For English and Latin-script text, the English-only weights are 12MB, against 75MB for the multilingual weights. Only the Swift SDK can select the English build:
 
 ```swift
 let gist = Gist(variant: .english)
@@ -116,11 +117,12 @@ let gist = Gist(variant: .english)
 | File | Format | Size | Contents |
 |---|---|---:|---|
 | `gist_embedding.i8` + `.json` | int8 static embedding | 64MB | 101-language static embedding, the semantic feature extractor |
-| `gist.mlmodelc` | Core ML | 6MB | The classifier head on Apple platforms: fused features → 36 topic probabilities |
-| `gist.tflite` | LiteRT | 13MB | The same head, float32, on Android, Linux, Windows, Node, and the web |
+| `ant/gist.antk` | Ant Kernels | 75MB | The embedding and head together for all platforms |
 | `gist_tokenizer.bin` | Unigram | 4MB | The multilingual tokenizer |
 | `gist_config.json` | JSON | tiny | Slugs, feature dims, threshold |
 | `taxonomy.json` | JSON | 8KB | The 36 topics (slug, name, description, IAB and Apple category) |
+
+On Apple platforms the Swift SDK builds the Core ML head and writes `gist_embedding.i8` and `gist_embedding.json` from `ant/gist.antk`. The English variant uses `ant/gist-en.antk`, `en_gist_config.json`, `en_gist_tokenizer.bin` and `en_taxonomy.json`.
 
 ## Inputs and outputs
 
@@ -130,7 +132,7 @@ Gist gives each of the 36 topics a probability (`features [1, 8448]` → `topic_
 
 ## Topics and standard taxonomy
 
-The 36 topics map to two industry-standard taxonomies, so you can roll up Gist output or join it into existing systems. One is IAB Content Taxonomy 2.2, with each node's stable integer ID. The other is Apple Podcasts categories. The full, machine-readable crosswalk ships in the Hugging Face repo as [`taxonomy_crosswalk.json`](https://huggingface.co/desert-ant-labs/gist/blob/v2.2.0/taxonomy_crosswalk.json). For example, `law` maps to IAB `383` *News & Politics › Law*, `crafts-hobbies` to IAB `248` *Arts and Crafts*, and `finance` to IAB `391` *Personal Finance*.
+The 36 topics map to two industry-standard taxonomies, so you can roll up Gist output or join it into existing systems. One is IAB Content Taxonomy 2.2, with each node's stable integer ID. The other is Apple Podcasts categories. The full, machine-readable crosswalk ships in the Hugging Face repo as [`taxonomy_crosswalk.json`](https://huggingface.co/desert-ant-labs/gist/blob/v2.3.0/taxonomy_crosswalk.json). For example, `law` maps to IAB `383` *News & Politics › Law*, `crafts-hobbies` to IAB `248` *Arts and Crafts*, and `finance` to IAB `391` *Personal Finance*.
 
 Five topics have no dedicated IAB 2.2 node, and the crosswalk flags them as Gist extensions. `society-culture`, `creator-economy` and `outdoors-nature` map to a nearest parent. `history` and `self-improvement` have no IAB node. `film-tv` rolls up IAB *Movies* and *Television*.
 
@@ -144,8 +146,8 @@ The Hugging Face repo holds two builds of the same 36-topic model:
 
 | Variant | Location | Size | Coverage |
 |---|---|---:|---|
-| Multilingual (default) | repo root | 74MB | 101 languages |
-| English-only | [`en/`](https://huggingface.co/desert-ant-labs/gist/tree/v2.2.0/en) | 15MB | English and Latin script only |
+| Multilingual (default) | `ant/gist.antk` | 74MB | 101 languages |
+| English-only | `ant/gist-en.antk` | 15MB | English and Latin script only |
 
 The English build is the same model with a smaller embedding and tokenizer. On English input, the English build gives the same topics as the multilingual build. The English build doesn't cover non-Latin scripts (CJK, Arabic, Cyrillic, …). Use the English build only when the input is reliably English or Latin script.
 

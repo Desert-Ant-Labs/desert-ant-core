@@ -11,7 +11,7 @@ import DesertAnt
 /// library and the comparisons run without the model. For where the faces are
 /// without faceprints, ``FaceDetector`` downloads the detector alone. On Apple
 /// platforms Face runs on Core ML, every op on the Neural Engine; everywhere else
-/// Face runs on LiteRT. Create one `Face` and reuse it.
+/// Face runs on the Ant Kernels. Create one `Face` and reuse it.
 ///
 /// ```swift
 /// let face = Face()
@@ -34,21 +34,24 @@ public final class Face: @unchecked Sendable {
     /// holds the model, Face uses the files offline; otherwise Face downloads the
     /// model into the folder. With no `directory`, Face uses a managed cache,
     /// where ``FaceDetector`` and Eye find the same detector.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// On Apple platforms, use a writable folder for the Core ML programs.
+    ///
+    /// `computeUnits` is the hardware the model may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     @_spi(FaceBindings)
-    public init(directory: String?, cacheRoot: String?) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
         model = LoadedModel([FaceModel.detectorFiles, FaceModel.embedderFiles], directory: directory,
                             cacheRoot: cacheRoot) { files in
-            try await FaceRuntime.load(detector: files[0], embedder: files[1])
+            try await FaceRuntime.load(detector: files[0], embedder: files[1], computeUnits: computeUnits)
         }
     }
 
     @_spi(FaceBindings)
-    public init(detect: any InferenceSession, embed: any InferenceSession) {
-        model = LoadedModel { FaceRuntime(detector: detect, embedder: embed) }
+    public init(detect: any InferenceSession, embed: any InferenceSession, antKernels: Bool = false) {
+        model = LoadedModel { FaceRuntime(detector: detect, embedder: embed, antKernels: antKernels) }
     }
 
     /// Whether the model is available with no network.

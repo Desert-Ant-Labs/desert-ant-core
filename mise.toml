@@ -3,7 +3,7 @@
 # ordinary shell scripts (`mise tasks` lists them, `mise tasks info <name>` shows
 # one), sharing Tools/dal.sh.
 #
-#   mise run test:swift [model]  the suite on this host (macOS: Core ML, else LiteRT)
+#   mise run test:swift [model]  the suite on this host (macOS: Core ML, else Ant Kernels)
 #   mise run test:ios            the suite on an iOS Simulator
 #   mise run test:wasi           the suite on wasm32-unknown-wasi under Node
 #   mise run test:android        the on-device suites (needs an emulator/device)
@@ -38,11 +38,8 @@
 # @desert-ant-labs/* on npm. VERSION is the single source of that number.
 #
 # Build hosts. macOS and Linux run everything. A Windows host is a first-class
-# but partial lane: `mise run build:swift` builds every target natively against
-# the LiteRT runtime that Tools/dal.sh vendors out of the win_amd64 wheel, and
-# the import library it needs is generated from the DLL's export table with the
-# llvm-readobj and llvm-lib that ship in the Swift toolchain, so no MSVC
-# developer prompt is involved. `mise run build:node-native` builds a win32-x64
+# but partial lane: `mise run build:swift` builds every target natively with the
+# Ant Kernels. `mise run build:node-native` builds a win32-x64
 # core for test:node, which no npm package ships. The other two skip with a
 # reason: the Android cross-compile has no unattended Windows toolchain
 # install, and the wasm build needs symbolic links (turn on Developer Mode)
@@ -80,8 +77,6 @@ swift = "6.4.1"
 java = "temurin-21"
 
 [env]
-# Non-empty also vendors the LiteRT GPU accelerator sibling on Linux.
-DAL_GPU = ""
 # Our own suites run on networked CI, so every model load in them sends its
 # license requests to a port nothing listens on instead of the license server.
 DAL_LICENSE_ENDPOINT = "http://127.0.0.1:9/api/v1"

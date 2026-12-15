@@ -34,6 +34,21 @@ export function registerFlush(flush) {
   return () => flushes().delete(flush);
 }
 
+// Each native core keeps its own run history; DesertAnt.recentRuns reads every one started in this process.
+const runHistories = () => (state.runHistories ??= new Set());
+
+export function registerRunHistory(history) {
+  runHistories().add(history);
+}
+
+export function recentRuns(modelId) {
+  return [...runHistories()].flatMap((history) => history.read(modelId));
+}
+
+export function clearRecentRuns() {
+  for (const history of runHistories()) history.clear();
+}
+
 // Each core has its own license queue, so one flush runs them all. Resolves true when every core sent everything.
 export async function flushCores(own) {
   const all = new Set(flushes());

@@ -1,15 +1,15 @@
 #if os(WASI)
-import Foundation
+import FoundationEssentials
 import JavaScriptEventLoop
 import JavaScriptKit
 
-// Voz's WebAssembly entry point: the same `Pipeline` the Neural Engine runs,
-// over an engine (`Engine+Wasm.swift`) that calls back into JavaScript.
+// Voz's browser core: the same `Pipeline` every platform runs, on the Ant Kernels' wasm build (Engine+AntWeb.swift),
+// over the file ant-web's worker fetched into this module's memory. build:wasm builds it once per instruction set with
+// DAL_WASM_ANT set; any other wasm build has no way to load a model (Bridge.swift).
 //
-// Not the shared surface in `WasmBindings`, which assumes a single session and a
-// byte payload through one `run`. Voz runs three models and returns a transcript
-// with a word list, so it exports its own BridgeJS-generated `@JS` surface.
-// That surface lives in `Bridge.swift`.
+// Not the shared surface in `WasmBindings`, which assumes a byte payload through one `run`. Voz returns a transcript
+// with a word list and reads audio in pieces, so it exports its own BridgeJS-generated `@JS` surface. That surface
+// lives in `Bridge.swift`.
 
 JavaScriptEventLoop.installGlobalExecutor()
 #endif

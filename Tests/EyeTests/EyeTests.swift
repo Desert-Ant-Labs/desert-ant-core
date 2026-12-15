@@ -53,6 +53,9 @@ struct EyeTests {
         #expect(throws: FaceError.self) { try ImagePixels(width: 2, height: 2, rgba: [0, 0, 0]) }
         #expect(throws: FaceError.self) { try ImagePixels(width: 0, height: 2, rgb: []) }
         #expect((try? ImagePixels(width: 1, height: 1, rgb: [1, 2, 3])) != nil)
+        // A size whose byte count overflows Int is invalid, not a trap.
+        #expect(throws: FaceError.self) { try ImagePixels(width: Int.max / 2 + 1, height: 3, rgb: [0, 0, 0]) }
+        #expect(throws: FaceError.self) { try ImagePixels(width: 1 << 31, height: 1 << 31, rgba: [0, 0, 0, 0]) }
     }
 
     /// Pets: a weaker box mostly inside a stronger one of the same label goes; a
@@ -73,19 +76,30 @@ struct EyeTests {
         #expect(abs(p[0] - 0.5) < 1e-12 && abs(p[1] - 0.5) < 1e-12 && p[2] < 1e-12)
     }
 
+    /// A float16 unit's embedding misses unit length by up to about 1e-3; decoded, it is unit length in f32.
+    @Test func embeddingsAreUnitLength() {
+        let raw = (0..<512).map { Float(($0 * 37) % 101 - 50) }
+        // Typed closures: arm64 Windows's type checker gives up on these sums untyped.
+        let sumOfSquares = { (v: [Float]) -> Double in v.reduce(0.0) { (s: Double, x: Float) in s + Double(x) * Double(x) } }
+        let norm = sumOfSquares(raw).squareRoot()
+        let e = Decode.unitLength(raw.map { (x: Float) -> Float in Float(Double(x) / norm * 0.9993) })
+        let length: Double = sumOfSquares(e)
+        #expect(abs(length - 1) < 1e-6)
+        #expect(Decode.unitLength([0, 0]) == [0, 0])
+    }
+
     // MARK: end to end through the model
 
 #if !os(WASI)
     @Suite(.serialized, .modelBacked)
     struct ModelTests {
-        /// The shipped Core ML (Apple) or LiteRT (elsewhere) model against the
-        /// LiteRT reference: probabilities agree to this.
+        /// Maximum probability difference from the LiteRT reference.
         static let tolerance = 0.08
 
         @Test func fixtureMatchesReference() async throws {
             let golden = try Golden.load()
             let want = golden.fixture.analysis
-            let analysis = try await makeEye().analyze(try EyeTests.fixture(golden))
+            let analysis = try await SharedEye.plain.analyze(try EyeTests.fixture(golden))
             let details = try #require(analysis.details)
 
             // Tags: the same decision at 0.5 and 0.9, unless either side is within 0.1 of the cutoff.
@@ -99,6 +113,8 @@ struct EyeTests {
             let computed = Set(analysis.confidences.keys).union((analysis.faces ?? []).flatMap(\.confidences.keys))
             #expect(Set(computed.map(\.rawValue)) == Tag.known, "Tags.swift is current: node Tools/eye-tags.mjs <eye_meta.json>")
             #expect(analysis.kind != nil && analysis.scores != nil && analysis.embedding?.count == 512 && analysis.crops?.isEmpty == false)
+            let norm = (analysis.embedding ?? []).reduce(0) { $0 + Double($1) * Double($1) }
+            #expect(abs(norm - 1) < 1e-5, "embedding squared length \(norm)")
 
             let photo = try #require(details.photo)
             let dot = zip(photo.embedding, want.photo.embedding).map { Double($0) * Double($1) }.reduce(0, +)
@@ -149,26 +165,41 @@ struct EyeTests {
             let sharpness = try #require(details.sharpness)
             #expect(abs(sharpness.score - want.sharpness.score) < 0.05)
             #expect(correlation(sharpness.blurMap.values.map(Double.init), want.sharpness.blurMap) > 0.95)
+            SharedEye.expectWithinMemoryBudget()
         }
+
+        #if canImport(CoreML)
+        @Test func peakAndCropScoresMatchOnTheCPU() async throws {
+            let golden = try Golden.load()
+            let eye = Eye(directory: ProcessInfo.processInfo.environment["EYE_MODEL_DIR"], computeUnits: .cpuOnly)
+            let analysis = try await eye.analyze(try EyeTests.fixture(golden), options: .init(parts: [.photo, .layout]))
+            let photo = try #require(analysis.details?.photo)
+            let layout = try #require(analysis.details?.layout)
+            let want = golden.fixture.analysis
+            expectClose(photo.peak, want.photo.peak, Self.tolerance, "peak")
+            #expect(correlation(layout.crops.map(\.score), want.layout.crops) > 0.85)
+        }
+        #endif
 
         @Test func partsLimitTheWork() async throws {
             let golden = try Golden.load()
-            let analysis = try await makeEye().analyze(try EyeTests.fixture(golden), options: .init(parts: .sharpness))
+            let analysis = try await SharedEye.plain.analyze(try EyeTests.fixture(golden), options: .init(parts: .sharpness))
             let details = try #require(analysis.details)
             #expect(details.photo == nil && details.layout == nil && details.faces == nil && details.sharpness != nil)
             #expect(analysis.kind == nil && analysis.embedding == nil && analysis.faces == nil)
             #expect(analysis.confidence(.blurry) == nil, "blurry needs faces and the photo part too")
             #expect(analysis.confidence(.dog) == nil)
+            SharedEye.expectWithinMemoryBudget()
         }
 
         /// With `faceprints`, each face carries the faceprint Face's embedder makes from the same detection,
         /// stored with the analysis and ready for a library; without, none.
         @Test func faceprintsAreOptIn() async throws {
             let image = try EyeTests.fixture(try Golden.load())
-            let plain = try await makeEye().analyze(image, options: .init(parts: .faces))
+            let plain = try await SharedEye.plain.analyze(image, options: .init(parts: .faces))
             #expect(plain.faces?.isEmpty == false && plain.faces?.allSatisfy { $0.faceprint == nil && $0.detectedFace == nil } == true)
             let dir = ProcessInfo.processInfo.environment["EYE_MODEL_DIR"]
-            let eye = dir.map { Eye(directory: $0, faceprints: true) } ?? Eye(faceprints: true)
+            let eye = SharedEye.faceprints
             let faces = try #require(try await eye.analyze(image, options: .init(parts: .faces)).faces)
             #expect(faces.map(\.box) == plain.faces?.map(\.box))
             for face in faces {
@@ -179,11 +210,7 @@ struct EyeTests {
             let json = try Foundation.JSONEncoder().encode(try await eye.analyze(image, options: .init(parts: .faces)))
             #expect(try Foundation.JSONDecoder().decode(Analysis.self, from: json).faces?.map(\.faceprint) == faces.map(\.faceprint))
             #expect(EyeBinding.make(id: "eye/faceprints", cacheRoot: nil, directory: dir) != nil)
-        }
-
-        private func makeEye() -> Eye {
-            if let dir = ProcessInfo.processInfo.environment["EYE_MODEL_DIR"] { return Eye(directory: dir) }
-            return Eye()
+            SharedEye.expectWithinMemoryBudget()
         }
 
         private func expectClose(_ got: [String: Double], _ want: [String: Double], _ tolerance: Double, _ name: String,

@@ -1,7 +1,7 @@
 // The shared half of a catalog entry. Each model's own module (`Sources/Emo`,
 // `Sources/Redact`, ...) holds only its data, so adding a model changes nothing here.
 
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -9,33 +9,27 @@ import FoundationEssentials
 import Foundation
 #endif
 import ModelStore
-import Usage
+// `ModelIdentity`, which every declaration refines, with its `repo` and `sdkInfo`.
+@_exported import Usage
 
-/// One model in the Desert Ant Labs catalog: what it is, where its files come
-/// from, and which of them each platform needs.
-public protocol ModelDeclaration: Sendable {
-    /// Canonical lowercase id: Hub repo suffix, npm/Maven coordinate, directory
-    /// name, the model a license names. Everything else derives from it.
-    static var id: String { get }
-    /// Capitalized name: Swift products, native library names, docs.
-    static var product: String { get }
-    /// Pinned model revision the SDK is built against (a `v`-prefixed tag).
-    static var revision: String { get }
-    /// The SDK's released version, as published to npm and Maven.
-    /// `ModelCatalogTests` checks it against
-    /// `packages/<id>-node/package.json` and `packages/<id>-kotlin/build.gradle.kts`.
-    static var sdkVersion: String { get }
-    /// One line describing what the model does.
-    static var summary: String { get }
-    /// Repo-relative entries each platform needs. Directory artifacts (e.g. a
-    /// Core ML `.mlmodelc`) end in `/`. A platform absent here is unsupported.
+/// One model in the Desert Ant Labs catalog that has files to fetch: its
+/// identity (`ModelIdentity`, the base core's), where its files come from, and
+/// which of them each platform needs.
+public protocol ModelDeclaration: ModelIdentity {
+    /// Files to download for each platform. Apple builds its Core ML programs from the listed weights.
     static var files: [ModelPlatform: [String]] { get }
-    /// Repo-relative entries for a runtime other than the platform default (Core
-    /// AI on Apple). Empty for a model that ships one artifact per platform.
+    /// Files for other runtimes, including the native Ant Kernels.
     static var runtimeFiles: [ModelRuntime: [String]] { get }
+    /// Devices that run the Ant Kernels directly. Other devices can use the same weights to build Core ML programs.
+    static var antKernelsTargets: AntKernelsTargets { get }
+    /// SHA-256 (lowercase hex) pinned per repo-relative file. The store refuses a pinned file with other bytes after a
+    /// download, and the load refuses one before opening it, cached or placed in a directory, with ``refusal(_:)``.
+    static var sha256: [String: String] { get }
+    /// The model's own error for a file it can't open, such as a pinned file whose SHA-256 differs; `reason` names the
+    /// file and both hashes. Defaults to ``ModelStoreError/pinMismatch(_:)``.
+    static func refusal(_ reason: String) -> any Error
 
-    /// The oldest OS this model's artifact runs on. Defaults to the package floor.
-    /// `ModelCatalogTests` checks an override against the compiled package.
+    /// The oldest OS that can run this model.
     static var osFloor: OSFloor { get }
     /// The runnable artifact for `platform`: the file the inference session is
     /// built from, as opposed to the sidecars around it.
@@ -43,39 +37,43 @@ public protocol ModelDeclaration: Sendable {
 }
 
 public extension ModelDeclaration {
-    /// Hugging Face repo id, e.g. `"desert-ant-labs/redact"`.
-    static var repo: String { "desert-ant-labs/\(id)" }
-
-    static var osFloor: OSFloor { .packageFloor }
+    static var osFloor: OSFloor {
+        files[.apple]?.contains(where: { $0.hasSuffix(".antk") }) == true ? .multifunction : .packageFloor
+    }
 
     static var runtimeFiles: [ModelRuntime: [String]] { [:] }
 
-    /// This model's identity for licensing: the catalog id and revision a grant
-    /// names. Derived, so a model cannot forget it (which would skip its license)
-    /// or let it go stale.
-    static var sdkInfo: SDKInfo {
-        SDKInfo(name: product, version: sdkVersion, model: id, modelVersion: revision)
-    }
+    static var antKernelsTargets: AntKernelsTargets { .linuxAndAndroid }
+
+    static var sha256: [String: String] { [:] }
+
+    static func refusal(_ reason: String) -> any Error { ModelStoreError.pinMismatch(reason) }
 
     /// Everything an SDK needs to download, adopt, or verify its model.
     static var distribution: ModelDistribution {
-        ModelDistribution(repo: repo, revision: revision, files: files, runtimeFiles: runtimeFiles)
+        ModelDistribution(repo: repo, revision: revision, files: files, runtimeFiles: runtimeFiles,
+                          antKernelsTargets: antKernelsTargets, sha256: sha256)
     }
 
     /// The runnable artifact on the platform being built for.
     static var artifact: String { artifact(for: ModelPlatform.current) }
 
-    /// Whether this model ships anything for `platform`.
-    static func supports(_ platform: ModelPlatform) -> Bool { files[platform] != nil }
+    /// Whether this model ships anything for `platform`: its `files`, or a runtime's in `runtimeFiles` that runs
+    /// there (the Ant Kernels' where ``antKernelsTargets`` include one of the platform's architectures).
+    static func supports(_ platform: ModelPlatform) -> Bool {
+        files[platform] != nil || runtimeFiles.keys.contains { $0.runs(on: platform, antKernelsTargets: antKernelsTargets) }
+    }
 
     /// Resolve the model for `directory` (adopt files you placed there, else
-    /// download to it); `nil` uses the managed platform cache.
+    /// download to it); `nil` uses the managed platform cache. `scope` says
+    /// whether a fallback runtime's files download too (see ``DownloadScope``).
     static func resolve(
         directory: String? = nil,
         cacheRoot: String? = nil,
+        scope: DownloadScope = .selectedRuntime,
         progress: @Sendable @escaping (DownloadProgress) -> Void = { _ in }
     ) async throws -> StoredModel {
-        try await distribution.resolve(cacheDirectory: directory, cacheRoot: cacheRoot, progress: progress)
+        try await distribution.resolve(cacheDirectory: directory, cacheRoot: cacheRoot, scope: scope, progress: progress)
     }
 
     /// Whether the model is usable offline for `directory`.
@@ -86,9 +84,8 @@ public extension ModelDeclaration {
 
 /// The oldest OS each Apple platform needs to run a model's artifact.
 ///
-/// The requirement comes from the artifact: a Core ML package records
-/// `specificationVersion`, and the runtime refuses to load it below that whatever the SDK
-/// claims. Declaring it here lets the catalog be checked against the artifact.
+/// The SDK builds Core ML programs with the iOS 18 opset. Models that use the native kernels
+/// can support older systems.
 ///
 /// **This does not gate compilation.** `@available` cannot be computed from a value, so a
 /// model that must not compile below some version still annotates its own declarations.
@@ -104,15 +101,11 @@ public struct OSFloor: Sendable, Equatable {
         self.visionOS = visionOS; self.watchOS = watchOS
     }
 
-    /// What the SDK itself supports, for an artifact that adds no requirement.
-    public static let packageFloor = OSFloor(iOS: 16, macOS: 13, tvOS: 16, visionOS: 1, watchOS: 9)
+    /// What the SDK itself supports, for an artifact that adds no requirement: `Package.swift`'s `platforms`.
+    public static let packageFloor = OSFloor(iOS: 17, macOS: 14, tvOS: 16, visionOS: 1, watchOS: 9)
 
-    /// A Core ML multifunction package (several graphs over one stored trunk), an iOS 18
-    /// feature. Such an artifact reports `specificationVersion` 9.
+    /// All generated Core ML programs use the iOS 18 opset, including the multifunction programs.
     public static let multifunction = OSFloor(iOS: 18, macOS: 15, tvOS: 18, visionOS: 2, watchOS: 11)
-
-    /// MLX, which has no build below this.
-    public static let mlx = OSFloor(iOS: 17, macOS: 14, tvOS: 17, visionOS: 1, watchOS: 11)
 
     /// Whether the running OS meets this floor.
     public var isSatisfiedHere: Bool {

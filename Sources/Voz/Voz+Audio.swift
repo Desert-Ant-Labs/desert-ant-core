@@ -1,9 +1,9 @@
-#if canImport(CoreML) || canImport(COnnxRuntime) || canImport(CLiteRt)
+#if canImport(CoreML) || (canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows)) && (arch(arm64) || arch(x86_64)))
 import AudioIO
 #if canImport(CoreML)
 import CoreML
 #endif
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -21,6 +21,11 @@ public extension Voz {
         vocabulary: [String] = [],
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> Result {
+        // An empty file is no audio, not audio in a format no decoder knows.
+        if let size = try? FileManager.default.attributesOfItem(atPath: path)[.size],
+           (size as? Int ?? (size as? UInt64).map(Int.init) ?? (size as? Int64).map(Int.init)) == 0 {
+            throw VozError.invalidAudio("\(path) is empty")
+        }
         #if canImport(AVFoundation)
         // Read and convert as we go. Decoding the file up front costs 230 MB of
         // `Float` per hour of audio before the model has allocated anything.
@@ -54,6 +59,7 @@ public extension Voz {
         vocabulary: [String] = [],
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> Result {
+        try Self.requireFinite(samples)
         let converted = rate == sampleRate
             ? samples
             : Resample.linear(samples, from: rate, to: sampleRate)

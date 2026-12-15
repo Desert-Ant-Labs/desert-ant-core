@@ -31,6 +31,11 @@ class UhmBenchTest {
         ((0.5 + 0.5 * sin(2 * PI * 4 * t)) * 0.2 * sin(2 * PI * 180 * t)).toFloat()
     }
 
+    private fun benchName(path: String): String {
+        require(path.endsWith(".antk")) { "Android Uhm runs Ant Kernels (.antk) only, got: $path" }
+        return "ant/uhm.antk"
+    }
+
     // UHM_BENCH_PCM=/data/local/tmp/a.f32,/data/local/tmp/b.f32 (16 kHz mono float32 LE) logs the
     // detected spans, one `UHM_SPANS <file> <start> <end> <confidence>` line each, for scoring off device.
     @Test fun spans() = runBlocking {
@@ -40,8 +45,8 @@ class UhmBenchTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val custom = args.getString("UHM_BENCH_MODEL")
         val uhm = if (custom != null) {
-            val dir = java.io.File(context.filesDir, "bench-model").apply { deleteRecursively(); mkdirs() }
-            java.io.File(custom).copyTo(java.io.File(dir, "uhm.tflite"), overwrite = true)
+            val dir = java.io.File(context.filesDir, "bench-model").apply { deleteRecursively(); java.io.File(this, "ant").mkdirs() }
+            java.io.File(custom).copyTo(java.io.File(dir, benchName(custom)), overwrite = true)
             Uhm(context, dir.path)
         } else Uhm(context)
         try {
@@ -84,8 +89,8 @@ class UhmBenchTest {
         // UHM_BENCH_MODEL=/data/local/tmp/x.tflite benchmarks that file instead of the published one.
         val custom = args.getString("UHM_BENCH_MODEL")
         val uhm = if (custom != null) {
-            val dir = java.io.File(context.filesDir, "bench-model").apply { deleteRecursively(); mkdirs() }
-            java.io.File(custom).copyTo(java.io.File(dir, "uhm.tflite"), overwrite = true)
+            val dir = java.io.File(context.filesDir, "bench-model").apply { deleteRecursively(); java.io.File(this, "ant").mkdirs() }
+            java.io.File(custom).copyTo(java.io.File(dir, benchName(custom)), overwrite = true)
             out.put("model", custom)
             Uhm(context, dir.path)
         } else {

@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Redact: BoundModel {
     /// Options payload: `f64 minimumConfidence`, then `u32 labelCount` and that
@@ -42,10 +43,14 @@ extension Redact: BoundModel {
 }
 
 /// How the generic bindings construct Redact.
-public enum RedactBinding: ModelBinding {
+public enum RedactBinding: ComputeUnitsBinding {
     public static let id = RedactModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Redact(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Redact(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

@@ -1,5 +1,6 @@
 #include "include/CHostBridge.h"
 #include <stdlib.h>
+#include <string.h>
 
 static HostRegexMatchesFn g_regex_matches = 0;
 static HostJSONParseFn g_json_parse = 0;
@@ -10,6 +11,8 @@ char *host_regex_matches(const char *pattern, int32_t case_insensitive,
                          const char *text, int32_t text_length, int32_t first_only) {
     return g_regex_matches ? g_regex_matches(pattern, case_insensitive, text, text_length, first_only) : 0;
 }
+
+int32_t host_has_regex_matches(void) { return g_regex_matches != 0; }
 
 void host_set_json_parse(HostJSONParseFn fn) { g_json_parse = fn; }
 
@@ -37,12 +40,22 @@ static HostHttpTreeFn g_http_tree = 0;
 static HostHttpDownloadFn g_http_download = 0;
 
 void host_set_http_tree(HostHttpTreeFn fn) { g_http_tree = fn; }
-char *host_http_tree(const char *url) { return g_http_tree ? g_http_tree(url) : 0; }
+char *host_http_tree(const char *url, int64_t stall_ms, int64_t remaining_ms) {
+    return g_http_tree ? g_http_tree(url, stall_ms, remaining_ms) : 0;
+}
 
 void host_set_http_download(HostHttpDownloadFn fn) { g_http_download = fn; }
-int32_t host_http_download(const char *url, const char *dest_path,
-                           void *ctx, HostProgressFn progress) {
-    return g_http_download ? g_http_download(url, dest_path, ctx, progress) : -1;
+char *host_http_download(const char *url, const char *dest_path, int64_t stall_ms,
+                         int64_t remaining_ms, void *ctx, HostProgressFn progress) {
+    if (!g_http_download) return strdup("no HTTP host is installed");
+    return g_http_download(url, dest_path, stall_ms, remaining_ms, ctx, progress);
+}
+
+static HostDownloadLimitsFn g_download_limits = 0;
+
+void host_set_download_limits(HostDownloadLimitsFn fn) { g_download_limits = fn; }
+int32_t host_download_limits(double *stall_seconds, double *fetch_seconds) {
+    return g_download_limits ? g_download_limits(stall_seconds, fetch_seconds) : 0;
 }
 
 static HostHttpRequestFn g_http_request = 0;
@@ -86,6 +99,7 @@ char *host_api_key(void) { return g_api_key ? g_api_key() : 0; }
 static HostAudioDecodeFn g_audio_decode = 0;
 
 void host_set_audio_decode(HostAudioDecodeFn fn) { g_audio_decode = fn; }
+int host_has_audio_decode(void) { return g_audio_decode != 0; }
 char *host_audio_decode(const char *path, const unsigned char *bytes,
                         int64_t byte_count, double target_sample_rate) {
     return g_audio_decode ? g_audio_decode(path, bytes, byte_count, target_sample_rate) : 0;

@@ -37,6 +37,10 @@ func modelDirectory() async throws -> URL {
     return URL(fileURLWithPath: files.rootPath, isDirectory: true)
 }
 
+func populate(_ directory: URL) async throws {
+    try await ModelFixture.populate(AlignModel.self, into: directory)
+}
+
 /// The frontend alone, from the model's config and mel filterbank; no inference runtime.
 func makeFrontend() async throws -> Frontend {
     let directory = try await modelDirectory()
@@ -220,20 +224,21 @@ import Speech
     /// and where the model is unsure that becomes tens of milliseconds, so one number cannot
     /// cover two runtimes. A backend with no row prints its drift and asserts nothing.
     ///
-    /// litert: 10.4 ms measured 2026-09-17 on linux-arm64 (Docker, swift:6.3.3-jammy). The
-    /// Linux and Windows CI lanes read this row.
-    static let parityToleranceMs: [String: Double] = ["coreml-cpu": 25.0, "litert": 15.0]
+    /// antkernels: the Linux, Android and Windows lanes read this row. The Ant Kernels' file holds the same weights as
+    /// the LiteRT export, whose row was 15 ms (10.4 ms measured 2026-09-17 on linux-arm64).
+    static let parityToleranceMs: [String: Double] = ["coreml-cpu": 25.0, "antkernels": 15.0]
 
     /// Which row applies here: the runtime that opens the stages, plus the compute units this
     /// suite pins, which only Core ML has.
     static var parityBackend: String {
-        let runtime = ModelRuntime.inferred(fromPath: AlignModel.coarseArtifact(for: .current))
-            ?? .platformDefault
+        let artifact = AlignModel.coarseArtifact(for: .current)
+        let runtime: ModelRuntime = artifact == AlignModel.antKernels ? .antKernels
+            : ModelRuntime.inferred(fromPath: artifact) ?? .platformDefault
         return runtime == .coreML ? "coreml-cpu" : runtime.rawValue
     }
 
     func makeRefiner() async throws -> Align {
-        let files = try await ModelFixture.files(AlignModel.self)
+        let files = try await ModelFixture.preparedFiles(AlignModel.self)
         return Align(assets: try await .align(files: files, computeUnits: .cpuOnly, revision: nil))
     }
 
@@ -242,7 +247,7 @@ import Speech
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("align-explicit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        try await ModelFixture.populate(AlignModel.self, into: directory)
+        try await populate(directory)
 
         let refiner = Align(directory: directory.path)
         #expect(refiner.isDownloaded())
@@ -337,11 +342,18 @@ import Speech
     }
 
     // Smoke test only: the cascade runs on the FFT frontend; FFT, log-mel and PSNR tests guard DSP accuracy.
+    //
+    // The two frontends differ only by float rounding, so the cascade's continuous estimates (each stage's position, a
+    // softmax mean) must agree to well within half a frame, the step the coarse position is rounded at. What follows
+    // them is not continuous: that rounding picks the fine window, and the correction is a tree ensemble whose splits
+    // are thresholds. Where an estimate sits on one of those edges, rounding alone can move a boundary by a frame or
+    // more. Such boundaries must be rare, and the mean must stay small.
     @Test func endToEndFFTFrontendSmoke() async throws {
         let g = try loadGolden()
         let refiner = try await makeRefiner()
         let rt = try await refiner.model.value()
         let langId = try #require(rt.assets.config.languages[g.language].map(Int32.init))
+        let hopMs = rt.assets.config.hop_seconds * 1000
         var speech = synthAudio(16000 * 20, 16000)
         for i in speech.indices where (i / 8000) % 3 == 2 { speech[i] *= 0.02 }
         let spaced = (0..<24).map { i in
@@ -351,24 +363,33 @@ import Speech
             (synthAudio(g.n_samples, g.sample_rate), g.words.map { WordTiming(text: $0.text, start: $0.start, end: $0.end) }),
             (speech, spaced),
         ]
-        var diffs: [Double] = []
+        typealias Trace = (coarse: [Double], centers: [Int], fine: [Double])
+        var diffs: [Double] = [], gaps: [Double] = []
         for (audio, words) in cases {
             let a = rt.frontend.logMel(spectrogram: rt.frontend.stft.forwardFFT(audio))
             let b = rt.frontend.logMel(spectrogram: rt.frontend.stft.forwardMatmul(audio))
+            var fft: Trace = ([], [], []), matmul: Trace = ([], [], [])
             let viaFFT = try await Align.runCascade(rt, words, logmel: a.data, nFrames: a.nFrames, langId: langId,
-                                                    sampleOffset: 0, streaming: false)
+                                                    sampleOffset: 0, streaming: false, trace: { fft = ($0, $1, $2) })
             let viaMatmul = try await Align.runCascade(rt, words, logmel: b.data, nFrames: b.nFrames, langId: langId,
-                                                       sampleOffset: 0, streaming: false)
+                                                       sampleOffset: 0, streaming: false, trace: { matmul = ($0, $1, $2) })
             for i in words.indices {
                 #expect(viaFFT[i].refined == viaMatmul[i].refined)
                 diffs.append(abs(viaFFT[i].start - viaMatmul[i].start) * 1000)
                 diffs.append(abs(viaFFT[i].end - viaMatmul[i].end) * 1000)
             }
+            for k in fft.coarse.indices {
+                gaps.append(abs(fft.coarse[k] - matmul.coarse[k]))
+                if fft.centers[k] == matmul.centers[k] { gaps.append(abs(fft.fine[k] - matmul.fine[k])) }
+            }
         }
-        let maxDiff = diffs.max() ?? 0, meanDiff = diffs.reduce(0, +) / Double(diffs.count)
-        print("end-to-end FFT vs matmul frontend: max \(maxDiff) ms, mean \(meanDiff) ms over \(diffs.count) boundaries")
-        // Where the model is unsure, float32 rounding alone can move a boundary by one 10ms frame.
-        #expect(maxDiff < 15)
+        let jumps = diffs.filter { $0 >= hopMs }.count, meanDiff = diffs.reduce(0, +) / Double(diffs.count)
+        print("end-to-end FFT vs matmul frontend: estimates within \(gaps.max() ?? 0) frames; \(jumps) of \(diffs.count) "
+              + "boundaries moved a frame or more (max \(diffs.max() ?? 0) ms), mean \(meanDiff) ms")
+        #expect(gaps.allSatisfy { $0 < 0.5 })
+        #expect(jumps * 10 <= diffs.count)
+        // A jump is a frame or two; anything past three hops is a broken boundary, not a tie.
+        #expect((diffs.max() ?? 0) < 3 * hopMs)
         #expect(meanDiff < 2)
     }
 
@@ -459,7 +480,7 @@ import Speech
 
     // The deprecated name still resolves for the asset init, with a warning.
     @Test func deprecatedNameStillResolves() async throws {
-        let files = try await ModelFixture.files(AlignModel.self)
+        let files = try await ModelFixture.preparedFiles(AlignModel.self)
         let refiner = SpeechTimestampRefiner(
             assets: try await .align(files: files, computeUnits: .cpuOnly, revision: nil))
         let words = [WordTiming(text: "one", start: 0.30, end: 0.55)]

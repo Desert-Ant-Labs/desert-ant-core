@@ -1,5 +1,6 @@
 import DesertAnt
-#if os(Android)
+import NativeBindings
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -35,25 +36,35 @@ import JSON
 ///   `library.newPerson`: `{handle, id, name}` -> `Int?`; `library.merge`: `{handle, other, person}`.
 ///
 /// `date` is seconds since 1970. Mutating operations answer `null`.
-public enum FaceBinding: ModelBinding {
+public enum FaceBinding: ComputeUnitsBinding {
     public static let id = FaceModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
-        FaceHost(.face(Face(directory: directory, cacheRoot: cacheRoot)))
+        make(cacheRoot: cacheRoot, directory: directory, computeUnits: .all)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        FaceHost(.face(Face(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)))
     }
 
     public static func make(variant: String, cacheRoot: String?, directory: String?) -> (any BoundModel)? {
-        variant == "detector" ? FaceHost(.detector(FaceDetector(directory: directory, cacheRoot: cacheRoot))) : nil
+        make(variant: variant, cacheRoot: cacheRoot, directory: directory, computeUnits: .all)
+    }
+
+    public static func make(variant: String, cacheRoot: String?, directory: String?,
+                            computeUnits: ComputeUnits) -> (any BoundModel)? {
+        variant == "detector"
+            ? FaceHost(.detector(FaceDetector(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits))) : nil
     }
 
     @_spi(FaceBindings)
-    public static func make(detect: any InferenceSession, embed: any InferenceSession) -> any BoundModel {
-        FaceHost(.face(Face(detect: detect, embed: embed)))
+    public static func make(detect: any InferenceSession, embed: any InferenceSession, antKernels: Bool = false) -> any BoundModel {
+        FaceHost(.face(Face(detect: detect, embed: embed, antKernels: antKernels)))
     }
 
     @_spi(FaceBindings)
-    public static func make(detect: any InferenceSession) -> any BoundModel {
-        FaceHost(.detector(FaceDetector(detect: detect)))
+    public static func make(detect: any InferenceSession, antKernels: Bool = false) -> any BoundModel {
+        FaceHost(.detector(FaceDetector(detect: detect, antKernels: antKernels)))
     }
 }
 
@@ -151,16 +162,16 @@ final class LibraryStore: @unchecked Sendable {
 
     func run(_ op: String, _ json: String) throws -> String {
         let a = try JSONDecoder().decode(Args.self, from: json.isEmpty ? "{}" : json)
-        lock.lock()
-        defer { lock.unlock() }
-        if op == "library.open" { return try open(a) }
-        guard let handle = a.handle, libraries[handle] != nil else { throw FaceError.invalidImage }
-        if op == "library.close" {
-            libraries[handle] = nil
-            return "null"
+        return try lock.withLock {
+            if op == "library.open" { return try open(a) }
+            guard let handle = a.handle, libraries[handle] != nil else { throw FaceError.invalidImage }
+            if op == "library.close" {
+                libraries[handle] = nil
+                return "null"
+            }
+            guard let action = Self.actions[op] else { throw FaceError.invalidImage }
+            return try action(&libraries[handle]!, a)
         }
-        guard let action = Self.actions[op] else { throw FaceError.invalidImage }
-        return try action(&libraries[handle]!, a)
     }
 
     private func open(_ a: Args) throws -> String {
@@ -201,7 +212,15 @@ final class LibraryStore: @unchecked Sendable {
     }
 }
 
-#if os(Android)
+#if os(WASI)
+import Synchronization
+// Foundation's locks would pull its internationalization library into the web core; Mutex works with threads and
+// without (a wasm build may have neither pthreads nor more than one thread).
+private final class NativeStateLock: @unchecked Sendable {
+    private let mutex = Mutex<Void>(())
+    func withLock<T>(_ body: () throws -> T) rethrows -> T { try mutex.withLock { _ in try body() } }
+}
+#elseif os(Android)
 import Android
 // Foundation's locks would pull its internationalization library into the AAR.
 private final class NativeStateLock {
@@ -210,6 +229,7 @@ private final class NativeStateLock {
     deinit { pthread_mutex_destroy(&mutex) }
     func lock() { pthread_mutex_lock(&mutex) }
     func unlock() { pthread_mutex_unlock(&mutex) }
+    func withLock<T>(_ body: () throws -> T) rethrows -> T { lock(); defer { unlock() }; return try body() }
 }
 #else
 private typealias NativeStateLock = NSLock

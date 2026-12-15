@@ -7,20 +7,12 @@ test("browser-safe entry exports the expected surface", async () => {
   for (const name of [
     "FfiReader",
     "FfiWriter",
-    "loadLiteRt",
-    "assertBrowserRuntime",
-    "makeLiteRtHost",
-    "makeModelHostSeam",
-    "fetchSelfHostedModel",
-    "createWasmSdk",
+    "LoadedModel",
+    "readyModel",
+    "createAntSdk",
+    "AntLoadedModel",
     "registerFlush",
     "flushCores",
-    "readyModel",
-    "wasmCore",
-    "browserSetup",
-    "browserWasmDir",
-    "browserReadModelSource",
-    "browserCacheRoot",
   ]) {
     assert.equal(typeof core[name], "function", `exports ${name}`);
   }
@@ -43,20 +35,25 @@ test("node entry exports the native loader, and only that", async () => {
   }
   assert.equal(typeof node.DesertAnt, "object");
   assert.equal("installAudioHost" in node, false);
-  // The `#platform` seam lives in ./platform-node.js: re-exporting it here would
-  // put koffi in every SSR bundle (see ssr-graph.test.mjs).
-  for (const name of ["nodeSetup", "nodeWasmDir", "nodeReadModelSource", "nodeCacheRoot"]) {
-    assert.equal(name in node, false, `node entry no longer exports ${name}`);
-  }
 });
 
-test("platform-node entry exports the SSR node seam", async () => {
-  const seam = await import("../platform-node.js");
-  for (const name of ["nodeSetup", "nodeWasmDir", "nodeReadModelSource", "nodeCacheRoot"]) {
-    assert.equal(typeof seam[name], "function", `exports ${name}`);
+test("base entry exports the shared settings, the same objects as the main entry", async () => {
+  const base = await import("../base.js");
+  const main = await import("../index.js");
+  const logging = await import("../src/log.js");
+  assert.deepEqual(
+    Object.keys(base).sort(),
+    ["DesertAnt", "LOG_LEVELS", "attachCore", "flushCores", "installLogLevel", "log", "registerCore", "registerFlush"]);
+  for (const name of ["DesertAnt", "LOG_LEVELS", "flushCores", "registerCore", "registerFlush"]) {
+    assert.equal(base[name], main[name], name);
   }
-  assert.equal("loadNative" in seam, false);
-  assert.equal("createNativeSdk" in seam, false);
+  assert.equal(base.installLogLevel, logging.installLogLevel);
+  assert.equal(base.log, logging.log);
+});
+
+test("usage-store entry exports the store and nothing else", async () => {
+  const entry = await import("../usage-store.js");
+  assert.deepEqual(Object.keys(entry), ["nodeUsageStore"]);
 });
 
 test("optional audio lives outside the text-model entries", async () => {

@@ -6,25 +6,25 @@
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 dal_require_swift_packages
 
-# The npm package is isomorphic: browsers get the WebAssembly + LiteRT.js build
-# (build:wasm), Node gets this prebuilt native core - the <Product>Node product,
+# The npm package is isomorphic: browsers get the Ant Kernels' WebAssembly build
+# through ant-web (build:wasm), Node gets this prebuilt native core - the <Product>Node product,
 # which is the C ABI in CABI.swift. koffi binds <model>_* over it.
 #
 # Cross-OS builds are not possible, so this runs on each target OS and the
 # release gathers the results. Backends match the rest of the SDK: Linux and
-# Windows link the vendored LiteRT and a static Swift+Foundation so the library
+# Windows run the Ant Kernels and link a static Swift+Foundation so the library
 # is self-contained; macOS uses Core ML against the OS-provided runtime.
 #
 # Three Linux distribution rules:
 #   * build against glibc <= 2.28 and libstdc++ <= GLIBCXX_3.4.25, the
-#     manylinux_2_28 floor the vendored x86_64 LiteRT wheel already sets. Both
+#     manylinux_2_28 floor. Both
 #     are only forward-compatible, so the build host's versions become the
 #     package's floor. The release runs this inside a swift:*-amazonlinux2
 #     image (glibc 2.26, GLIBCXX_3.4.24), so the x64 natives load on
 #     Ubuntu 20.04+, Debian 11+ and AWS Lambda's Amazon Linux 2023. The image
 #     supplies its own Swift and runs this script with bash, so the mise pin
 #     above serves a bare Linux host and never reaches it. rhel-ubi9
-#     (2.34) produces natives Ubuntu 20.04 cannot load. arm64 is held at 2.34 by its LiteRT wheel, not by this build.
+#     (2.34) produces natives Ubuntu 20.04 cannot load. arm64 is held at 2.34, set when it linked LiteRT.
 #     Guarded by the ceiling check below;
 #   * link `-z nodelete` so the process does not dlclose the static Swift
 #     runtime at shutdown, which segfaults on natural exit on some glibc builds;
@@ -44,24 +44,21 @@ dal_require_swift_packages
 #     to, and leaves libcurl's own zlib and brotli for the caller to add;
 #   * a DLL exports only what is marked for export, and a static link marks
 #     nothing, so the C ABI koffi binds is exported by name: <model>_create
-#     and every dal_* @_cdecl in Sources;
-#   * Inference links ONNX Runtime on Windows, which no model with a native
-#     core runs. Delay-loaded, the DLL loads without onnxruntime.dll beside it.
-# libLiteRt.dll still needs the Visual C++ runtime (MSVCP140.dll) on the host.
+#     and every dal_* @_cdecl in Sources.
 windows_flags=()
 if [ "$(dal_host_os)" = windows ]; then
-    dal_vendor_onnxruntime
-    eval "$(dal_onnxruntime_link_flags)"
-    windows_flags=(-Xswiftc -static-stdlib ${onnx_flags[@]+"${onnx_flags[@]}"}
+    case "$(dal_arch)" in
+        arm64) dal_vendor_antkernels windows-arm64 ;;
+        *)     dal_vendor_antkernels windows-x64 ;;
+    esac
+    windows_flags=(-Xswiftc -static-stdlib
         -Xlinker /NODEFAULTLIB:curl.lib -Xlinker libcurl.lib
-        -Xlinker zlibstatic.lib -Xlinker brotlidec.lib -Xlinker brotlicommon.lib
-        -Xlinker /DELAYLOAD:onnxruntime.dll -Xlinker delayimp.lib)
+        -Xlinker zlibstatic.lib -Xlinker brotlidec.lib -Xlinker brotlicommon.lib)
     for symbol in $(grep -rhoE '@_cdecl\("dal_[a-z_]+"\)' Sources | sed -E 's/.*"(.*)".*/\1/' | sort -u); do
         windows_flags+=(-Xlinker "/EXPORT:$symbol")
     done
 fi
 
-dal_vendor_litert
 arch=$(dal_arch)
 
 # --disable-default-traits is rejected on a package that declares no traits, so
@@ -98,12 +95,11 @@ for model in $(dal_select "${usage_model:-all}" node); do
     elif [ "$(dal_host_os)" = windows ]; then
         dest="packages/$model-node/native/win32-$arch"
         rm -rf "$dest" && mkdir -p "$dest"
-        eval "$(dal_litert_link_flags)"
         swift build --scratch-path .build-host -c release --product "${product}Node" ${traits[@]+"${traits[@]}"} \
-            "${litert_flags[@]}" "${windows_flags[@]}" -Xlinker "/EXPORT:${model}_create"
+            "${windows_flags[@]}" -Xlinker "/EXPORT:${model}_create"
         # Not .build-host/release: that alias is a symlink, which SwiftPM can
         # only make with Developer Mode on (see dal_can_symlink).
-        cp ".build-host/out/Products/Release-windows-x86_64/${product}Node.dll" "$(dal_litert_dir)/libLiteRt.dll" "$dest/"
+        cp ".build-host/out/Products/Release-windows-x86_64/${product}Node.dll" "$dest/"
         llvm-strip --strip-debug "$dest/${product}Node.dll"
         # A Swift or ONNX Runtime DLL among the load-time imports means the
         # core only loads on a machine that has this toolchain installed.
@@ -132,14 +128,12 @@ for model in $(dal_select "${usage_model:-all}" node); do
         done
         echo "/* libcurl is opened at run time by Tools/curlcompat */" > "$stub/libcurl.so"
         cc -c -fPIC -O2 -o "$stub/dal_curl_compat.o" Tools/curlcompat/dal_curl_compat.c
-        litert=$(dal_litert_dir)
         swift build --scratch-path .build-host -c release --product "${product}Node" ${traits[@]+"${traits[@]}"} \
             -Xswiftc -static-stdlib \
-            -Xlinker "-L$stub" -Xlinker "-L$litert" -Xlinker -rpath -Xlinker '$ORIGIN' \
+            -Xlinker "-L$stub" -Xlinker -rpath -Xlinker '$ORIGIN' \
             -Xlinker -z -Xlinker nodelete -Xlinker "$stub/dal_curl_compat.o"
         rm -rf "$stub"
         cp ".build-host/release/lib${product}Node.so" "$dest/"
-        cp "$litert/libLiteRt.so" "$dest/"
         # Ships beside the natives for hosts with no /sys/devices/system/cpu to
         # LD_PRELOAD; nothing links it.
         cc -shared -fPIC -O2 -o "$dest/libdalcpushim.so" Tools/cpushim/dal_cpu_shim.c -ldl
@@ -148,9 +142,9 @@ for model in $(dal_select "${usage_model:-all}" node); do
         strip --strip-unneeded "$dest/lib${product}Node.so" "$dest/libdalcpushim.so"
         # Distribution floor guard: fail loudly if any shipped lib picked up a
         # glibc or libstdc++ symbol newer than manylinux_2_28 provides. arm64
-        # starts higher and nothing here can lower it: Google's aarch64 LiteRT
-        # wheel is tagged manylinux_2_28 but its libLiteRt.so links glibc 2.34
-        # and GLIBCXX_3.4.30, so arm64 needs Ubuntu 22.04 or AL2023 anyway.
+        # keeps the 2.34 and GLIBCXX_3.4.30 ceiling it had when it linked
+        # Google's aarch64 LiteRT, so arm64 needs Ubuntu 22.04 or AL2023. The
+        # Ant Kernels may load lower, untested.
         # DAL_GLIBC_CEILING and DAL_GLIBCXX_CEILING loosen it for local builds that are never published.
         glibc_ceiling=2.28 glibcxx_ceiling=3.4.25
         [ "$arch" = arm64 ] && glibc_ceiling=2.34 glibcxx_ceiling=3.4.30

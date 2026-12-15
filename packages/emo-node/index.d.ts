@@ -31,22 +31,19 @@ export interface SuggestOptions extends CallOptions {
 
 /**
  * How the model is loaded, from `@desert-ant-labs/core`: `directory` (Node) or
- * `modelBaseUrl` (browser) adopt self-hosted files, `onProgress` reports the
- * download, and the `litert*` / `accelerator` options tune the browser runtime.
+ * `modelBaseUrl` (browser) adopt self-hosted files, and `onProgress` reports
+ * the download.
  */
 export type LoadOptions = ModelLoadOptions;
 
 /**
  * On-device multilingual emoji suggestion for JavaScript. The default
- * `@desert-ant-labs/emo` import is the browser WebAssembly + LiteRT.js build: it
+ * `@desert-ant-labs/emo` import is the browser Ant Kernels build: it
  * has no native dependencies, so it builds cleanly for every target of a
  * multi-target bundler (Next, Remix, SvelteKit, Nuxt) and is safe to import
- * during server-side rendering. LiteRT.js initializes only in a browser or Web
- * Worker, so `Emo.load()` runs inference in the browser; in plain Node it throws
- * and directs you to the native build. For server-side inference in Node import
- * `@desert-ant-labs/emo/native` (a prebuilt native core, no `@litertjs/core`)
- * from server-only code. Both expose this same `Emo` API. Create one with
- * `await Emo.load(...)` and reuse it.
+ * during server-side rendering. For server-side inference in Node import
+ * `@desert-ant-labs/emo/native` from server-only code. Both expose this same
+ * `Emo` API. Create one with `await Emo.load(...)` and reuse it.
  *
  * ```ts
  * const emo = await Emo.load();

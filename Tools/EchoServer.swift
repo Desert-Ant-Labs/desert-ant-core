@@ -1,5 +1,7 @@
 // A minimal HTTP/1.1 echo server for the HTTP client tests. Binds 127.0.0.1 on
-// the given port (argv[1], default 8199) and relays each request straight back:
+// the given port (argv[1], default 8199; 0 takes any free one) and, given
+// argv[2], writes the port it bound there, so runs on one host never share a
+// port. It relays each request straight back:
 // status 200, the request body as the response body, and the request headers
 // echoed as response headers (Content-Length recomputed; hop-by-hop headers
 // dropped). A request carrying `X-Echo-Auth` answers with its own Authorization
@@ -9,7 +11,13 @@
 // `/redirect/<n-1>`, and `/redirect/0` to `/bytes/1024`; `GET /bytes/<n>`
 // serves that many 'A's. So a client can be pointed at a chain of any length --
 // including one longer than any sane limit -- and checked for what came out the
-// far end. A request to `/silent...` is never answered.
+// far end. A request to `/silent...` is never answered, and one to `/missing...`
+// answers 404.
+//
+// Two more, for the download limits: `GET /stall/<n>` promises 4n bytes, sends
+// n 'A's and then nothing, holding the connection open; `GET /trickle/<n>`
+// sends n 'A's 1024 at a time, one piece every 200ms (and stops when the client
+// goes).
 //
 // Standalone (compiled ad-hoc with `swiftc`, not a SwiftPM target) so it stays
 // out of the library/iOS/wasm build graph. It runs as a separate host process;
@@ -104,6 +112,34 @@ let didBind = withUnsafePointer(to: &addr) { p in
 guard didBind == 0 else { fatalError("bind() failed on port \(port)") }
 guard listen(listenFD, 16) == 0 else { fatalError("listen() failed") }
 
+// The port bound, which the OS chose when asked for 0.
+let boundPort: UInt16 = {
+    var bound = sockaddr_in()
+    #if os(Windows)
+    var size = Int32(MemoryLayout<sockaddr_in>.size)
+    #else
+    var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+    #endif
+    let got = withUnsafeMutablePointer(to: &bound) { p in
+        p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listenFD, $0, &size) }
+    }
+    guard got == 0 else { fatalError("getsockname() failed") }
+    return UInt16(bigEndian: bound.sin_port)
+}()
+
+// Written once listening, and whole: the task reads it as soon as it is there.
+if CommandLine.arguments.count > 2 {
+    let path = CommandLine.arguments[2]
+    guard let file = fopen(path + ".tmp", "w") else { fatalError("cannot write \(path)") }
+    fputs("\(boundPort)\n", file)
+    fclose(file)
+    #if os(Windows)
+    guard MoveFileExA(path + ".tmp", path, DWORD(MOVEFILE_REPLACE_EXISTING)) else { fatalError("cannot write \(path)") }
+    #else
+    guard rename(path + ".tmp", path) == 0 else { fatalError("cannot write \(path)") }
+    #endif
+}
+
 // Clean shutdown: SIGTERM/SIGINT (the task's `kill`) close the socket and exit 0;
 // ignore SIGPIPE so a client disconnecting mid-write can't kill the server.
 // Windows has neither: there is no SIGPIPE, and the kill that stops this is a
@@ -114,7 +150,7 @@ signal(SIGTERM) { _ in socketClose(listenFD); _exit(0) }
 signal(SIGINT) { _ in socketClose(listenFD); _exit(0) }
 #endif
 
-FileHandleWriteStderr("echo-server listening on 127.0.0.1:\(port)\n")
+FileHandleWriteStderr("echo-server listening on 127.0.0.1:\(boundPort)\n")
 
 // Sequential: handle one connection fully, then accept the next. Fine for a test
 // fixture (requests are small; extra connections wait briefly in the backlog),
@@ -145,6 +181,10 @@ func handle(_ fd: SocketHandle) -> Bool {
     let requestLine = String(decoding: lines.first ?? [], as: UTF8.self).split(separator: " ")
     let target = requestLine.count > 1 ? String(requestLine[1]) : "/"
     if target.hasPrefix("/silent") { return false }
+    if target.hasPrefix("/missing") {
+        sendAll(fd, Array("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+        return true
+    }
     if let hops = countInTarget(target, after: "/redirect/") {
         // 1024 rather than a global: top-level code here runs the accept
         // loop before any declaration below it is initialised.
@@ -152,6 +192,25 @@ func handle(_ fd: SocketHandle) -> Bool {
         let head = "HTTP/1.1 302 Found\r\nLocation: \(next)\r\n"
             + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         sendAll(fd, Array(head.utf8))
+        return true
+    }
+    if let count = countInTarget(target, after: "/stall/") {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+            + "Content-Length: \(count * 4)\r\nConnection: close\r\n\r\n"
+        sendAll(fd, Array(head.utf8) + [UInt8](repeating: 0x41, count: count))
+        return false
+    }
+    if let count = countInTarget(target, after: "/trickle/") {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+            + "Content-Length: \(count)\r\nConnection: close\r\n\r\n"
+        guard sendAll(fd, Array(head.utf8)) else { return true }
+        var sent = 0
+        while sent < count {
+            pause(milliseconds: 200)
+            let piece = min(1024, count - sent)
+            guard sendAll(fd, [UInt8](repeating: 0x41, count: piece)) else { break }
+            sent += piece
+        }
         return true
     }
     if let count = countInTarget(target, after: "/bytes/") {
@@ -205,16 +264,27 @@ func handle(_ fd: SocketHandle) -> Bool {
     return true
 }
 
-func sendAll(_ fd: SocketHandle, _ bytes: [UInt8]) {
-    guard !bytes.isEmpty else { return }
-    bytes.withUnsafeBytes { raw in
+/// False when the client went before every byte was sent.
+@discardableResult
+func sendAll(_ fd: SocketHandle, _ bytes: [UInt8]) -> Bool {
+    guard !bytes.isEmpty else { return true }
+    return bytes.withUnsafeBytes { raw in
         var sent = 0
         while sent < raw.count {
             let n = socketSend(fd, raw.baseAddress!.advanced(by: sent), raw.count - sent)
-            if n <= 0 { break }
+            if n <= 0 { return false }
             sent += n
         }
+        return true
     }
+}
+
+func pause(milliseconds: Int) {
+    #if os(Windows)
+    Sleep(DWORD(milliseconds))
+    #else
+    usleep(useconds_t(milliseconds * 1000))
+    #endif
 }
 
 /// The count in a `<prefix><n>` target, or nil when the target isn't one.

@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Groove: BoundModel {
     /// Input payload: `f32Array` samples (mono), then `f64 sampleRate`.
@@ -11,12 +12,16 @@ extension Groove: BoundModel {
     /// arrays of small records, and JSON keeps the hosts' decoders to their
     /// standard library.
     public func run(input: FFIReader, options: FFIReader) async -> [UInt8]? {
+        try? await runThrowing(input: input, options: options)
+    }
+
+    public func runThrowing(input: FFIReader, options: FFIReader) async throws -> [UInt8] {
         var input = input
         var options = options
 
         let samples = input.f32Array()
         let sampleRate = input.f64()
-        guard !samples.isEmpty, sampleRate > 0 else { return nil }
+        guard !samples.isEmpty, sampleRate > 0 else { throw GrooveError.invalidAudio("no samples") }
 
         var opts = Options()
         if !options.isEmpty {
@@ -26,25 +31,42 @@ extension Groove: BoundModel {
             if tempo != 0 { opts.tempo = tempo }
             if !options.isEmpty {
                 let meter = options.f64()
-                guard meter.isFinite, meter == meter.rounded(), abs(meter) < 1_000 else { return nil }
+                guard meter.isFinite, meter == meter.rounded(), abs(meter) < 1_000 else {
+                    throw GrooveError.invalidOptions("beatsPerBar must be from 2 to 16")
+                }
                 if meter != 0 { opts.beatsPerBar = Int(meter) }
             }
         }
-        guard let song = try? await analyze(samples: samples, sampleRate: sampleRate, options: opts),
-              let json = try? song.encodedJSON() else {
-            return nil
-        }
+        let song = try await analyze(samples: samples, sampleRate: sampleRate, options: opts)
+        guard let json = try? song.encodedJSON() else { throw GrooveError.predictionFailed }
         var w = FFIWriter()
         w.string(json)
         return w.bytes
     }
+
+    /// A file too new for this SDK is an invalid model whose message says to
+    /// update; a device the Ant Kernels can't run Groove on is unsupported.
+    public func failure(for error: any Error) -> ModelFailure? {
+        switch error as? GrooveError {
+        case .needsNewerSDK(let message)?: ModelFailure(.invalidModel, message)
+        case .unsupported(let why)?: ModelFailure(.unsupported, GrooveError.unsupported(why).message)
+        case .invalidAudio(let d)?: ModelFailure(.invalidInput, GrooveError.invalidAudio(d).message)
+        case .invalidOptions(let d)?: ModelFailure(.invalidInput, GrooveError.invalidOptions(d).message)
+        case let error?: ModelFailure(.failed, error.message)
+        case nil: nil
+        }
+    }
 }
 
 /// How the generic bindings construct Groove.
-public enum GrooveBinding: ModelBinding {
+public enum GrooveBinding: ComputeUnitsBinding {
     public static let id = GrooveModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Groove(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Groove(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

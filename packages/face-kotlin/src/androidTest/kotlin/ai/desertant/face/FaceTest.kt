@@ -28,9 +28,13 @@ class FaceTest {
 
     private val context get() = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    /** A local export (FACE_MODEL_DIR) when the assets hold one, else the managed cache. */
+    /**
+     * A local export (FACE_MODEL_DIR) when the assets hold one, else the managed cache. On arm64 the Ant Kernels are
+     * Face's only runtime, so a LiteRT export isn't adopted there.
+     */
     private val directory by lazy {
-        if ("face.tflite" in assets.list("").orEmpty()) {
+        val arm64 = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+        if (!arm64 && "face.tflite" in assets.list("").orEmpty()) {
             File(context.cacheDir, "face-local").apply {
                 mkdirs()
                 for (name in listOf("face_detect.tflite", "face.tflite")) {
@@ -150,5 +154,17 @@ class FaceTest {
         assertEquals(setOf("row-3", "row-new"), back.takeChanges().map { it.id }.toSet())
         assertEquals(noor, back.face("row-new")?.person)
         back.close()
+    }
+
+    /** Sizes whose pixel count overflows Int are refused as mismatched, not divided by zero or wrapped into a match. */
+    @Test fun rejectsSizesThatOverflow() {
+        FaceDetector(context, directory).use { detector ->
+            for ((w, h, n) in listOf(Triple(65536, 65536, 12), Triple(65537, 65536, 196608), Triple(Int.MAX_VALUE, 2, 6))) {
+                val error = runCatching { runBlocking { face.faces(ByteArray(n), w, h) } }.exceptionOrNull()
+                assertTrue("${w}x$h: $error", error is IllegalArgumentException)
+                val detected = runCatching { runBlocking { detector.faces(ByteArray(n), w, h) } }.exceptionOrNull()
+                assertTrue("detector ${w}x$h: $detected", detected is IllegalArgumentException)
+            }
+        }
     }
 }

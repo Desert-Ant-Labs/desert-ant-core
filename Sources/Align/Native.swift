@@ -33,6 +33,14 @@ public func androidCreateAlign(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jcla
                   cacheRoot: cacheRoot, directory: directory)
 }
 
+@_cdecl("Java_ai_desertant_align_AlignNative_createWithComputeUnits")
+public func androidCreateAlignWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(AlignBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+}
+
 @_cdecl("Java_ai_desertant_align_AlignNative_destroy")
 public func androidDestroyAlign(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
                                   _ handle: jlong) {

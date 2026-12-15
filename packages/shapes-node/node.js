@@ -9,6 +9,7 @@ import { makeShapes } from "./shapes.js";
 export { DesertAnt } from "@desert-ant-labs/core/node";
 
 export { arrowheads } from "./shapes.js";
+export { UnsupportedError } from "./unsupported.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 

@@ -10,7 +10,8 @@ struct RegexEngine {
     private let caseInsensitive: Bool
 
     // The host compiles lazily; a bad pattern yields no matches rather than
-    // throwing (patterns here are compile-time constants).
+    // throwing (patterns here are compile-time constants). A process with no host
+    // engine registered stops at its first match rather than matching nothing.
     init(_ pattern: String, caseInsensitive: Bool) throws {
         self.pattern = pattern
         self.caseInsensitive = caseInsensitive
@@ -23,7 +24,15 @@ struct RegexEngine {
             bytes.withUnsafeBytes { raw in
                 host_regex_matches(p, caseInsensitive ? 1 : 0, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count), firstOnly ? 1 : 0)
             }
-        }) else { return [] }
+        }) else {
+            // No host engine at all: no matches would read as "nothing found" and change what the caller computes,
+            // and the standard library's Regex differs from java.util.regex on these patterns (no lookbehind, other
+            // word boundaries), so it can't stand in.
+            if host_has_regex_matches() == 0 {
+                preconditionFailure("regex: no host regex engine is registered. Load ai.desertant:core's HostBridge (the Kotlin SDK does) before running a model that matches text.")
+            }
+            return []
+        }
         defer { host_free(ptr) }
         let encoded = decodeCString(ptr)
         if encoded.isEmpty { return [] }

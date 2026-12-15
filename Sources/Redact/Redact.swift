@@ -64,11 +64,13 @@ public struct Options: Sendable {
 public enum RedactError: MessageError, Sendable {
     case resourceMissing
     case predictionFailed
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .resourceMissing: "A Redact model resource was not found."
         case .predictionFailed: "On-device PII detection failed."
+        case .unsupported(let m): "Redact can't run on this device: \(m)"
         }
     }
 }
@@ -92,21 +94,18 @@ public final class Redact: @unchecked Sendable {
     /// model loads on the first ``redaction(of:options:)`` or ``download(progress:)``,
     /// off your calling thread.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise
-    /// the model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
     ///
     /// ```swift
     /// let redact = Redact()                       // download to the managed cache
     /// let redact = Redact(directory: myModelDir)  // the model lives here (use or download)
     /// ```
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// `computeUnits` is the hardware the model may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root under
@@ -114,10 +113,15 @@ public final class Redact: @unchecked Sendable {
     /// `~/.cache` on the web). On Apple/Linux FileManager provides it, so the
     /// public `init(directory:)` passes `nil`.
     @_spi(RedactBindings)
-    public init(directory: String?, cacheRoot: String?) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
+        #if os(WASI)
+        // Nothing downloads or loads: ant-web builds the browser's Redact from the files it fetches.
+        model = LoadedModel { throw RedactError.unsupported(RedactModel.browserUnsupported) }
+        #else
         model = LoadedModel(RedactModel.self, directory: directory, cacheRoot: cacheRoot) { files in
-            try Model(assets: await .redact(files: files))
+            try Model(assets: await .redact(files: files, computeUnits: computeUnits))
         }
+        #endif
     }
 
     /// Creates a redactor from explicitly provided assets (used by the

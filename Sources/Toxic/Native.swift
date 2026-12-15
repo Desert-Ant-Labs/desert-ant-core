@@ -33,6 +33,14 @@ public func androidCreateToxic(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jcla
                   cacheRoot: cacheRoot, directory: directory)
 }
 
+@_cdecl("Java_ai_desertant_toxic_ToxicNative_createWithComputeUnits")
+public func androidCreateToxicWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(ToxicBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+}
+
 @_cdecl("Java_ai_desertant_toxic_ToxicNative_destroy")
 public func androidDestroyToxic(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
                                 _ handle: jlong) {

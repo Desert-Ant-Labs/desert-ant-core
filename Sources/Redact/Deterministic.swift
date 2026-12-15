@@ -110,8 +110,8 @@ enum Deterministic {
         return rem == 1
     }
     private static func abaRoutingOk(_ v: String) -> Bool {
-        guard v.count == 9, v.allSatisfy({ $0.isNumber }) else { return false }
         let d = dl(v)
+        guard v.count == 9, d.count == 9 else { return false }
         return (3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8])) % 10 == 0
     }
     private static let ssnShapeRE = rx(#"^(\d{3})[- ](\d{2})[- ](\d{4})$"#)
@@ -163,7 +163,7 @@ enum Deterministic {
         let s = v.uppercased(); guard itCfShapeRE.test(s) else { return false }
         let odd: [Character: Int] = ["0":1,"1":0,"2":5,"3":7,"4":9,"5":13,"6":15,"7":17,"8":19,"9":21,"A":1,"B":0,"C":5,"D":7,"E":9,"F":13,"G":15,"H":17,"I":19,"J":21,"K":2,"L":4,"M":18,"N":20,"O":11,"P":3,"Q":6,"R":8,"S":12,"T":14,"U":16,"V":10,"W":22,"X":25,"Y":24,"Z":23]
         let chars = Array(s); var tot = 0
-        for i in 0..<15 { if i % 2 == 0 { tot += odd[chars[i]]! } else { tot += (chars[i].isNumber ? Int(String(chars[i]))! : Int(chars[i].asciiValue!) - 65) } }
+        for i in 0..<15 { if i % 2 == 0 { tot += odd[chars[i]]! } else { tot += (chars[i].isASCII && chars[i].isNumber ? Int(String(chars[i]))! : Int(chars[i].asciiValue!) - 65) } }
         return Character(UnicodeScalar(65 + tot % 26)!) == chars[15]
     }
     private static let fiHetuShapeRE = rx(#"^(\d{6})[-+A-F](\d{3})([0-9A-Y])$"#)
@@ -282,7 +282,7 @@ enum Deterministic {
         for m in natIdRE.allMatches(text) { let d = m.group(0)!; if let vals = natValidators[dl(d).count], vals.contains(where: { $0(d) }), hasContext(natIdContext, t, m.start, m.end, 64) { add(m.start, m.end, "GOVERNMENT_ID", 0.92) } }
         for m in itCfRE.allMatches(text) { if itCfOk(m.group(0)!) { add(m.start, m.end, "GOVERNMENT_ID", 0.95) } }
         for m in fiHetuRE.allMatches(text) { if fiHetuOk(m.group(0)!) { add(m.start, m.end, "GOVERNMENT_ID", 0.95) } }
-        for m in dkCprRE.allMatches(text) { let d = dl(m.group(0)!); if (d[0]*10+d[1]) >= 1 && (d[0]*10+d[1]) <= 31 && (d[2]*10+d[3]) >= 1 && (d[2]*10+d[3]) <= 12 && before(dkCprContext, t, m.start, 40) { add(m.start, m.end, "GOVERNMENT_ID", 0.85) } }
+        for m in dkCprRE.allMatches(text) { let d = dl(m.group(0)!); if d.count == 10, (d[0]*10+d[1]) >= 1 && (d[0]*10+d[1]) <= 31 && (d[2]*10+d[3]) >= 1 && (d[2]*10+d[3]) <= 12 && before(dkCprContext, t, m.start, 40) { add(m.start, m.end, "GOVERNMENT_ID", 0.85) } }
         for m in vatRE.allMatches(text) { let cc = m.group(1)!; let num = stripSpaces(m.group(2)!).uppercased(); if let fn = vat[cc], fn(num), (!vatFmtOnly.contains(cc) || hasContext(vatContext, t, m.start, m.end, 40)) { add(m.start, m.end, "TAX_ID", 0.95) } }
         for m in imeiRE.allMatches(text) { if imeiOk(m.group(0)!) && hasContext(imeiContext, t, m.start, m.end, 32) { add(m.start, m.end, "IMEI", 0.9) } }
         for m in ssnRE.allMatches(text) { if validUsSsn(m.group(0)!) || hasContext(ssnContext, t, m.start, m.end) { add(m.start, m.end, "SSN") } }

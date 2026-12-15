@@ -21,6 +21,8 @@ typedef char *(*HostRegexMatchesFn)(const char *pattern, int32_t case_insensitiv
 void host_set_regex_matches(HostRegexMatchesFn fn);
 char *host_regex_matches(const char *pattern, int32_t case_insensitive,
                          const char *text, int32_t text_length, int32_t first_only);
+// Whether a host registered its regex engine: without one, host_regex_matches answers nothing at all.
+int32_t host_has_regex_matches(void);
 
 // JSON: parse a JSON document into the length-prefixed binary value tree that
 // JSON decodes (big-endian uint32 payload length, then the tree).
@@ -47,19 +49,30 @@ char *host_normalize_nfc(const char *text, int32_t text_length, int32_t *result_
 // HTTP (Android): the host performs the request off the pure-Swift library.
 // tree GETs the Hub tree API and returns a malloc'd listing, one file per line
 // as "path\tsize\tsha256" (empty sha256 for non-LFS files), NULL on failure.
-typedef char *(*HostHttpTreeFn)(const char *url);
+// The same limits as download below hold: stall_ms without a byte, remaining_ms
+// in all (-1: no limit).
+typedef char *(*HostHttpTreeFn)(const char *url, int64_t stall_ms, int64_t remaining_ms);
 void host_set_http_tree(HostHttpTreeFn fn);
-char *host_http_tree(const char *url);
+char *host_http_tree(const char *url, int64_t stall_ms, int64_t remaining_ms);
 
-// download writes the body to dest_path and returns 0 / -1. For streaming
-// progress the host calls `progress(ctx, bytes_written)` with the cumulative
-// byte count as it goes (pass a NULL-tolerant progress; ctx is opaque).
+// download writes the body to dest_path. It fails when stall_ms pass without a
+// byte (headers included) or remaining_ms pass in all (-1: no limit), and
+// returns NULL when the file arrived, else why it did not (malloc'd; free with
+// host_free). For streaming progress the host calls `progress(ctx,
+// bytes_written)` with the cumulative byte count as it goes (pass a
+// NULL-tolerant progress; ctx is opaque).
 typedef void (*HostProgressFn)(void *ctx, int64_t bytes_written);
-typedef int32_t (*HostHttpDownloadFn)(const char *url, const char *dest_path,
-                                      void *ctx, HostProgressFn progress);
+typedef char *(*HostHttpDownloadFn)(const char *url, const char *dest_path, int64_t stall_ms,
+                                    int64_t remaining_ms, void *ctx, HostProgressFn progress);
 void host_set_http_download(HostHttpDownloadFn fn);
-int32_t host_http_download(const char *url, const char *dest_path,
-                           void *ctx, HostProgressFn progress);
+char *host_http_download(const char *url, const char *dest_path, int64_t stall_ms,
+                         int64_t remaining_ms, void *ctx, HostProgressFn progress);
+
+// Download limits (Android): the host's DesertAnt.stallSeconds and
+// .fetchSeconds. Returns 0 when no host set them.
+typedef int32_t (*HostDownloadLimitsFn)(double *stall_seconds, double *fetch_seconds);
+void host_set_download_limits(HostDownloadLimitsFn fn);
+int32_t host_download_limits(double *stall_seconds, double *fetch_seconds);
 
 // Generic HTTP request (Android): the host performs `method url` with an optional
 // body, content type and headers, returning a malloc'd buffer laid out as:
@@ -114,10 +127,12 @@ char *host_api_key(void);
 // resampling as needed. It returns a malloc'd, length-prefixed FFI buffer the
 // caller frees with host_free: a big-endian uint32 body length, then a uint32
 // sample rate, then a float32 array (uint32 count, then that many big-endian
-// floats). NULL means "not installed / decode failed".
+// floats). NULL means "not installed / decode failed"; host_has_audio_decode
+// tells the two apart.
 typedef char *(*HostAudioDecodeFn)(const char *path, const unsigned char *bytes,
                                    int64_t byte_count, double target_sample_rate);
 void host_set_audio_decode(HostAudioDecodeFn fn);
+int host_has_audio_decode(void);
 char *host_audio_decode(const char *path, const unsigned char *bytes,
                         int64_t byte_count, double target_sample_rate);
 

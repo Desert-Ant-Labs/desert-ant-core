@@ -34,6 +34,21 @@ struct AudioIOTests {
         #expect(mono.count == x.count)
     }
 
+    /// No bytes is empty input, not a file in an unknown format.
+    @Test func emptyInputIsReportedAsEmpty() throws {
+        for decode in [{ try AudioIO.portableDecode(bytes: [], sampleRate: 16000) },
+                       { _ = try AudioIO.portableDecodeChannels(bytes: [], sampleRate: 16000); return [] }] {
+            #expect { _ = try decode() } throws: { error in
+                guard case AudioIOError.decodeFailed(let m) = error else { return false }
+                return m.hasPrefix("empty input")
+            }
+        }
+        #expect { _ = try AudioIO.portableDecode(bytes: [1, 2, 3], sampleRate: 16000) } throws: { error in
+            guard case AudioIOError.decodeFailed(let m) = error else { return false }
+            return m == "notRIFF"
+        }
+    }
+
     @Test func decodeResamplesToTargetRate() async throws {
         // Encode at 8 kHz, decode requesting 16 kHz: roughly 2x the samples.
         let x = tone(800, sr: 8000)
@@ -152,6 +167,32 @@ struct AudioIOTests {
     }
     #endif
 
+    #if canImport(AVFoundation)
+    @Test func stereoMixdownThroughTheConverter() async throws {
+        // Unless told to downmix, AVAudioConverter makes stereo mono by keeping
+        // the left channel. L = 0.5 and R = 0.1 must come out as 0.3 from the
+        // whole-file decode and the streaming reader, at the file's rate and
+        // resampled.
+        let sr = 16000
+        let interleaved = (0..<sr * 2).map { $0 % 2 == 0 ? Float(0.5) : Float(0.1) }
+        let wav = WAV.encode(interleaved, sampleRate: sr, channels: 2)
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dal-stereo-\(UUID().uuidString).wav").path
+        FileManager.default.createFile(atPath: path, contents: Data(wav))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        for rate in [16000.0, 8000.0] {
+            let whole = try await AudioIO.decode(bytes: wav, sampleRate: rate)
+            let reader = try AudioIO.StreamingReader(path: path, sampleRate: rate)
+            var streamed: [Float] = []
+            while let chunk = try reader.next(maxFrames: 4096) { streamed += chunk }
+            for mono in [whole, streamed] {
+                #expect(mono.count > 1000)
+                #expect(mono.dropFirst(100).dropLast(100).allSatisfy { abs($0 - 0.3) < 1e-2 })
+            }
+        }
+    }
+    #endif
+
 
 
     #if canImport(AVFoundation)
@@ -186,3 +227,16 @@ struct AudioIOTests {
     }
     #endif
 }
+
+#if os(Android)
+/// A plain binary on Android has no app to decode audio with: the error says so and what to do instead, before it
+/// opens anything.
+@Test func decodingWithoutTheAppsAudioBridgeSaysSo() async throws {
+    await #expect {
+        _ = try await AudioIO.decode(path: "/nonexistent.wav", sampleRate: 16_000)
+    } throws: { error in
+        guard case .decodeFailed(let message) = error as? AudioIOError else { return false }
+        return message == AudioIO.noHostDecoder
+    }
+}
+#endif

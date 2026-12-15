@@ -2,14 +2,13 @@
 
 On-device face matching for JavaScript, in the browser and in Node. Find the faces in a photo, group a library into people, let the user name and fix them, and tell who is in a new photo. No face leaves the device.
 
-Two entries share one `Face` API:
+The package has two entries with the same `Face` API:
 
-- `@desert-ant-labs/face` (default) runs a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference in the browser. You can import it during server-side rendering; `Face.load()` runs inference only in a browser or Web Worker.
-- `@desert-ant-labs/face/native` runs a prebuilt native core in Node for server-side inference: Core ML on macOS and LiteRT on Linux.
+- `@desert-ant-labs/face`, the default entry, runs Face in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Face.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/face/native` runs Face in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-npm i @desert-ant-labs/face @litertjs/core   # browser
-npm i @desert-ant-labs/face                  # Node, prebuilt native core
+npm i @desert-ant-labs/face
 ```
 
 ```js

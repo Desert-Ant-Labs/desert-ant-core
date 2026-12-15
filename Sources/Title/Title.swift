@@ -1,5 +1,5 @@
 import DesertAnt
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -8,22 +8,25 @@ import Foundation
 #endif
 import Transcript
 
-// Everything MLX-backed is behind `#if MLX`, the compilation condition SwiftPM defines for the
-// `MLX` package trait (see Package.swift). Without the trait this module still compiles
-// (`Card`, the prompt, and `parse` are portable and used by Android) but
-// `Titles` has no public initializer.
-#if MLX
-// `HuggingFace` and `Tokenizers` are imported for the macro, not for this file's own code:
-// `#huggingFaceLoadModelContainer` expands into references to `HubClient` and `Tokenizers`.
-// Removing them as "unused" breaks the build inside a macro expansion, where the error names
-// symbols that appear nowhere in this source.
-import HuggingFace
-import MLX
-import MLXHuggingFace
-import MLXLLM
-import MLXLMCommon
-import Tokenizers
-#endif
+/// Why Title can't run.
+public enum TitleError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// Title's runtime can't run on this device: on Android, Linux and Windows that's the Ant Kernels, whose self-test
+    /// failed here, whose file didn't load, or whose matrices this CPU can't run (x86_64 needs AVX2).
+    case unsupported(String)
+
+    public var description: String {
+        switch self {
+        case .unsupported(let m): "Title can't run on this device: \(m)"
+        }
+    }
+
+    /// How a binding reports `error` to its host: `unsupported` as its own kind, so a Kotlin app gets a typed
+    /// exception for a device Title can't run on. Nil for any other error, which the shared mapping reads.
+    static func failure(for error: any Error) -> ModelFailure? {
+        guard let error = error as? TitleError, case .unsupported = error else { return nil }
+        return ModelFailure(.unsupported, error.description)
+    }
+}
 
 /// A title and a description for a passage of text.
 ///
@@ -53,9 +56,11 @@ public struct Card: Sendable, Codable, Equatable {
 /// "moving the review from Tuesday to Thursday" was described as running "from Tuesday to
 /// Thursday"), so treat it as capable on general prose, not infallible on it.
 ///
-/// Loading is expensive and generation is cheap: build one and reuse it. An `actor` because MLX
-/// state is not safe to drive from several tasks at once.
+/// Loading is expensive and generation is cheap: build one and reuse it. An `actor`, so one
+/// card is written at a time.
 ///
+/// `Titles` has a public initializer where Title ships: Apple platforms, Linux, and Windows on
+/// x86_64. Android reaches the same engine through its Kotlin library.
 public actor Titles {
 
     /// The SDK's passage wording, mirrored byte for byte by `SDK_PROMPT` in
@@ -75,67 +80,28 @@ public actor Titles {
         {clip}
         """
 
-    #if MLX
-    private let model: ModelContainer
-    private let maxTokens: Int
-
-    /// GPU gate. iOS revokes GPU submission rights when an app is backgrounded, and MLX
-    /// surfaces that as an uncatchable C++ `runtime_error` from a Metal completion handler:
-    /// a crash, not an error a caller can handle. `suspend()` before entering the background
-    /// and `resume()` on return. See the note on ``suspend()`` for why this cancels rather
-    /// than pauses.
-    private var suspended = false
-    private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
-    private var inFlight: Task<String, Error>?
-
-    /// Stop submitting GPU work, now.
-    ///
-    /// Cancels the in-flight generation rather than pausing it: the token stream's producer
-    /// decodes at full speed independent of its consumer (the `AsyncStream` is unbounded), so
-    /// gating on the consumer side would not stop the GPU. Cancellation propagates through
-    /// the stream's `onTermination` into the decode loop, which checks it on every token, so
-    /// GPU work stops within about one token. The interrupted call does not fail: it retries
-    /// from scratch after ``resume()``, which is cheap because generation is bounded at
-    /// `maxTokens` and prompt processing is a fraction of decode.
-    public func suspend() {
-        guard !suspended else { return }
-        suspended = true
-        inFlight?.cancel()
-    }
-
-    /// Allow GPU work again. Interrupted and queued generations proceed.
-    public func resume() {
-        guard suspended else { return }
-        suspended = false
-        let waiters = resumeWaiters
-        resumeWaiters = []
-        for waiter in waiters { waiter.resume() }
-    }
-
-    private func waitWhileSuspended() async {
-        while suspended {
-            await withCheckedContinuation { resumeWaiters.append($0) }
-        }
-    }
+    #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS) || os(Linux) || (os(Windows) && arch(x86_64))
+    private let engine: AntTitle
 
     /// - Parameters:
-    ///   - directory: an MLX model folder with the files ``TitleModel/files`` declares. Nothing is
-    ///     bundled with this package and nothing is downloaded here; point this at a folder you
-    ///     populated.
+    ///   - directory: a folder holding ``TitleModel/antKernels``, the Ant Kernels' file. Nothing is downloaded here.
+    ///     On Apple platforms Metal writes the replies where ``TitleModel/runtimePolicy`` turns it on for this GPU and
+    ///     its self-test holds, and the CPU kernels write them everywhere else and for any text the GPU fails on.
     ///   - maxTokens: two short lines. The cap stops a degenerate run decoding forever, which
     ///     is a real failure mode for a small instruct model given unusual input.
-    public init(directory: URL, maxTokens: Int = 96) async throws {
-        self.model = try await #huggingFaceLoadModelContainer(
-            configuration: ModelConfiguration(directory: directory))
-        self.maxTokens = maxTokens
-        licenseOnLoad(TitleModel.sdkInfo)
+    ///   - computeUnits: `.cpuOnly` keeps every GPU off: the CPU kernels write every card. Every other value lets
+    ///     the runtime policy put the replies on a GPU that passes its self-test. Title has no NPU path, so
+    ///     `.cpuAndNPU` loads as `.all`.
+    public init(directory: URL, maxTokens: Int = 96, computeUnits: ComputeUnits = .all) async throws {
+        let cpuOnly = computeUnits.withoutNPUPath(model: TitleModel.id) == .cpuOnly
+        engine = try AntTitle(path: directory.appendingPathComponent(TitleModel.antKernels).path, maxTokens: maxTokens,
+                              policy: cpuOnly ? .defaultOnly : TitleModel.activeRuntimePolicy)
     }
 
     /// A title and description for any passage of text.
     public func describe(_ text: String) async throws -> Card {
         licenseOnRun(TitleModel.sdkInfo, deviceId: InferenceContext.deviceId)
-        return Self.parse(try await generate(
-            Self.prompt.replacingOccurrences(of: "{clip}", with: text)))
+        return try engine.describe(text)
     }
 
     /// A card for one clip.
@@ -148,68 +114,33 @@ public actor Titles {
     /// Returns a parallel array rather than mutating `Clip`, so `Clips` stays unaware that this
     /// module exists. Zip them if you want pairs.
     ///
-    /// Sequential on purpose. Decode is already GPU-bound, so overlapping generations contend
-    /// for the same device rather than adding throughput, and on a phone it adds thermal
-    /// pressure that shows up as throttling partway through a long video.
+    /// Sequential on purpose: each card already uses every core or the whole GPU it is given, and
+    /// on a phone overlapping them adds thermal pressure that shows up as throttling partway
+    /// through a long video.
     public func cards(for clips: [Clip]) async throws -> [Card] {
         var out: [Card] = []
         out.reserveCapacity(clips.count)
-        for clip in clips {
-            out.append(try await card(for: clip))
-        }
+        for clip in clips { out.append(try await card(for: clip)) }
         return out
     }
 
-    private func generate(_ prompt: String) async throws -> String {
-        while true {
-            await waitWhileSuspended()
-            try Task.checkCancellation()
-
-            // Unstructured so `suspend()` can cancel it without cancelling the caller.
-            // Inherits this actor's isolation, so `decode` stays serialized.
-            let attempt = Task { try await self.decode(prompt) }
-            inFlight = attempt
-            defer { inFlight = nil }
-
-            do {
-                return try await withTaskCancellationHandler {
-                    try await attempt.value
-                } onCancel: {
-                    attempt.cancel()
-                }
-            } catch is CancellationError {
-                // Suspension cancelled it: wait out the background stint and retry.
-                // Anything else means the caller was cancelled.
-                guard suspended else { throw CancellationError() }
-            }
-        }
+    #if canImport(Metal) && !DAL_ANT_NATIVE
+    /// Stop submitting GPU work: call it before the app enters the background, where iOS refuses
+    /// GPU work. Cards written meanwhile run on the CPU kernels. A card the GPU is writing when iOS
+    /// refuses its work is written again on the CPU kernels, so the call doesn't fail. Returns without waiting for a
+    /// card in progress: that card stops submitting GPU work at its next submission and finishes on the CPU kernels.
+    public nonisolated func suspend() async {
+        engine.allowGPU(false)
     }
 
-    private func decode(_ prompt: String) async throws -> String {
-        try await model.perform { context in
-            let input = try await context.processor.prepare(
-                input: UserInput(messages: [["role": "user", "content": prompt]]))
-            // The AsyncStream `generate`: the callback variants are deprecated.
-            // `GenerateParameters.maxTokens` stops the iterator itself.
-            var text = ""
-            let stream = try MLXLMCommon.generate(
-                input: input,
-                parameters: GenerateParameters(
-                    maxTokens: self.maxTokens,
-                    temperature: 0.0    // deterministic cards
-                ),
-                context: context
-            )
-            for await generation in stream {
-                if case let .chunk(chunk) = generation {
-                    text += chunk
-                }
-            }
-            // A cancelled run ends the stream early with partial text; that is not a card.
-            try Task.checkCancellation()
-            return text
-        }
+    /// Tests: the engine, to hold a card mid-reply.
+    var engineForTests: AntTitle { engine }
+
+    /// Allow GPU work again: later cards run on Metal where it serves.
+    public nonisolated func resume() async {
+        engine.allowGPU(true)
     }
+    #endif
     #endif
 
     /// Pull TITLE/DESC out of the reply.
@@ -238,7 +169,7 @@ public actor Titles {
     }
 
     private static func trimCardWhitespace(_ line: Substring) -> String {
-        #if os(Android)
+        #if os(Android) || os(WASI)
         // FoundationEssentials has no CharacterSet trimming. Use the scalar
         // categories in CharacterSet.whitespaces without pulling in ICU.
         var scalars = line.unicodeScalars[...]

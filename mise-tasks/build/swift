@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Build each model's Swift target for this host (Core ML on Apple, LiteRT on Linux and Windows)"
+#MISE description="Build each model's Swift target for this host (Core ML on Apple, the Ant Kernels on Linux and Windows)"
 #MISE dir="{{config_root}}"
 #MISE tools={swift={version="{{ vars.swift }}", os=["linux"]}}
 #USAGE arg "<model>" help="Model to build, or 'all'" default="all"
@@ -20,14 +20,6 @@ if [ -n "$universal" ]; then
 fi
 dal_require_swift_packages
 
-dal_vendor_litert
-# Sets `litert_flags`: -L on Linux, /LIBPATH: on Windows, empty on Apple.
-eval "$(dal_litert_link_flags)"
-# ONNX Runtime is Windows-only (the NPU execution providers live there);
-# `onnx_flags` is empty everywhere else.
-dal_vendor_onnxruntime
-eval "$(dal_onnxruntime_link_flags)"
-
 # `all` is one parallel whole-package build with
 # `--explicit-target-dependency-import-check error`, which catches a model
 # importing a module it never declared (in a shared scratch path, per-target
@@ -39,21 +31,9 @@ if [ "${usage_model:-all}" = all ]; then
     if [ "$(dal_host_os)" = darwin ]; then
         swift build --scratch-path "$scratch" -c release ${arch_flags[@]+"${arch_flags[@]}"} \
             --explicit-target-dependency-import-check error
-        # `Title` is MLX and its generation half only compiles behind the `MLX`
-        # package trait (see Package.swift), so the build above only covered its
-        # stub. Its own scratch path: flipping the trait on and off in
-        # .build-host re-resolves the graph twice per run (MLX pulls
-        # swift-syntax macro plugins), invalidating every shared target. Same
-        # reasoning as .build-xet below. MLX has no x86_64 port, so a universal
-        # build stops at Title's stub.
-        if [ -z "$universal" ]; then
-            echo "== Title (MLX trait) =="
-            swift build --scratch-path .build-mlx -c release --traits MLX --target Title
-        fi
     else
-        # MLX has no Linux or Windows port; `Title` is only its stub here.
         swift build --scratch-path .build-host -c release \
-            --explicit-target-dependency-import-check error ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
+            --explicit-target-dependency-import-check error
     fi
 else
 for model in $(dal_select "$usage_model"); do
@@ -62,18 +42,9 @@ for model in $(dal_select "$usage_model"); do
     # `--target`, not `--product`: the model libraries are automatic products,
     # which SwiftPM refuses to select and then silently builds everything.
     if [ "$(dal_host_os)" = darwin ]; then
-        # Title's MLX trait gets its own scratch path, see the comment above.
-        model_scratch=$scratch
-        traits=()
-        if [ "$product" = Title ] && [ -z "$universal" ]; then traits=(--traits MLX); model_scratch=.build-mlx; fi
-        # `${traits[@]+...}`: bash 3.2 + `set -u` treats expanding an empty
-        # array as an unbound variable; this expands to nothing instead.
-        swift build --scratch-path "$model_scratch" -c release ${arch_flags[@]+"${arch_flags[@]}"} \
-            ${traits[@]+"${traits[@]}"} --target "$product"
+        swift build --scratch-path "$scratch" -c release ${arch_flags[@]+"${arch_flags[@]}"} --target "$product"
     else
-        # MLX has no Linux or Windows port; `Title` never enters the graph here.
-        [ "$product" = Title ] && { echo "skip: MLX is Apple-only"; continue; }
-        swift build --scratch-path .build-host -c release --target "$product" ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
+        swift build --scratch-path .build-host -c release --target "$product"
     fi
 done
 fi

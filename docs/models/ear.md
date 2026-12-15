@@ -9,12 +9,12 @@ On-device spoken language identification across 102 languages.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 102 |
-| **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/ear/tree/v0.2.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/ear/tree/v0.2.1) |
 <!-- model:end -->
 
 Detect the spoken language of a recording with Ear before you transcribe it, so you run the right transcription model. Ear works on 5-30s of speech and takes 7.6ms on a MacBook Pro, entirely on the device.
 
-Ear is a spoken language identification model for 102 languages. Ear gives each language a confidence score. When the top two are too close to call, Ear flags the answer as unreliable. You can then ask the user or fall back to a general model instead of transcribing in the wrong language. The model is 5.0MB as Core ML for Apple platforms and 10.7MB as LiteRT for Android, Linux, Windows and Node.
+Ear is a spoken language identification model for 102 languages. Ear gives each language a confidence score. When the top two are too close to call, Ear flags the answer as unreliable. You can then ask the user or fall back to a general model instead of transcribing in the wrong language. The SDK downloads 14MB of weights and builds the Core ML detector on Apple platforms.
 
 <!-- model-install:start -->
 ## Install
@@ -22,7 +22,7 @@ Ear is a spoken language identification model for 102 languages. Ear gives each 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Ear` product to your target.
@@ -30,15 +30,14 @@ Then add the `Ear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:ear")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/ear @litertjs/core   # browser
-npm i @desert-ant-labs/ear                  # Node, prebuilt native core
+npm i @desert-ant-labs/ear
 ```
 <!-- model-install:end -->
 
@@ -80,7 +79,7 @@ ear.close()
 
 ### JavaScript
 
-The default import is the browser build, which runs on WebAssembly and LiteRT.js. For inference in Node, import the `/native` subpath, which runs a prebuilt native core.
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```js
 import { Ear } from "@desert-ant-labs/ear";           // browser
@@ -137,8 +136,7 @@ Most recordings aren't speech from start to end, so Ear doesn't analyze the whol
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `ear.mlmodelc` | Core ML, 6-bit weights, compiled | 5.0MB | The detector for iOS, macOS, tvOS and visionOS |
-| `ear.tflite` | LiteRT, int8 | 10.7MB | The detector for Android, Linux, Windows, Node and the web |
+| `ant/ear.antk` | Ant Kernels, fp16 | 14.0MB | Weights for the Core ML build and the detector on Android, Linux, Windows, the browser and Node on Linux |
 | `ear_meta.json` | JSON | 2.2kB | The front end's geometry and the tensor names per runtime |
 | `languages.json` | JSON | 0.6kB | The language codes, in output order |
 | `mel_filters.f32` | Binary table | 64kB | The mel filterbank, 80 by 201, little-endian |
@@ -204,12 +202,14 @@ Ear covers 102 languages, from Afrikaans to Zulu, listed in output order in `lan
 
 ## Performance
 
-**7.6ms per clip on the Apple Neural Engine.** One 30s clip, after warm-up, median.
+We measured median latency on one 30s clip after warm-up. These measurements use reference builds. The SDK downloads 14MB of fp16 weights.
 
 | Build | Device | Compute | Size | Latency |
 |---|---|---|---:|---:|
 | Core ML, 6-bit weights | MacBook Pro, M5 Pro, macOS 26 | Apple Neural Engine, 100% resident | 5.0MB | 7.6ms |
 | LiteRT, int8 | MacBook Pro, M5 Pro, macOS 26 | CPU, 4 threads | 10.7MB | 26.8ms |
+
+The LiteRT row times `ear.tflite`. Outside Apple platforms, the SDK runs `ant/ear.antk` instead.
 
 ## Limitations
 

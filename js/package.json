@@ -1,7 +1,7 @@
 {
   "name": "@desert-ant-labs/core",
-  "version": "6.1.0",
-  "description": "Shared JavaScript runtime for Desert Ant Labs on-device model SDKs: the LiteRT.js host session, the koffi native loader, and the FFI buffer reader that the per-model node packages build on.",
+  "version": "7.0.0",
+  "description": "Shared JavaScript runtime for Desert Ant Labs on-device model SDKs: the Ant Kernels browser bridge, the koffi native loader, and the FFI buffer reader that the per-model node packages build on.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
   "homepage": "https://github.com/Desert-Ant-Labs/desert-ant-core",
@@ -12,7 +12,6 @@
   },
   "keywords": [
     "on-device",
-    "litert",
     "wasm",
     "koffi",
     "ffi",
@@ -34,9 +33,13 @@
       "types": "./node.d.ts",
       "default": "./node.js"
     },
-    "./platform-node": {
-      "types": "./platform-node.d.ts",
-      "default": "./platform-node.js"
+    "./base": {
+      "types": "./base.d.ts",
+      "default": "./base.js"
+    },
+    "./usage-store": {
+      "types": "./usage-store.d.ts",
+      "default": "./usage-store.js"
     },
     "./audio": {
       "types": "./audio.d.ts",
@@ -52,8 +55,10 @@
     "index.d.ts",
     "node.js",
     "node.d.ts",
-    "platform-node.js",
-    "platform-node.d.ts",
+    "base.js",
+    "base.d.ts",
+    "usage-store.js",
+    "usage-store.d.ts",
     "audio.js",
     "audio.d.ts",
     "audio-node.js",
@@ -68,18 +73,11 @@
     "test:bundles": "node test/bundle/run.mjs"
   },
   "peerDependencies": {
-    "@litertjs/core": "2.6.0",
     "koffi": ">=2.16.3 <3 || >=3.2.0"
   },
   "peerDependenciesMeta": {
-    "@litertjs/core": {
-      "optional": true
-    },
     "koffi": {
       "optional": true
     }
-  },
-  "devDependencies": {
-    "@litertjs/core": "2.6.0"
   }
 }

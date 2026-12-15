@@ -5,7 +5,8 @@ import DesertAnt
 final class Model: @unchecked Sendable {
     private let session: any InferenceSession
     private let tokenizer: Tokenizer
-    private let table: Table
+    /// The shared table the embeddings come from; nil for a graph that takes ids and holds its own (the Ant Kernels').
+    private let table: Table?
     let meta: Meta
     /// The heads in the graph's output order.
     let heads: [Label]
@@ -30,11 +31,15 @@ final class Model: @unchecked Sendable {
             throw ToxicError.invalidModel("the tokenizer and the meta disagree on the window or the special ids")
         }
         self.tokenizer = tokenizer
-        guard let table = Table(bytes: assets.table) else { throw ToxicError.resourceMissing }
-        guard let info = meta.table, table.rows == info.rows, table.cols == info.cols else {
-            throw ToxicError.invalidModel("the table and the meta disagree on its shape")
+        if let bytes = assets.table {
+            guard let table = Table(bytes: bytes) else { throw ToxicError.resourceMissing }
+            guard let info = meta.table, table.rows == info.rows, table.cols == info.cols else {
+                throw ToxicError.invalidModel("the table and the meta disagree on its shape")
+            }
+            self.table = table
+        } else {
+            table = nil
         }
-        self.table = table
         heads = try meta.output.heads.map { name in
             guard let label = Label(rawValue: name) else { throw ToxicError.invalidModel("unknown head \(name)") }
             return label
@@ -69,8 +74,8 @@ final class Model: @unchecked Sendable {
     }
 
     /// The graph on one window: `ids` is bos, the pieces and eos, at most the window long; padded here with the
-    /// pad id, every id's row looked up from the table and fed as the graph's embeddings. The tensors go in as
-    /// float32; a session whose graph takes float16 converts them.
+    /// pad id. With the shared table, every id's row is looked up and fed as the graph's embeddings, float32 (a
+    /// session whose graph takes float16 converts them); the Ant Kernels' file takes the ids and an int32 mask itself.
     func probabilities(ofWindow ids: [Int32]) async throws -> [Double] {
         guard ids.count >= 2, ids.count <= window else { throw ToxicError.predictionFailed("a window of \(ids.count) ids") }
         var padded = [Int32](repeating: tokenizer.padID, count: window)
@@ -79,10 +84,14 @@ final class Model: @unchecked Sendable {
             padded[k] = id
             mask[k] = 1
         }
-        let out = try await session.run(
-            inputs: [embeddings: Tensor(float32: table.rows(of: padded), shape: [1, window, table.cols]),
-                     attentionMask: Tensor(float32: mask, shape: [1, window])],
-            outputs: [output])
+        let inputs: [String: Tensor]
+        if let table {
+            inputs = [embeddings: Tensor(float32: table.rows(of: padded), shape: [1, window, table.cols]),
+                      attentionMask: Tensor(float32: mask, shape: [1, window])]
+        } else {
+            inputs = [Self.antIDs: Tensor(int32: padded, shape: [1, window]), Self.antMask: Tensor(int32: mask.map { Int32($0) }, shape: [1, window])]
+        }
+        let out = try await session.run(inputs: inputs, outputs: [output])
         guard let values = out.first?.float32Values, values.count == heads.count, values.allSatisfy(\.isFinite) else {
             throw ToxicError.predictionFailed("the graph returned no probabilities")
         }
@@ -92,6 +101,9 @@ final class Model: @unchecked Sendable {
     /// The model's one window for `text`, as the training transform encodes it; for the tests.
     func encode(_ text: String) -> [Int32] { tokenizer.encode(text) }
 
-    /// One row of the table; for the tests.
-    func row(_ id: Int32) -> [Float] { table.rows(of: [id]) }
+    /// One row of the shared table, or nil where the graph holds its own; for the tests.
+    func row(_ id: Int32) -> [Float]? { table?.rows(of: [id]) }
+
+    /// The Ant Kernels' text inputs.
+    static let antIDs = "ids", antMask = "mask"
 }

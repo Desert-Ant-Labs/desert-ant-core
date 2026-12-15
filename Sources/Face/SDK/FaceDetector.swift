@@ -21,20 +21,23 @@ public final class FaceDetector: @unchecked Sendable {
     /// folder as ``Face``'s. If the folder already holds them, the detector uses
     /// them offline; otherwise it downloads them into the folder. With no
     /// `directory`, it uses a managed cache.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// On Apple platforms, use a writable folder for the Core ML program.
+    ///
+    /// `computeUnits` is the hardware the detector may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     @_spi(FaceBindings)
-    public init(directory: String?, cacheRoot: String?) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
         model = LoadedModel([FaceModel.detectorFiles], directory: directory, cacheRoot: cacheRoot) { files in
-            try await FaceRuntime.load(detector: files[0], embedder: nil)
+            try await FaceRuntime.load(detector: files[0], embedder: nil, computeUnits: computeUnits)
         }
     }
 
     @_spi(FaceBindings)
-    public init(detect: any InferenceSession) {
-        model = LoadedModel { FaceRuntime(detector: detect, embedder: nil) }
+    public init(detect: any InferenceSession, antKernels: Bool = false) {
+        model = LoadedModel { FaceRuntime(detector: detect, embedder: nil, antKernels: antKernels) }
     }
 
     /// Whether the detector is available with no network.

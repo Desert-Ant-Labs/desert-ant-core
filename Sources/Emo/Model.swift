@@ -6,6 +6,8 @@ final class Model: @unchecked Sendable {
     private let session: any InferenceSession
     private let meta: EmoMeta
     private let sem: SemTokenizer
+    /// The session is the Ant Kernels' text file, which names the token window `ids` and `mask`.
+    private let antKernels: Bool
 
     init(assets: ModelAssets) throws {
         session = assets.session
@@ -14,6 +16,7 @@ final class Model: @unchecked Sendable {
             throw EmoError.modelNotFound
         }
         self.sem = sem
+        antKernels = session.inputWidth("ids") != nil
     }
 
     /// Suggest emojis for a phrase, most likely first. Empty input returns `[]`.
@@ -29,7 +32,8 @@ final class Model: @unchecked Sendable {
             .map { EmoSuggestion(emoji: $0.0.applyingSkinTone(skinTone), confidence: $0.1) }
     }
 
-    /// The Core ML and LiteRT exports share this exact signature.
+    /// The Core ML export reads the tokens as `sem_ids` and a float `sem_mask`; the Ant Kernels' file takes the same
+    /// windows, its tokens as `ids` and an int32 `mask`.
     private func probabilities(_ text: String) async throws -> [Float] {
         let fmax = meta.fmax
         let smax = meta.smax
@@ -63,16 +67,20 @@ final class Model: @unchecked Sendable {
             for s in ids.indices { semIDs[s] = ids[s]; semMask[s] = 1 }
         }
 
-        let output = try await session.run(
-            inputs: [
-                "ngram_buckets": Tensor(int32: ngBuckets, shape: [1, fmax, kh]),
-                "ngram_signs": Tensor(float32: ngSigns, shape: [1, fmax, kh]),
-                "ngram_importance": Tensor(int32: ngImportance, shape: [1, fmax]),
-                "ngram_count": Tensor(float32: [Float(max(nf, 1))], shape: [1, 1]),
-                "sem_ids": Tensor(int32: semIDs, shape: [1, smax]),
-                "sem_mask": Tensor(float32: semMask, shape: [1, smax]),
-            ],
-            outputs: ["probabilities"])[0]
+        var inputs: [String: Tensor] = [
+            "ngram_buckets": Tensor(int32: ngBuckets, shape: [1, fmax, kh]),
+            "ngram_signs": Tensor(float32: ngSigns, shape: [1, fmax, kh]),
+            "ngram_importance": Tensor(int32: ngImportance, shape: [1, fmax]),
+            "ngram_count": Tensor(float32: [Float(max(nf, 1))], shape: [1, 1]),
+        ]
+        if antKernels {
+            inputs["ids"] = Tensor(int32: semIDs, shape: [1, smax])
+            inputs["mask"] = Tensor(int32: semMask.map { Int32($0) }, shape: [1, smax])
+        } else {
+            inputs["sem_ids"] = Tensor(int32: semIDs, shape: [1, smax])
+            inputs["sem_mask"] = Tensor(float32: semMask, shape: [1, smax])
+        }
+        let output = try await session.run(inputs: inputs, outputs: ["probabilities"])[0]
         guard let probs = output.float32Values, !probs.isEmpty else {
             throw EmoError.predictionFailed
         }

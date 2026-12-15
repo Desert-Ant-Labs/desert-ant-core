@@ -17,18 +17,18 @@ import Darwin
 
 /// A heap-allocated mutex with stable storage, safe to share across threads.
 /// `lock`/`unlock` mirror the pthread call shape so call sites stay unchanged.
-final class PlatformMutex: @unchecked Sendable {
+package final class PlatformMutex: @unchecked Sendable {
     #if os(Windows)
     private var mutex = SRWLOCK()
-    init() { InitializeSRWLock(&mutex) }
-    func lock() { AcquireSRWLockExclusive(&mutex) }
-    func unlock() { ReleaseSRWLockExclusive(&mutex) }
+    package init() { InitializeSRWLock(&mutex) }
+    package func lock() { AcquireSRWLockExclusive(&mutex) }
+    package func unlock() { ReleaseSRWLockExclusive(&mutex) }
     #else
     private var mutex = pthread_mutex_t()
-    init() { pthread_mutex_init(&mutex, nil) }
+    package init() { pthread_mutex_init(&mutex, nil) }
     deinit { pthread_mutex_destroy(&mutex) }
-    func lock() { pthread_mutex_lock(&mutex) }
-    func unlock() { pthread_mutex_unlock(&mutex) }
+    package func lock() { pthread_mutex_lock(&mutex) }
+    package func unlock() { pthread_mutex_unlock(&mutex) }
     #endif
 }
 #endif

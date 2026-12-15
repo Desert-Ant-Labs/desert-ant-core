@@ -46,6 +46,21 @@ struct BenchTests {
         print("FACE_BENCH {\(rows.joined(separator: ","))}")
     }
 
+    /// A photo through `Face` on Core ML costs no more than it was allowed on an idle Apple M4 (250ms), counted in a
+    /// reference workload timed beside it (RelativeTiming, 14ms there). Machine load and the chip still move the ratio
+    /// (an M1 gives 28), so it runs here, opt-in, and not in every CI run.
+    @Test func throughputOnThisMachine() async throws {
+        let face = FaceTests.makeFace()
+        let image = try FaceTests.photo("group")
+        _ = try await face.faces(in: image)
+        let cost = try await RelativeTiming.cost { _ = try await face.faces(in: image) }
+        print("Face: \(String(format: "%.1f", cost.best * 1000)) ms per 900 x 420 photo with two faces, "
+              + "\(String(format: "%.1f", cost.ratio)) reference workloads")
+#if canImport(CoreML)
+        #expect(cost.ratio < 18)
+#endif
+    }
+
     static func ms(since start: Date) -> String { String(format: "%.1f", Date().timeIntervalSince(start) * 1000) }
 
     /// Median milliseconds of `n` runs, after two warm-up runs.

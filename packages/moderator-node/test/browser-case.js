@@ -1,14 +1,19 @@
 // Moderator's case for the browser inference harness (js/test/browser/run.mjs).
 //
 // `run` executes inside headless Chromium against the real browser entry: the
-// Swift -> WebAssembly core plus LiteRT.js on moderator.tflite, downloaded from
-// the Hub at the pinned revision exactly as a consumer's first page load does.
+// Ant Kernels' WebAssembly core in @desert-ant-labs/ant-web's worker, on
+// ant/moderator.antk downloaded from the Hub at the pinned revision exactly as a
+// consumer's first page load does.
 // It feeds images in every form a page has them (raw pixels, ImageData, <img>,
 // <canvas>, ImageBitmap, Blob), exercises every option and error path, and times
 // each quality. The runs that only prove two inputs or options score the same
 // use quality "fast": the equality holds per quality, and the golden runs
 // already cover the expensive ones. The positive fixture is a public-domain painting fetched from
 // Wikimedia, never committed. `check` runs in Node on what `run` returns.
+
+/** Runs the license outage pair for the Ant Kernels' runtime, ant-web (see run.mjs's top comment): the license
+ *  client runs in ant-web's worker there, with the page's endpoint and store handed to it. */
+export const checksLicense = true;
 
 const RESOURCES = "/Tests/ModeratorTests/Resources/";
 const QUALITIES = ["fast", "balanced", "accurate"];
@@ -56,11 +61,11 @@ async function timed(fn) {
   return { value, ms: Math.round(performance.now() - t) };
 }
 
-export async function run({ Moderator }, { litert, litertWasmDir }) {
+export async function run({ Moderator }) {
   const golden = await (await fetch(RESOURCES + "moderator_golden.json")).json();
-  // The browser loads moderator.tflite, so it compares against the LiteRT file's own outputs when the golden has them.
-  const expected = golden.litert ?? golden;
-  const load = await timed(() => Moderator.load({ litert, litertWasmDir }));
+  // The browser runs the Ant Kernels' file, whose wasm kernels give the dot product lane's scores.
+  const expected = golden.antKernels.dotprod;
+  const load = await timed(() => Moderator.load());
   const moderator = load.value;
   const out = { loadMs: load.ms, isDownloaded: moderator.isDownloaded(), golden: {}, timings: {} };
   try {
@@ -112,6 +117,7 @@ export async function run({ Moderator }, { litert, litertWasmDir }) {
       badPolicy: await rejects(moderator.analyze(syn, { policy: "nope" })),
       badQuality: await rejects(moderator.analyze(syn, { quality: "nope" })),
     };
+    out.legacyOption = await rejects(Moderator.load({ accelerator: "webgpu" }));
     out.api = {
       withCallGroup: typeof moderator.withCallGroup,
       flushLicenses: typeof moderator.flushLicenses,
@@ -137,14 +143,14 @@ export function check(r) {
   // Not asserted: the browser keeps models in storage that only answers
   // asynchronously, so isDownloaded() reads false there for every model, Shapes too.
   if (typeof r.isDownloaded !== "boolean") fail("isDownloaded() is not a boolean");
-  // 0.03, not the 0.02 of the native suites: LiteRT.js's wasm kernels land up
-  // to 0.019 from the fp32 reference on these images, and the int8 file drifts
-  // up to 0.04 (p99, per image) on a wider set, so 0.02 would flake on a runtime
-  // update rather than on a regression.
+  // Raw pixels reach the kernels as they are, so the scores are the native
+  // dot product lane's to 1.2e-7, the Swift suite's antTolerance. The <img> goes through
+  // the browser's JPEG decoder, which differs slightly from the native one.
   for (const q of QUALITIES) {
-    close(r.synthetic[q], r.golden[`synthetic_${q}`], 0.03, `synthetic_${q}`);
+    close(r.synthetic[q], r.golden[`synthetic_${q}`], 1.2e-7, `synthetic_${q}`);
     close(r[`sfw_${q}`], r.golden[`sfw_${q}`], 0.03, `sfw_${q}`);
   }
+  if (r.legacyOption !== "TypeError") fail(`a LiteRT.js option was not refused: ${r.legacyOption}`);
   if (!r.rgbaMatchesRgb) fail("RGBA and RGB inputs scored differently");
 
   const inputs = Object.entries(r.sfwInputs);

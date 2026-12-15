@@ -2,15 +2,16 @@
 
 On-device NSFW image detection for JavaScript that runs in the browser and in Node. Moderator scores an image from 0 to 1 for nudity or sexual activity, tuned to pass swimwear and lingerie while flagging nude and sexual content. Images stay local.
 
-Two entries share one `Moderator` API:
+The package has two entries with the same `Moderator` API:
 
-- **`@desert-ant-labs/moderator`** (default): a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference, for the **browser**. Safe to import during server-side rendering; `Moderator.load()` runs inference only in a browser or Web Worker.
-- **`@desert-ant-labs/moderator/native`**: a prebuilt native core, Core ML on macOS and LiteRT on Linux, for **server-side inference** in Node. Import it from server-only code.
+- `@desert-ant-labs/moderator`, the default entry, runs Moderator in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Moderator.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/moderator/native` runs Moderator in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-npm i @desert-ant-labs/moderator @litertjs/core   # browser
-npm i @desert-ant-labs/moderator                  # Node, prebuilt native core
+npm i @desert-ant-labs/moderator
 ```
+
+Moderator needs WebAssembly SIMD128 and module workers: Chrome and Edge 91+, Firefox 114+, Safari 16.4+. In a browser without them, `Moderator.load()` throws an `AntError` with the code `unsupported`.
 
 ```js
 import { Moderator } from "@desert-ant-labs/moderator";
@@ -42,7 +43,9 @@ const result = await moderator.analyze({ data, width: info.width, height: info.h
 
 ## Loading the model
 
-`Moderator.load()` downloads the model from Hugging Face ([`desert-ant-labs/moderator`](https://huggingface.co/desert-ant-labs/moderator)) at the SDK's pinned tag, verifies it, and caches it. Pass `directory` (Node) or `modelBaseUrl` (browser) to use files you host yourself, and `onProgress` for download progress. The browser build also takes `litert`, `litertWasmDir`, and `accelerator` (`"wasm"`, `"webgpu"`, or `"webnn"`).
+`Moderator.load()` downloads the model from Hugging Face ([`desert-ant-labs/moderator`](https://huggingface.co/desert-ant-labs/moderator)) at the SDK's pinned tag, checks it against its pinned sha256, and caches it (in the browser, in the origin's private storage). Pass `directory` (Node) or `modelBaseUrl` (browser) to use files you host yourself, and `onProgress` for download progress.
+
+In the browser, Moderator runs on one thread unless the page is cross-origin isolated (served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`), which gives it the device's measured best thread count. `threads` sets it yourself. If your bundler moves the package's files, serve a copy of `@desert-ant-labs/ant-web`'s directory and pass its URL as `assetsUrl`.
 
 <!-- license:start -->
 ## License

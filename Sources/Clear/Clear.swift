@@ -7,11 +7,12 @@ import AudioIO
 
 /// On-device speech enhancement: denoise, dereverb, and loudness-normalize a
 /// noisy recording to a podcast-ready 48 kHz mono file. DeepFilterNet3 under the
-/// hood, running on Core ML (Apple), LiteRT (Android/Linux), or the JS
-/// host (web) through desert-ant-core, with the DSP shared across all platforms.
+/// hood, running on Core ML on Apple and on the Ant Kernels on Android, Linux
+/// and Windows, with the DSP shared across all platforms. The browser runs the
+/// same Ant Kernels file through `@desert-ant-labs/ant-web`.
 ///
 /// ```swift
-/// let clear = try Clear(modelPath: "clear-studio.tflite")  // or download via Clear()
+/// let clear = try Clear(modelPath: "clear-studio.antk")  // or download via Clear()
 /// let out = try await clear.enhance(path: "in.wav", to: "out.wav")
 /// ```
 public final class Clear: @unchecked Sendable {
@@ -140,9 +141,8 @@ public final class Clear: @unchecked Sendable {
         /// when nothing was downloaded (a local `modelPath`, explicit assets,
         /// or a self-hosted wasm model).
         public let modelRevision: String?
-        /// Which runtime ran the model: Core AI on iOS 27 and macOS 27 when
-        /// the asset loaded, Core ML otherwise on Apple, LiteRT elsewhere. Nil
-        /// when a wasm host supplied the session.
+        /// Core ML on Apple platforms and the Ant Kernels elsewhere. An app can also supply
+        /// a local model. The value is nil when the app supplies a session.
         public let modelRuntime: ModelRuntime?
         /// Per-stage breakdown of this pass. See ``Clear/PhaseTimings``.
         public var phaseTimings = PhaseTimings()
@@ -212,29 +212,17 @@ public final class Clear: @unchecked Sendable {
 
     /// Model sessions to spread chunks over.
     ///
-    /// A LiteRT run holds its session for the duration, so more than one core
-    /// means more than one session. Core ML overlaps requests on a single
-    /// session instead. `ParallelRuns` decides which; this only sets how many
-    /// sessions it gets.
-    static var sessionPoolSize: Int {
-        #if canImport(CoreML) || os(WASI)
-        return 1          // Core ML overlaps on one; LiteRT.js is already threaded
-        #elseif os(Android)
-        return 2   // cap memory on mobile (about twice the model size)
-        #else
-        return max(1, min(ProcessInfo.processInfo.activeProcessorCount, 4))   // Linux/Windows desktop/server
-        #endif
-    }
+    /// One everywhere: Core ML overlaps requests on a single session, and the
+    /// Ant Kernels' session spreads each batch of chunks over the CPU itself.
+    static var sessionPoolSize: Int { 1 }
 
-    /// `computeUnits` selects the Core ML compute units on Apple. On LiteRT,
-    /// `.cpuOnly` keeps the model off the GPU, and Android always runs it on the
-    /// CPU. The JS backend ignores it. Default `.all`, letting Core ML place the
-    /// ANE-optimized graph on the Neural Engine. Pass `.cpuOnly` only when a
-    /// deployment needs an explicit CPU fallback.
+    /// On Apple platforms, Clear uses Core ML's `.all` by default. If the program
+    /// fails to open, Clear retries on the CPU. See ``ComputeUnits`` for other options.
+    /// The Ant Kernels on Android, Linux and Windows and the JS backend ignore `computeUnits`.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
+    /// For offline use, pass a `directory` containing the model files.
+    /// On Apple platforms, use a writable folder so the SDK can save the
+    /// Core ML program there.
     ///
     /// `revision` pins a specific published model version (a Hub tag like
     /// `v0.2.0`, a branch, or a commit hash) instead of the revision this SDK
@@ -242,7 +230,7 @@ public final class Clear: @unchecked Sendable {
     /// separately, so switching versions never clobbers another's files.
     public convenience init(directory: String? = nil, variant: ModelVariant = .default,
                             revision: String? = nil,
-                            computeUnits: ComputeUnits = .all) {
+                            computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, variant: variant,
                   revision: .exact(revision ?? ClearModel.revision),
                   computeUnits: computeUnits)
@@ -257,7 +245,7 @@ public final class Clear: @unchecked Sendable {
     /// ``Result/modelRevision``.
     public convenience init(directory: String? = nil, variant: ModelVariant = .default,
                             revision: RevisionRequirement,
-                            computeUnits: ComputeUnits = .all) {
+                            computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, variant: variant, revision: revision,
                   computeUnits: computeUnits)
     }
@@ -270,12 +258,15 @@ public final class Clear: @unchecked Sendable {
     public init(directory: String?, cacheRoot: String?,
                 variant: ModelVariant = .default,
                 revision requirement: RevisionRequirement = .exact(ClearModel.revision),
-                computeUnits: ComputeUnits = .all) {
+                computeUnits: ComputeUnits? = nil) {
         // A variant is its own slice of the model repo, so the loader resolves
         // that distribution rather than the catalog entry's default one; the
         // requirement decides the revision (for ranges, at load time).
         self.variant = variant
         self.revisionRequirement = requirement
+        #if os(WASI)
+        model = LoadedModel { throw ClearError.unsupported(ClearError.noBrowserRuntime) }
+        #else
         let base = variant.distribution(revision: ClearModel.revision)
         model = LoadedModel(
             resolve: { await base.resolving(requirement, cacheRoot: cacheRoot) },
@@ -290,12 +281,13 @@ public final class Clear: @unchecked Sendable {
                         .isAvailable(cacheDirectory: directory, cacheRoot: cacheRoot)
                 }
             },
-            directory: directory, cacheRoot: cacheRoot) { files, distribution in
+            directory: directory, cacheRoot: cacheRoot, refusal: ClearModel.refusal) { files, distribution in
             try await .clear(files: files, variant: variant, revision: distribution.revision,
                              runtime: distribution.runtime(of: files),
                              computeUnits: computeUnits,
                              concurrency: Clear.sessionPoolSize)
         }
+        #endif
     }
 
     /// Creates an enhancer from explicitly provided assets (the Android/JNI and
@@ -307,7 +299,7 @@ public final class Clear: @unchecked Sendable {
         model = LoadedModel { assets }
     }
 
-    /// Load a local model file directly (a `.mlmodelc` on Apple, a `.tflite`
+    /// Load a local model file directly (a `.mlmodelc` on Apple, an `.antk`
     /// elsewhere), skipping the store entirely. For tests and custom
     /// deployments; apps point `directory` at their files instead.
     ///
@@ -435,7 +427,7 @@ public final class Clear: @unchecked Sendable {
         }
         phases.decodeResampleSec = elapsedSeconds(since: mark)
 
-        let enhancer = ClearEnhancer(sessions: assets.sessions)
+        let enhancer = ClearEnhancer(sessions: assets.sessions, chunkBatch: assets.chunkBatch)
         let s = Float(options.strength.value)
         var stages = ClearEnhancer.StageTimings()
         var out = [[Float]]()
@@ -589,23 +581,29 @@ public enum ClearError: MessageError, Sendable {
     case inferenceFailed(String)
     /// A model resource could not be found.
     case modelMissing(String)
+    /// Clear can't run on this device: its CPU or platform has no runtime for the model (the browser until its Ant
+    /// Kernels build), the model file didn't load, or the network computed a value that isn't finite.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .inferenceFailed(let detail): "On-device speech enhancement failed: \(detail)."
         case .modelMissing(let name): "A Clear model resource was not found: \(name)."
+        case .unsupported(let detail): "Clear can't run on this device: \(detail)."
         }
     }
+
+    /// What a WebAssembly core built without `DAL_WASM_ANT` reports. The browser build runs Clear through ant-web.
+    @_spi(ClearBindings) public static let noBrowserRuntime = "the browser has no Clear runtime yet"
 }
 
 #if os(WASI)
 public extension Clear {
-    /// Build from a JS host inference session (the wasm entry point). The host
-    /// (a LiteRT.js session, supplied to the module at instantiation) must have
-    /// compiled the model first.
+    /// The wasm entry point of a core built without the Ant Kernels, which has no
+    /// Clear runtime, so this is ``ClearError/unsupported(_:)``.
     @_spi(ClearBindings)
     convenience init() throws {
-        self.init(assets: ModelAssets(session: try inferenceSession(sdk: ClearModel.sdkInfo)))
+        throw ClearError.unsupported(ClearError.noBrowserRuntime)
     }
 }
 #endif

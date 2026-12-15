@@ -4,8 +4,8 @@
 // Why this exists: the browser is the *default* entry of every model package
 // (`import { Emo } from "@desert-ant-labs/emo"`). The bundle matrix proves the package *builds* for
 // the browser; test:wasi proves the Swift core runs under wasm but with the
-// model-backed tests compiled out. Neither loads real weights and runs LiteRT.js
-// in a real browser engine, which is exactly what a consumer does.
+// model-backed tests compiled out. Neither loads real weights and runs the Ant
+// Kernels in a real browser engine, which is exactly what a consumer does.
 //
 // What it does, per model:
 //   1. serves the repo over HTTP (the wasm core, the package sources, and the
@@ -19,17 +19,18 @@
 // Adding a model means adding its browser-case.js; nothing here changes. A
 // case that exports `checksLicense` also runs twice more under a simulated
 // license outage, asserting the outage changes neither the output nor the
-// time. The license client is shared core plumbing, so one cheap case is
-// enough: redact carries it for the LiteRT.js path. Running the outage pair
+// time. The license client is shared core plumbing, so one case per runtime is
+// enough: moderator carries it for the Ant Kernels' path (ant-web, whose worker
+// gets the page's endpoint and store). Running the outage pair
 // for every model would triple the heavy cases (eye alone is ~4 minutes a run
 // on a CPU-only host) for no extra license coverage; voz's case says why it
 // opts out too.
 // A case that needs a runtime of its own says so by exporting `imports`, a list
 // of specifiers resolved from its own package and added to the page's import
-// map: Voz's runtime (onnxruntime-web) is the caller's to supply, so it cannot
-// be a fixed part of the page the way LiteRT.js is.
+// map. The Ant Kernels' runtime, @desert-ant-labs/ant-web, is mapped for every
+// case.
 //
-// Needs `mise run build:wasm` first (a stub dist cannot infer) and network for
+// Needs `mise run build:wasm` first (it builds ant-web's cores) and network for
 // the model download. The browser profile is kept between runs (PROFILE below),
 // so a model downloads again only when its pinned revision changes.
 //
@@ -116,9 +117,8 @@ function importMap({ model, dir, module }) {
       die(`${model}: cannot resolve ${spec}; run \`mise run build:wasm\` and \`npm install\``);
     }
   };
-  // LiteRT.js is every other model's runtime, and Voz's package does not depend
-  // on it, so it is included when the package can resolve it rather than
-  // always.
+  // A runtime a package may not depend on, included when the package can
+  // resolve it rather than always.
   const optional = (spec) => {
     try {
       return urlFor(require.resolve(spec));
@@ -127,9 +127,8 @@ function importMap({ model, dir, module }) {
     }
   };
   // A case's own runtime has to be resolved under the *import* condition, not
-  // require's: onnxruntime-web maps "./all" to a CJS bundle for require and an
-  // ESM one for import, and a page given the CJS file gets a module with no
-  // exports on it. `require.resolve` cannot ask for a condition, so this goes
+  // require's: a package that maps an entry to a CJS bundle for require and an
+  // ESM one for import gives a page a module with no exports on it. `require.resolve` cannot ask for a condition, so this goes
   // through ESM resolution and falls back for anything it cannot see.
   const resolveModule = (spec) => {
     try {
@@ -147,9 +146,29 @@ function importMap({ model, dir, module }) {
     // Whatever the case asked for.
     ...Object.fromEntries((module?.imports ?? []).map((spec) => [spec, resolveModule(spec)])),
   };
+  // A package's "browser" field drops its Node-only modules ("./node.js":
+  // false), as a bundler would: each becomes an empty module at its URL.
+  for (const spec of module?.imports ?? []) {
+    let dirOf;
+    try { dirOf = path.dirname(fileURLToPath(import.meta.resolve(spec))); } catch { continue; }
+    const named = (d) => fs.existsSync(path.join(d, "package.json"))
+      && JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8")).name === spec;
+    while (!named(dirOf) && path.dirname(dirOf) !== dirOf) dirOf = path.dirname(dirOf);
+    if (!named(dirOf)) continue;
+    const browser = JSON.parse(fs.readFileSync(path.join(dirOf, "package.json"), "utf8")).browser;
+    if (!browser || typeof browser !== "object") continue;
+    for (const [from, to] of Object.entries(browser)) {
+      if (to === false && from.startsWith("./") && from.endsWith(".js")) map[urlFor(path.join(dirOf, from))] = "data:text/javascript,export {}";
+    }
+  }
+  // The Ant Kernels' runtime, for the models whose browser path it is: its
+  // entries are what the package's platform seam imports on demand.
+  for (const sub of ["", "/voz", "/model", "/clips", "/title", "/moderator"]) {
+    const url = optional(`@desert-ant-labs/ant-web${sub}`);
+    if (url) map[`@desert-ant-labs/ant-web${sub}`] = url;
+  }
   for (const spec of [
     "@desert-ant-labs/core/audio", "@bjorn3/browser_wasi_shim",
-    "@litertjs/core", "@litertjs/wasm-utils",
   ]) {
     const url = optional(spec);
     if (url) map[spec] = url;
@@ -159,9 +178,6 @@ function importMap({ model, dir, module }) {
 
 function renderPage(entry) {
   const map = importMap(entry);
-  // The runtime's own wasm/ sits beside the package entry LiteRT.js resolves to.
-  const litert = map["@litertjs/core"];
-  const wasmDir = litert ? path.posix.join(path.posix.dirname(litert), "../wasm/") : "";
   const caseDir = urlFor(path.join(entry.dir, "test"));
   return `<!doctype html>
 <html><body>
@@ -169,9 +185,6 @@ function renderPage(entry) {
 <script type="module">
   import { run } from "${caseDir}/${CASE}";
 
-  // Only for the models whose runtime this is; a case that brings its own
-  // imports it itself.
-  const litert = ${litert ? 'await import("@litertjs/core")' : "null"};
   const mod = await import("@desert-ant-labs/${entry.model}");
   // Time the case's first load() here, so every model reports one whether or
   // not its case measures it.
@@ -189,7 +202,7 @@ function renderPage(entry) {
     };
   }
   const started = performance.now();
-  run(mod, { litert, litertWasmDir: "${wasmDir}", caseDir: "${caseDir}" }).then(
+  run(mod, { caseDir: "${caseDir}" }).then(
     (result) => { window.__result = { result, ms: Math.round(performance.now() - started), loadMs }; },
     (error) => { window.__error = String((error && error.stack) || error); },
   );
@@ -206,11 +219,10 @@ const MIME = {
   ".wasm": "application/wasm",
   ".json": "application/json",
   ".bin": "application/octet-stream",
-  ".tflite": "application/octet-stream",
 };
 
-// DAL_BROWSER_ISOLATED=1 serves every response cross-origin isolated (COOP and COEP), which LiteRT.js needs for its
-// threaded wasm; without it the page runs wasm on one thread, as a page without those headers does.
+// DAL_BROWSER_ISOLATED=1 serves every response cross-origin isolated (COOP and COEP), which enables threaded wasm;
+// without it the page runs wasm on one thread, as a page without those headers does.
 const ISOLATION = process.env.DAL_BROWSER_ISOLATED === "1"
   ? { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" }
   : {};
@@ -244,14 +256,18 @@ function serve(pages) {
 const cases = await loadCases(findCases());
 if (!cases.length) die("no model package has test/browser-case.js");
 
-// A stub dist cannot run inference, so say so before launching anything.
-const missing = cases.filter((c) => !fs.existsSync(path.join(c.dir, "dist")));
+// A stub dist cannot run inference, so say so before launching anything. A
+// model on the Ant Kernels needs ant-web's builds instead of a dist.
+const antBuilds = path.join(REPO, "packages", "ant-web", "builds", "cores.js");
+const onAnt = (c) => JSON.parse(fs.readFileSync(path.join(c.dir, "package.json"), "utf8"))
+  .dependencies?.["@desert-ant-labs/ant-web"] !== undefined;
+const missing = cases.filter((c) => (onAnt(c) ? !fs.existsSync(antBuilds) : !fs.existsSync(path.join(c.dir, "dist"))));
 if (missing.length) {
-  die(`no dist/ for ${missing.map((c) => c.model).join(", ")}; run \`mise run build:wasm\` first`);
+  die(`no dist/ or ant-web builds for ${missing.map((c) => c.model).join(", ")}; run \`mise run build:wasm\` first`);
 }
 
 // DAL_BROWSER_ENGINE=webkit (or firefox) runs the cases in that engine instead: Safari's
-// LiteRT.js path differs from Chromium's (no JSPI), so it is worth its own run.
+// WebAssembly and WebGPU differ from Chromium's, so it is worth its own run.
 const ENGINE = process.env.DAL_BROWSER_ENGINE ?? "chromium";
 let engine;
 try {
@@ -270,10 +286,9 @@ await new Promise((resolve, reject) => {
   server.listen(PORT, resolve);
 });
 
-// GPU flags for every case, not just the ones that need them. LiteRT.js runs on
-// wasm here and does not care; Voz compiles its encoder for WebGPU and its
-// decode step for WebNN, and headless Chromium exposes neither without being
-// asked. A real adapter rather than the software one is what makes a timing
+// GPU flags for every case, not just the ones that need them. The CPU kernels
+// don't care; Voz can run its encoder on WebGPU, and headless Chromium exposes
+// no adapter without being asked. A real adapter rather than the software one is what makes a timing
 // number meaningful: ANGLE's Metal backend gets one on macOS; a Linux runner
 // has no Metal and needs Vulkan, falling back to SwiftShader when the runner
 // has no GPU at all. Naming the wrong one is not fatal (Chromium ignores it)
@@ -294,7 +309,12 @@ const gpuArgs = process.env.DAL_BROWSER_SOFTWARE === "1"
 // Resolved, because Chromium's storage fails in a profile whose path holds a `..`.
 const PROFILE = path.resolve(process.env.DAL_BROWSER_PROFILE ?? path.join(REPO, ".build-browser", ENGINE));
 fs.mkdirSync(PROFILE, { recursive: true });
+// Playwright's headless shell offers WebGPU only on SwiftShader, which the SDK skips for the CPU kernels, so
+// these runs never reach a real GPU. DAL_BROWSER_CHANNEL=chromium runs the full browser's headless mode, which
+// sees the machine's GPU: how a GPU host proves the WebGPU path (with DAL_BROWSER_REQUIRE_GPU=1).
+const CHANNEL = ENGINE === "chromium" ? process.env.DAL_BROWSER_CHANNEL : undefined;
 const context = await engine.launchPersistentContext(PROFILE, {
+  ...(CHANNEL ? { channel: CHANNEL } : {}),
   headless: !args.includes("--headed"),
   args: ENGINE !== "chromium" ? [] : [
     "--enable-unsafe-webgpu",

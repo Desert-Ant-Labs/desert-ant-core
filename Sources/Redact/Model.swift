@@ -5,6 +5,7 @@ import RealModule
 /// deterministic-owner merge.
 final class Model: @unchecked Sendable {
     private let session: any InferenceSession
+    private let antKernels: Bool
     private let tokenizer: Tokenizer
     private let id2label: [Int: String]
     private let chunking: Chunking
@@ -26,6 +27,7 @@ final class Model: @unchecked Sendable {
         self.chunking = chunking
         id2label = try Model.parseLabels(assets.labelsJSON)
         session = assets.session
+        antKernels = assets.antKernels
     }
 
     /// `labels.json` is `{"id2label": {"0": "O", ...}}`.
@@ -156,13 +158,13 @@ final class Model: @unchecked Sendable {
 
     // MARK: Inference
 
-    /// Both exports take a fixed 256, int32 window with baked position ids and
-    /// return row-major logits. The `.tflite` declares only `input_ids` and
-    /// `attention_mask` and the session ignores extra inputs, so the same tensor
-    /// dict serves both.
+    /// The Ant file takes the window's tokens unpadded (`antLogits`); Core ML
+    /// takes a fixed 256, int32 window with baked position ids and returns
+    /// row-major logits.
     private func logits(ids: [Int]) async throws -> (values: [Float], numLabels: Int) {
         let realLen = ids.count
         guard realLen > 0, realLen <= Self.seq else { throw RedactError.predictionFailed }
+        if antKernels { return try await antLogits(ids: ids) }
         var padded = [Int32](repeating: 1, count: Self.seq)   // <pad>
         var mask = [Int32](repeating: 0, count: Self.seq)
         for k in 0..<realLen {
@@ -184,5 +186,26 @@ final class Model: @unchecked Sendable {
         guard numLabels > 0, all.count >= realLen * numLabels else { throw RedactError.predictionFailed }
         // The window is padded to 256 rows; only the first realLen are real.
         return (Array(all[0..<(realLen * numLabels)]), numLabels)
+    }
+
+    /// The Ant Kernels compute only the tokens they're given, at positions 0..<n as in the padded window, so the window
+    /// goes in unpadded and the logits come back for those tokens alone.
+    private func antLogits(ids: [Int]) async throws -> (values: [Float], numLabels: Int) {
+        let n = ids.count
+        let logits = try await session.run(
+            inputs: [
+                "ids": Tensor(int32: ids.map { Int32($0) }, shape: [1, n]),
+                "mask": Tensor(int32: [Int32](repeating: 1, count: n), shape: [1, n]),
+            ],
+            outputs: ["logits"])[0]
+        guard logits.shape.count == 3, logits.shape[1] == n, let all = logits.float32Values else {
+            throw RedactError.predictionFailed
+        }
+        let numLabels = logits.shape[2]
+        guard numLabels > 0, all.count == n * numLabels else { throw RedactError.predictionFailed }
+        guard all.allSatisfy(\.isFinite) else {
+            throw RedactError.unsupported("the Ant Kernels computed logits that aren't finite")
+        }
+        return (all, numLabels)
     }
 }

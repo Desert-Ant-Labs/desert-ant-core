@@ -254,9 +254,8 @@ export declare class Analysis {
 }
 
 /**
- * How the model is loaded, from `@desert-ant-labs/core`: `directory` (Node) or
- * `modelBaseUrl` (browser) adopt self-hosted files, `onProgress` reports the
- * download, and the `litert*` / `accelerator` options tune the browser runtime.
+ * How the model is loaded, from `@desert-ant-labs/core`: `directory` adopts
+ * files you placed there and `onProgress` reports the download.
  */
 export interface LoadOptions extends ModelLoadOptions {
   /** Give every face its `Faceprint` (Face's embedder, downloaded too). Default `false`. */
@@ -265,10 +264,10 @@ export interface LoadOptions extends ModelLoadOptions {
 
 /**
  * On-device photo understanding for JavaScript. The default
- * `@desert-ant-labs/eye` import is the browser WebAssembly + LiteRT.js build and
- * is safe to import during server-side rendering; for server-side inference in
- * Node import `@desert-ant-labs/eye/native` from server-only code. Both expose
- * this same API.
+ * `@desert-ant-labs/eye` import runs Eye in the browser on the Ant Kernels and
+ * is safe to import during server-side rendering. For inference in Node, import
+ * `@desert-ant-labs/eye/native` from server-only code. Both expose this same
+ * API.
  *
  * ```ts
  * const eye = await Eye.load();
@@ -281,8 +280,8 @@ export declare class Eye {
   private constructor();
   /**
    * Load the model and return a ready eye. Downloads from Hugging Face at the
-   * pinned revision and caches by default; pass `directory` (Node) or
-   * `modelBaseUrl` (browser) to adopt self-hosted files instead.
+   * pinned revision and caches by default; pass `directory` to adopt files you
+   * placed there instead. Throws in the browser, where Eye doesn't run yet.
    */
   static load(options?: LoadOptions): Promise<Eye>;
   /** Analyze an image. */

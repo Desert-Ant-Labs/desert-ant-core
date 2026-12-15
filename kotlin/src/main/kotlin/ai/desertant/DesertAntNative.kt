@@ -35,11 +35,19 @@ object DesertAntNative {
 
     // HTTP host callbacks the Swift ModelStore uses to download on demand.
     @JvmStatic
-    fun httpTree(urlUtf8: ByteArray): ByteArray = HostBridge.httpTree(urlUtf8)
+    fun httpTree(urlUtf8: ByteArray, stallMs: Long, remainingMs: Long): ByteArray? =
+        HostBridge.httpTree(urlUtf8, stallMs, remainingMs)
 
     @JvmStatic
-    fun httpDownload(urlUtf8: ByteArray, destUtf8: ByteArray): Int =
-        HostBridge.httpDownload(urlUtf8, destUtf8)
+    fun httpDownload(urlUtf8: ByteArray, destUtf8: ByteArray, stallMs: Long, remainingMs: Long): ByteArray =
+        HostBridge.httpDownload(urlUtf8, destUtf8, stallMs, remainingMs)
+
+    // The download limits the host app set (DesertAnt.stallSeconds and .fetchSeconds).
+    @JvmStatic
+    fun stallSeconds(): Double = DesertAnt.stallSeconds
+
+    @JvmStatic
+    fun fetchSeconds(): Double = DesertAnt.fetchSeconds
 
     // HTTP request callback the Swift license client POSTs through.
     @JvmStatic

@@ -4,8 +4,8 @@ import DesertAnt
 public enum ClearModel: ModelDeclaration {
     public static let id = "clear"
     public static let product = "Clear"
-    public static let revision = "v0.3.0"
-    public static let sdkVersion = "6.1.0"
+    public static let revision = "v0.4.1"
+    public static let sdkVersion = "7.0.0"
     public static let summary = "On-device speech enhancement: denoise, dereverb, and loudness-normalize."
 
     /// The SDK default. The repo also publishes `clear-natural`, which a caller
@@ -13,18 +13,23 @@ public enum ClearModel: ModelDeclaration {
     /// tooling and the shared test fixture expect the catalog entry to describe
     /// one default artifact.
     public static let variant = ModelVariant.default
-    /// Core ML export (a directory on the Hub): Apple. Already ANE-friendly and
-    /// 6-bit palettized, so no per-platform export shaping is needed.
+    /// The Core ML program the SDK builds on Apple platforms.
     public static let coreML = variant.coreML
-    /// LiteRT export: Android/Linux/Windows, and LiteRT.js on the web.
-    public static let tflite = variant.tflite
+    /// The weights for every platform.
+    public static let antKernels = variant.antKernels
 
     /// No sidecars: the DSP front end (`DSP.swift`/`Features.swift`) carries the
     /// constants that would otherwise be a metadata file.
     public static let files: [ModelPlatform: [String]] = variant.files
-    /// Core AI export: preferred on iOS 27 and macOS 27, with `files` as the fallback.
+    /// The conventional name of a Core AI asset supplied by the app.
     public static let coreAI = variant.coreAI
     public static let runtimeFiles: [ModelRuntime: [String]] = variant.runtimeFiles
+    public static let antKernelsTargets: AntKernelsTargets = ModelVariant.antKernelsTargets
+    /// The default variant's file only, like `files`: each variant's distribution pins its own.
+    public static let sha256: [String: String] = ModelVariant.sha256.filter { $0.key == variant.antKernels }
+
+    /// A pinned file with other bytes is ``ClearError/unsupported(_:)``: Clear opens only the files it published.
+    public static func refusal(_ reason: String) -> any Error { ClearError.unsupported(reason) }
 
     public static func artifact(for platform: ModelPlatform) -> String {
         variant.artifact(for: platform)

@@ -11,7 +11,7 @@ import ImageIO
 import UIKit
 
 public extension Eye {
-    /// Analyze a `UIImage` (orientation applied, full resolution).
+    /// Analyze a `UIImage` (orientation applied, full resolution up to 2^25 pixels).
     func analyze(_ image: UIImage, options: Options = .init()) async throws -> Analysis {
         try await analyze(ImagePixels(image), options: options)
     }

@@ -73,12 +73,16 @@ public enum ToxicError: MessageError, Sendable {
     case invalidModel(String)
     /// On-device inference failed or returned an unexpected output.
     case predictionFailed(String)
+    /// Toxic has no runtime on this device, or its runtime can't run here: the browser, a device off the Ant Kernels'
+    /// targets, or a CPU the Ant Kernels refuse. No other runtime stands in.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .resourceMissing: "A Toxic model resource was not found."
         case .invalidModel(let detail): "Invalid Toxic model: \(detail)."
         case .predictionFailed(let detail): "On-device hate-speech triage failed: \(detail)."
+        case .unsupported(let detail): "\(detail)."
         }
     }
 }
@@ -86,7 +90,7 @@ public enum ToxicError: MessageError, Sendable {
 /// On-device hate-speech triage.
 ///
 /// Scores a text for hate, abuse and threats, and for the group a hateful text targets, entirely on the device:
-/// Core ML on Apple platforms, LiteRT everywhere else. Create one and reuse it.
+/// Core ML on Apple platforms, the Ant Kernels on Linux, Android and Windows. Create one and reuse it.
 ///
 /// ```swift
 /// let toxic = Toxic()
@@ -102,17 +106,20 @@ public final class Toxic: @unchecked Sendable {
     /// Creates a classifier. Construction does no work; the model loads on the first ``analyze(_:options:)`` or
     /// ``download(progress:)``.
     ///
-    /// `directory` is where the model lives. If it already holds the model it is used offline; otherwise the
-    /// model is downloaded into it. With no `directory`, a managed cache location is used. The graph runs whole
-    /// on the Neural Engine, hence the `computeUnits` default; `.all` lets Core ML place it on the GPU, which is
-    /// slower here.
-    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
+    ///
+    /// On Apple platforms, Toxic uses `.cpuAndNPU` when you omit `computeUnits`
+    /// or pass `.all`. If the program fails to open, Toxic retries on the CPU.
+    /// `.cpuAndGPU` tries the GPU first, which is slower for this model.
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root.
     @_spi(ToxicBindings)
-    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits? = nil) {
         model = LoadedModel(ToxicModel.self, directory: directory, cacheRoot: cacheRoot) { files in
             try Model(assets: try await .toxic(files: files, computeUnits: computeUnits))
         }
@@ -134,12 +141,14 @@ public final class Toxic: @unchecked Sendable {
 
     /// Download and load the model ahead of time, reporting progress `0...1`. A no-op once loaded.
     public func download(progress: @Sendable @escaping (Double) -> Void = { _ in }) async throws {
+        try Self.checkSupported()
         try await model.download(progress: progress)
     }
 
     /// Await model readiness, so the bindings can surface load errors eagerly.
     @_spi(ToxicBindings)
     public func waitUntilLoaded() async throws {
+        try Self.checkSupported()
         _ = try await model.value()
     }
 
@@ -153,10 +162,16 @@ public final class Toxic: @unchecked Sendable {
     /// Score a text. Throws `CancellationError` promptly if the calling task is cancelled.
     public func analyze(_ text: String, options: Options = .init()) async throws -> Analysis {
         try Task.checkCancellation()
+        try Self.checkSupported()
         let model = try await model.value()
         try Task.checkCancellation()
         let scores = try await model.scores(for: text)
         return Analysis(scores: scores, thresholds: model.defaultThresholds.merging(options.thresholds) { _, override in override })
+    }
+
+    /// Throws `ToxicError.unsupported` before anything downloads where Toxic has no runtime.
+    static func checkSupported() throws {
+        if let why = ToxicModel.unsupportedHere { throw ToxicError.unsupported(why) }
     }
 
     /// The built pipeline, for the tests that feed the graph one window.

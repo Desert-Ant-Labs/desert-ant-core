@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 import JSON
 
 extension Eye: BoundModel {
@@ -29,32 +30,55 @@ extension Eye: BoundModel {
     /// is `f64 x0, y0, x1, y1`; `detections` is `u32` count then (`string`
     /// label, `f64` confidence, `box`).
     public func run(input: FFIReader, options: FFIReader) async -> [UInt8]? {
+        try? await runThrowing(input: input, options: options)
+    }
+
+    public func runThrowing(input: FFIReader, options: FFIReader) async throws -> [UInt8] {
         var input = input
         var options = options
         let width = input.u32(), height = input.u32(), channels = input.u32()
         guard let image = try? ImagePixels(width: width, height: height, channels: channels,
-                                           bytes: input.blob()) else { return nil }
+                                           bytes: input.blob()) else { throw EyeError.invalidImage }
         let opts = options.isEmpty ? Options() : Options(parts: Parts(rawValue: options.u32()), maxFaces: options.u32())
-        guard let result = try? await analyze(image, options: opts),
-              let json = try? JSONEncoder().encodeToString(result) else { return nil }
+        let result = try await analyze(image, options: opts)
+        guard let json = try? JSONEncoder().encodeToString(result) else { throw EyeError.predictionFailed }
         var w = FFIWriter()
         w.string(json)
         result.details?.write(to: &w)
         return w.bytes
     }
+
+    public func failure(for error: any Error) -> ModelFailure? {
+        switch error as? EyeError {
+        case .unsupported(let why)?: ModelFailure(.unsupported, EyeError.unsupported(why).message)
+        case .invalidImage?: ModelFailure(.invalidInput, EyeError.invalidImage.message)
+        case let error?: ModelFailure(.failed, error.message)
+        case nil: nil
+        }
+    }
 }
 
 /// How the generic bindings construct Eye.
-public enum EyeBinding: ModelBinding {
+public enum EyeBinding: ComputeUnitsBinding {
     public static let id = EyeModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
-        Eye(directory: directory, cacheRoot: cacheRoot)
+        make(cacheRoot: cacheRoot, directory: directory, computeUnits: .all)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Eye(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 
     /// `faceprints`: an eye whose faces also carry their faceprint (`faceprint` in each face's JSON).
     public static func make(variant: String, cacheRoot: String?, directory: String?) -> (any BoundModel)? {
-        variant == "faceprints" ? Eye(directory: directory, cacheRoot: cacheRoot, faceprints: true) : nil
+        make(variant: variant, cacheRoot: cacheRoot, directory: directory, computeUnits: .all)
+    }
+
+    public static func make(variant: String, cacheRoot: String?, directory: String?,
+                            computeUnits: ComputeUnits) -> (any BoundModel)? {
+        variant == "faceprints"
+            ? Eye(directory: directory, cacheRoot: cacheRoot, faceprints: true, computeUnits: computeUnits) : nil
     }
 }
 

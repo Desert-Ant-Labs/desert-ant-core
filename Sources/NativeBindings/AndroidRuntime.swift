@@ -1,11 +1,8 @@
 #if os(Android)
 import Android
+// `androidSdkVersion`, which every model's `Native.swift` calls.
+@_exported import BaseBindings
 import DesertAnt
-
-public func androidSdkVersion(_ env: HostEnv) -> jbyteArray? {
-    // check:version keeps the shared Swift version in step with Gradle's VERSION.
-    hostMakeBytes(env, Array(defaultSDKVersion.utf8))
-}
 
 public func androidHandle(_ pointer: UnsafeMutableRawPointer?) -> jlong {
     jlong(Int(bitPattern: pointer))
@@ -25,14 +22,16 @@ public func androidCreate(
     cls: jclass?,
     modelId: jbyteArray?,
     cacheRoot: jbyteArray?,
-    directory: jbyteArray?
+    directory: jbyteArray?,
+    computeUnits: jint = 0
 ) -> jlong {
     installDesertAntHostBridge(env)
     return withHostCText(androidOptionalBytes(env, modelId)) { id in
         withHostCText(androidOptionalBytes(env, cacheRoot)) { root in
             withHostCText(androidOptionalBytes(env, directory)) { dir in
                 androidHandle(
-                    nativeCreate(binding: binding, modelId: id, cacheRoot: root, directory: dir))
+                    nativeCreate(binding: binding, modelId: id, cacheRoot: root, directory: dir,
+                                 computeUnits: ComputeUnits(bindingValue: Int32(computeUnits))))
             }
         }
     }
@@ -50,6 +49,21 @@ public func androidDownload(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?
 {
     installDesertAntHostBridge(env)
     return jint(nativeDownload(androidPointer(handle)))
+}
+
+/// Cancel run `run` of the handle (LoadedModel counts its runs from 1).
+public func androidCancel(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?, _ handle: jlong, _ run: jlong) {
+    nativeCancel(androidPointer(handle), run: Int64(run))
+}
+
+/// The app's onTrimMemory: the handle's model releases what it can load again (`nativeMemoryWarning`).
+public func androidMemoryWarning(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?, _ handle: jlong) {
+    nativeMemoryWarning(androidPointer(handle))
+}
+
+/// Why the handle's last run or download failed (`nativeLastFailure`), or null when it didn't.
+public func androidLastFailure(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?, _ handle: jlong) -> jbyteArray? {
+    nativeLastFailure(androidPointer(handle)).flatMap { hostMakeBytes(env, $0) }
 }
 
 /// Run the model over the input and options payloads Kotlin wrote. Both cross as

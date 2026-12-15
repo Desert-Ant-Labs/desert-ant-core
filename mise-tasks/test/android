@@ -106,10 +106,6 @@ sdkroot=".build-androidtest/swift-sdks"
 rm -rf "$sdkroot" && mkdir -p "$sdkroot"
 ln -sfn "$bundle" "$sdkroot/$(basename "$bundle")"
 
-# The harness links against the Android LiteRT libs, which build:android-natives
-# would otherwise be the first to fetch.
-dal_vendor_litert_android
-
 # Cross-compile the JNI harness per ABI and stage it (plus the NDK's
 # libc++_shared.so) into the Gradle module's jniLibs. A static stdlib bundles the
 # Swift runtime into the .so, matching how a shipping Android artifact looks.
@@ -129,18 +125,22 @@ for abi in $abis; do
         found="$(dirname "$cxx")/$name"
         [ ! -f "$found" ] || extra+=(-Xlinker "$found")
     done
+    jobs=()
+    swift_jobs=$(dal_swift_jobs) || exit 1
+    [ -z "$swift_jobs" ] || jobs=(-j "$swift_jobs")
+    dal_vendor_antkernels "android-$abi"
     for product in CoreAndroidTests UnicodeAndroidTests; do
-        swift build --scratch-path .build-androidtest -c release --product "$product" \
+        DAL_ANDROID_ABI="$abi" swift build --scratch-path .build-androidtest -c release ${jobs[@]+"${jobs[@]}"} --product "$product" \
             --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
             --static-swift-stdlib -Xswiftc -D -Xswiftc DAL_ANDROID_UNICODE_TESTS \
-            -Xlinker "-L$aliases" -Xlinker "-LVendor/litert/lib/android-$arch" \
+            -Xlinker "-L$aliases" \
             ${extra[@]+"${extra[@]}"} -Xlinker --no-undefined
     done
     rm -rf "$aliases"
     mkdir -p "$jni/$abi"
     # Persistent runners retain older SwiftPM layouts. A recursive search can
     # stage an old runtime even after the current product builds successfully.
-    bin_path=$(swift build --scratch-path .build-androidtest -c release \
+    bin_path=$(DAL_ANDROID_ABI="$abi" swift build --scratch-path .build-androidtest -c release \
         --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
         --static-swift-stdlib --show-bin-path)
     built="$bin_path/libCoreAndroidTests.so"
@@ -165,9 +165,10 @@ if [ -n "${usage_unicode:-}" ]; then
 fi
 
 # The compatibility runner supplies per-library arguments in isolated processes.
-# The regular suite runs the core harness here, then each model's suite below.
+# The regular suite runs the core harness (the bridge checks and a model download
+# through the store) here, then each model's suite below.
 core=(":androidtest:connectedAndroidTest"
-    "-Pandroid.testInstrumentationRunnerArguments.class=ai.desertant.core.androidtest.CoreBridgeTest")
+    "-Pandroid.testInstrumentationRunnerArguments.class=ai.desertant.core.androidtest.CoreBridgeTest,ai.desertant.core.androidtest.ModelDownloadTest")
 # CoreBridgeTest loads Tongue, which asks for a license. The device does not
 # inherit the host's environment, so without this it would ask the license server.
 if [ -n "${DAL_LICENSE_ENDPOINT:-}" ]; then
@@ -184,15 +185,9 @@ fi
 # the device, and nothing else runs them.
 tasks=(":core:testDebugUnitTest")
 for model in $(dal_select "${usage_model:-all}" kotlin); do
-    # A pure-Kotlin module (no AndroidManifest.xml) has no instrumented suite:
-    # its bytecode is what runs on the device, so its JVM tests are the check.
-    if [ -f "packages/$model-kotlin/src/main/AndroidManifest.xml" ]; then
-        tasks+=(":$model:connectedDebugAndroidTest")
-    else
-        tasks+=(":$model:test")
-    fi
+    tasks+=(":$model:connectedDebugAndroidTest")
 done
-for name in HF_TOKEN DAL_HF_REPO_SUFFIX DAL_LICENSE_ENDPOINT EYE_BENCH EYE_BENCH_N FACE_BENCH FACE_BENCH_N UHM_BENCH UHM_BENCH_N DAL_WHO_PARITY; do
+for name in HF_TOKEN DAL_HF_REPO_SUFFIX DAL_LICENSE_ENDPOINT ALIGN_BAR ALIGN_BAR_DIR ALIGN_MODEL_DIR EYE_BENCH EYE_BENCH_N FACE_BENCH FACE_BENCH_N UHM_BENCH UHM_BENCH_N DAL_WHO_PARITY; do
     if [ -n "${!name:-}" ]; then tasks+=("-Pandroid.testInstrumentationRunnerArguments.$name=${!name}"); fi
 done
 [ ${#tasks[@]} -eq 0 ] || ./gradlew --no-daemon "${tasks[@]}"

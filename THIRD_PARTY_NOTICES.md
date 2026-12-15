@@ -14,31 +14,33 @@ Everything below is generated from `manifest.json`: the SDK's libraries, then ea
 <!-- notices:start -->
 ## SDK libraries
 
-- **LiteRT**, Google. Apache License 2.0. Runs the models off Apple platforms. Its C headers are in `Sources/CLiteRt`. `libLiteRt.so` ships in the Android library, with its GPU accelerator, and in the Linux Node packages.
-  https://github.com/google-ai-edge/LiteRT
-  Copyright 2024 Google LLC
-- **LiteRT-LM**, Google. Apache License 2.0. The C API runtime runs Title on Android. Its upstream dependency notices ship in the Title AAR.
-  https://github.com/google-ai-edge/LiteRT-LM
 - **ICU**, Unicode, Inc. and others. Unicode License v3. Statically linked with Foundation, through swift-foundation-icu, into the Linux Node packages and the WebAssembly builds.
   https://github.com/unicode-org/icu
   Copyright © 2016 and later Unicode, Inc. and others
 - **swift-numerics**, Apple. Apache License 2.0. Math functions (`RealModule`), compiled into every build.
   https://github.com/apple/swift-numerics
+- **Bitcoin Core SHA-256**, The Bitcoin Core developers. MIT License. Release v32.1, commit f0de87f040621468b956f01f526a43a010310501, unmodified in `Sources/CSHA256/bitcoin`. Checks downloaded and pinned model files on Linux and Android.
+  https://github.com/bitcoin/bitcoin/tree/v32.1/src/crypto
+  Copyright (c) 2009-2026 The Bitcoin Core developers
 - **JavaScriptKit**, Yuta Saito and contributors. MIT License. Compiled into the WebAssembly builds.
   https://github.com/swiftwasm/JavaScriptKit
   Copyright (c) 2020 Yuta Saito
 - **wasi-libc**, WebAssembly contributors. MIT License. Statically linked into the WebAssembly builds. It includes musl.
   https://github.com/WebAssembly/wasi-libc
   Copyright © 2005-2020 Rich Felker, et al.
-- **LiteRT.js**, Google. Apache License 2.0. Runs the models in the browser. A peer dependency of the JavaScript packages.
-  https://www.npmjs.com/package/@litertjs/core
-- **ONNX Runtime**, Microsoft. MIT License. Runs Voz on Windows, through COnnxRuntime, and in the browser, as onnxruntime-web, a peer dependency.
+- **ONNX Runtime**, Microsoft. MIT License. Runs Voz on Windows, through COnnxRuntime.
   https://github.com/microsoft/onnxruntime
   Copyright (c) Microsoft Corporation
+- **Vulkan-Headers**, The Khronos Group. Apache License 2.0. The Vulkan API's C headers, vendored in `Sources/CAntGPU/vendor`, for the Ant Kernels on Linux, Android and Windows GPUs.
+  https://github.com/KhronosGroup/Vulkan-Headers
+  Copyright 2014-2026 The Khronos Group Inc.
+- **CUDA runtime**, NVIDIA. NVIDIA CUDA Toolkit End User License Agreement. Statically linked into `libantcuda.so`, which runs Voz and Title on NVIDIA GPUs on Linux. The full license text is in `LICENSES/LicenseRef-NVIDIA-CUDA-EULA.txt` and ships beside the library in each libantcuda tarball.
+  https://developer.nvidia.com/cuda-toolkit
+  Copyright 1993-2024 NVIDIA Corporation. All rights reserved.
 - **koffi**, Niels Martignène. MIT License. Loads the native core in Node.
   https://github.com/Koromix/koffi
   Copyright 2023 Niels Martignène
-- **browser_wasi_shim**, bjorn3. Apache License 2.0. Runs the WebAssembly builds in the browser.
+- **browser_wasi_shim**, bjorn3. Apache License 2.0. Runs the WebAssembly builds in the browser. Version 0.3.0 is vendored unchanged, with its license files, in `packages/ant-web/src/vendor/browser_wasi_shim`.
   https://github.com/bjorn3/browser_wasi_shim
 - **Mediabunny**, Vanilagy. Mozilla Public License 2.0. Decodes audio and video for Voz in JavaScript.
   https://github.com/Vanilagy/mediabunny
@@ -48,11 +50,6 @@ Everything below is generated from `manifest.json`: the SDK's libraries, then ea
   https://github.com/Kotlin/kotlinx.coroutines
 - **swift-xet**, Hugging Face. Apache License 2.0. Optional, behind the `Xet` trait: Xet downloads on Apple platforms, with the SwiftNIO stack it pulls in.
   https://github.com/huggingface/swift-xet
-- **mlx-swift-lm**, ml-explore. MIT License. Optional, behind the `MLX` trait: runs Title.
-  https://github.com/ml-explore/mlx-swift-lm
-  Copyright (c) 2024 ml-explore
-- **swift-transformers**, Hugging Face. Apache License 2.0. Optional, behind the `MLX` trait: Title's tokenizer.
-  https://github.com/huggingface/swift-transformers
 
 ## Model weights
 
@@ -305,7 +302,7 @@ Everything below is generated from `manifest.json`: the SDK's libraries, then ea
 
 #### Models
 
-- **Parakeet TDT 0.6B v3**, NVIDIA. CC BY 4.0. Converted for Core ML, LiteRT and ONNX Runtime and compressed. The weight values are otherwise unchanged.
+- **Parakeet TDT 0.6B v3**, NVIDIA. CC BY 4.0. Converted for Core ML and Ant Kernels and compressed. The weight values are otherwise unchanged.
   https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
 
 ### Who

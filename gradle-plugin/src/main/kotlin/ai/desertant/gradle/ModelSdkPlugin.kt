@@ -17,7 +17,8 @@ import java.io.File
  * `ai.desertant:core` host bridge.
  *
  * No model ships in the AAR: the SDK downloads its pinned model revision on
- * first use, into the app cache or a directory the app names.
+ * first use, into the app cache or a directory the app names. Tongue is the
+ * exception: its 2 MB of weights are classpath resources of its module.
  *
  * The model id is the Gradle project name, so a module is three lines:
  *
@@ -32,6 +33,10 @@ class ModelSdkPlugin : Plugin<Project> {
 
         project.configureDesertAntAndroid()
 
+        // As in :androidtest: CI builds its test APKs for the emulator's ABI only.
+        val testAbi = project.providers.gradleProperty("dalCompatibilityAbi").orNull
+        require(testAbi == null || testAbi in listOf("arm64-v8a", "x86_64"))
+
         project.extensions.configure(LibraryExtension::class.java) { android ->
             android.namespace = "ai.desertant.$model"
             android.defaultConfig.testInstrumentationRunner = "ai.desertant.androidtest.HubTestRunner"
@@ -39,7 +44,7 @@ class ModelSdkPlugin : Plugin<Project> {
             // added to a source set's java directories.
             android.sourceSets.getByName("androidTest").kotlin.directories
                 .add(project.rootProject.file("androidtest/runner").path)
-            android.defaultConfig.ndk.abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
+            android.defaultConfig.ndk.abiFilters.addAll(testAbi?.let { listOf(it) } ?: listOf("arm64-v8a", "x86_64"))
         }
 
         val libs = project.libs
@@ -57,8 +62,7 @@ class ModelSdkPlugin : Plugin<Project> {
         deps.addProvider("androidTestImplementation", libs.library("kotlinx-coroutines-test"))
 
         // The Swift JNI library per ABI, built into src/main/jniLibs before the
-        // Android packaging steps. ai.desertant:core supplies the one shared
-        // LiteRT runtime, so this AAR carries only the model's own library.
+        // Android packaging steps.
         val repoRoot = project.rootDir
         val buildNatives = project.tasks.register("buildSwiftNatives", Exec::class.java) { task ->
             task.group = "build"
@@ -74,14 +78,15 @@ class ModelSdkPlugin : Plugin<Project> {
             task.inputs.file(repoRoot.resolve("ANDROID_NDK_VERSION"))
             task.inputs.file(repoRoot.resolve("VERSION"))
             // So are the variables build:android-natives reads to pick the ABIs
-            // and the toolchain (DAL_ANDROID_ABIS and _API, the DAL_SWIFT_*
-            // pins, DAL_LITERT_ANDROID_VERSION). Otherwise switching one, say
-            // --abi all after an arm64-only build, finds this task up to date
-            // and packages the old natives.
-            for (prefix in listOf("DAL_ANDROID_", "DAL_SWIFT_", "DAL_LITERT_")) {
+            // and the toolchain (DAL_ANDROID_ABIS and _API, the DAL_SWIFT_* pins).
+            // Otherwise switching one, say --abi all after an arm64-only build,
+            // finds this task up to date and packages the old natives.
+            for (prefix in listOf("DAL_ANDROID_", "DAL_SWIFT_")) {
                 task.inputs.property(prefix, project.providers.environmentVariablesPrefixedBy(prefix))
             }
             task.inputs.file(repoRoot.resolve("Package.swift"))
+            // Bumping a kernel pin invalidates buildSwiftNatives so it relinks against the new archive.
+            task.inputs.file(repoRoot.resolve("kernels.lock.json"))
             task.inputs.file(repoRoot.resolve("Tools/android/native_size.py"))
             task.inputs.dir(repoRoot.resolve("Sources"))
             task.inputs.dir(repoRoot.resolve("mise-tasks"))

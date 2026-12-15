@@ -1,20 +1,20 @@
-// On-device NSFW image detection for JavaScript: the universal entry. It runs
-// in the browser and, via the `#platform` seam, server-side in Node (e.g. an
-// SSR pass), on WebAssembly + LiteRT.js. For the prebuilt native server core,
-// import `@desert-ant-labs/moderator/native`.
+// On-device NSFW image detection for JavaScript: the universal entry. In the
+// browser it runs on the Ant Kernels (@desert-ant-labs/ant-web: WebAssembly SIMD
+// in a Web Worker). In Node it imports cleanly for an SSR pass, and
+// Moderator.load() points at `@desert-ant-labs/moderator/native`, the prebuilt
+// native core, which runs the Ant Kernels too.
 //
 // Node-only code lives behind `#platform`, which bundlers resolve by condition
 // (browser -> platform-browser.js, otherwise platform-node.js), so this file
-// never references `node:*`.
+// never references `node:*`. Nothing starts at import time.
 import * as platform from "#platform";
-import { createWasmSdk } from "@desert-ant-labs/core";
-import { PACKAGE_NAME } from "./codec.js";
+import { createAntSdk } from "@desert-ant-labs/core";
+import { MODEL_ID, PACKAGE_NAME } from "./codec.js";
 import { makeModerator } from "./moderator.js";
 export { DesertAnt } from "@desert-ant-labs/core";
 
-// The wasm core instantiates at import time (top-level await); the model is only
-// wired in Moderator.load().
-export const Moderator = makeModerator(await createWasmSdk({
-  platform,
+export const Moderator = makeModerator(createAntSdk({
+  model: MODEL_ID,
   packageName: PACKAGE_NAME,
+  ant: platform.ant,
 }));

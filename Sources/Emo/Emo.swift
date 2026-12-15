@@ -26,13 +26,20 @@ public enum EmoError: MessageError, Sendable {
     case modelNotFound
     /// On-device prediction failed or returned an unexpected output.
     case predictionFailed
+    /// This device can't run Emo: on Android, Linux and Windows it runs on the Ant Kernels alone, and their file didn't
+    /// load here, or the platform has no Ant Kernels path. The message says why.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .modelNotFound: "An Emo model resource was not found."
         case .predictionFailed: "On-device emoji prediction failed."
+        case .unsupported(let why): "Emo can't run on this device: \(why)"
         }
     }
+
+    /// What a WebAssembly core built without `DAL_WASM_ANT` reports. The browser build runs Emo through ant-web.
+    @_spi(EmoBindings) public static let noBrowserRuntime = "the browser has no Emo runtime yet"
 }
 
 /// On-device emoji suggestion for short tasks, calendar entries, or messages.
@@ -40,7 +47,7 @@ public enum EmoError: MessageError, Sendable {
 /// `Emo` turns a short phrase into ranked emoji suggestions, fully on device,
 /// across 23 languages. A small hashed n-gram stream plus a transformer over a
 /// pruned multilingual token sequence run through the shared inference session
-/// (Core ML on Apple, LiteRT elsewhere). Create one once and reuse it.
+/// (Core ML on Apple, the Ant Kernels on Android, Linux and Windows). Create one once and reuse it.
 ///
 /// ```swift
 /// let emo = Emo()
@@ -56,16 +63,13 @@ public final class Emo: @unchecked Sendable {
     /// the model loads on the first ``suggestions(for:limit:skinTone:)`` or
     /// ``download(progress:)``, off your calling thread.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise the
-    /// model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// `computeUnits` is the hardware the model may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root under
@@ -73,10 +77,14 @@ public final class Emo: @unchecked Sendable {
     /// `~/.cache` on the web). On Apple/Linux FileManager provides it, so the
     /// public `init(directory:)` passes `nil`.
     @_spi(EmoBindings)
-    public init(directory: String?, cacheRoot: String?) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
+        #if os(WASI)
+        model = LoadedModel { throw EmoError.unsupported(EmoError.noBrowserRuntime) }
+        #else
         model = LoadedModel(EmoModel.self, directory: directory, cacheRoot: cacheRoot) { files in
-            try Model(assets: await .emo(files: files))
+            try Model(assets: await .emo(files: files, computeUnits: computeUnits))
         }
+        #endif
     }
 
     /// Creates a suggester from explicitly provided assets (used by the

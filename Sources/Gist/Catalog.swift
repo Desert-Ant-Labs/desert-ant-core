@@ -4,14 +4,11 @@ import DesertAnt
 public enum GistModel: ModelDeclaration {
     public static let id = "gist"
     public static let product = "Gist"
-    public static let revision = "v2.2.0"
-    public static let sdkVersion = "6.1.0"
+    public static let revision = "v2.3.0"
+    public static let sdkVersion = "7.0.0"
     public static let summary = "Multilingual on-device content topic tagging across a 36-topic taxonomy."
 
-    /// The SDK default. The repo also publishes the English-only build under
-    /// `en/`, which a caller selects with `Gist(variant:)` and which downloads
-    /// through ``GistVariant``: tooling and the shared fixtures expect the
-    /// catalog entry to describe one default artifact.
+    /// Use `Gist(variant: .english)` to download the smaller English model.
     public static let variant = GistVariant.default
 
     /// Pruned-unigram semantic tokenizer.
@@ -23,15 +20,21 @@ public enum GistModel: ModelDeclaration {
     public static let config = variant.config
     /// Slug -> display name for the 36 topics.
     public static let taxonomy = variant.taxonomy
-    /// LiteRT export: Android/Linux/Windows + wasm.
-    public static let tflite = variant.tflite
-    /// Core ML export (a directory on the Hub): Apple.
+    /// The classifier head the SDK builds on Apple platforms.
     public static let coreML = variant.coreML
+    /// The Ant Kernels' file.
+    public static let antKernels = variant.antKernels
+    /// Gist runs on the Ant Kernels on every CPU off Apple, with no other runtime: a device that can't run them gets
+    /// ``GistError/unsupported(_:)``. The web refuses the same way until the Ant Kernels' browser build carries Gist.
+    public static let antKernelsTargets: AntKernelsTargets = [.linuxAndAndroid, .windowsX86_64, .windowsArm64]
+    public static let sha256: [String: String] = [antKernels: variant.antKernelsSHA256]
+    public static func refusal(_ reason: String) -> any Error { GistError.unsupported(reason) }
 
     /// Sidecars every platform needs alongside the artifact.
     public static let sidecars = variant.sidecars
 
     public static let files: [ModelPlatform: [String]] = variant.files
+    public static let runtimeFiles: [ModelRuntime: [String]] = variant.runtimeFiles
 
     public static func artifact(for platform: ModelPlatform) -> String {
         variant.artifact(for: platform)

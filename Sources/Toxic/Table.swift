@@ -1,8 +1,12 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
+#if os(Android)
 import Android
+#else
+import WASILibc
+#endif
 #else
 import Foundation
 #endif

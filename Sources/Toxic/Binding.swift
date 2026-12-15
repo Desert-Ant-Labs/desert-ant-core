@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Toxic: BoundModel {
     /// Input payload: `string text`.
@@ -35,10 +36,14 @@ extension Toxic: BoundModel {
 }
 
 /// How the generic bindings construct Toxic.
-public enum ToxicBinding: ModelBinding {
+public enum ToxicBinding: ComputeUnitsBinding {
     public static let id = ToxicModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Toxic(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Toxic(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

@@ -1,8 +1,10 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
+#if os(Android)
 import CHostBridge
+#endif
 #else
 import Foundation
 #endif
@@ -34,6 +36,43 @@ public struct Word: Sendable, Equatable, Codable {
 /// word starts are within 80 ms of the reference 63% of the time and within
 /// 200 ms 94% of the time (MAE 76 ms), and about half of that residual is the
 /// frame grid rather than the model.
+/// What timedWords needs of each vocabulary piece, worked out once: whether it is a control piece such as a language
+/// tag, whether it starts a word, and its text without the word marker.
+struct VocabularyPieces: Sendable {
+    let control: [Bool], startsWord: [Bool], text: [String]
+    init(_ vocabulary: [String]) {
+        control = vocabulary.map { $0.hasPrefix("<") && $0.hasSuffix(">") }
+        startsWord = vocabulary.map { $0.hasPrefix("\u{2581}") }
+        text = vocabulary.map { String($0.unicodeScalars.filter { $0 != "\u{2581}" }) }
+    }
+}
+
+/// timedWords with each piece's facts from `pieces` instead of worked out a token at a time: the same words.
+func timedWords(tokens: [Int], frames: [Int], ends: [Int], pieces: VocabularyPieces,
+                secondsPerFrame: Double, timeOffset: Double) -> [Word] {
+    var out: [Word] = []
+    var current = ""
+    var currentFrame = 0
+    var currentEnd = 0
+    func flush() {
+        guard !current.isEmpty else { return }
+        out.append(Word(text: current,
+                        start: Double(currentFrame) * secondsPerFrame + timeOffset,
+                        end: Double(currentEnd) * secondsPerFrame + timeOffset))
+        current = ""
+    }
+    let n = pieces.text.count
+    for (i, token) in tokens.enumerated() where token >= 0 && token < n {
+        if pieces.control[token] { continue }
+        if pieces.startsWord[token] { flush() }
+        if current.isEmpty { currentFrame = i < frames.count ? frames[i] : 0 }
+        if i < ends.count { currentEnd = Swift.max(currentEnd, ends[i]) }
+        current += pieces.text[token]
+    }
+    flush()
+    return out
+}
+
 func timedWords(tokens: [Int], frames: [Int], ends: [Int], vocabulary: [String],
                 secondsPerFrame: Double, timeOffset: Double) -> [Word] {
     var out: [Word] = []
@@ -91,12 +130,14 @@ func spliceOverlap(_ previous: [Word], _ next: [Word], boundary: TimeInterval,
     // tolerance has to be tight enough that a word cannot match a different
     // occurrence of itself seconds away.
     var best = (length: 0, tailAt: 0, headAt: 0, drift: Double.greatestFiniteMagnitude)
+    // Each word folded once, not once a comparison (folding is most of a seam's cost).
+    let tailFolded = tail.map { fold($0.element.text) }, headFolded = head.map { fold($0.element.text) }
     for ti in tail.indices {
         for hi in head.indices {
             var length = 0
             while ti + length < tail.count, hi + length < head.count,
-                  matches(tail[ti + length].element, head[hi + length].element,
-                          matchTolerance) {
+                  abs(tail[ti + length].element.start - head[hi + length].element.start) <= matchTolerance,
+                  tailFolded[ti + length] == headFolded[hi + length] {
                 length += 1
             }
             guard length >= minimumRun else { continue }
@@ -170,10 +211,6 @@ private let matchTolerance: TimeInterval = 1.0
 /// A run shorter than this is coincidence rather than alignment.
 private let minimumRun = 2
 
-private func matches(_ a: Word, _ b: Word, _ tolerance: TimeInterval) -> Bool {
-    abs(a.start - b.start) <= tolerance && fold(a.text) == fold(b.text)
-}
-
 /// Compare words the way a reader would, ignoring case and punctuation, so a
 /// window that starts mid-sentence and capitalises its first word still aligns.
 ///
@@ -184,19 +221,13 @@ private func matches(_ a: Word, _ b: Word, _ tolerance: TimeInterval) -> Bool {
 /// and this comparison deletes a word when it matches. Turkish dotted and
 /// dotless i and accented Greek capitals still fail to match, because both need
 /// a locale this code does not have.
+///
+/// On Android the host folds when it answers (the JVM's ICU, registered by the
+/// Kotlin SDK); a process without that host (a native tool, NDK code, another
+/// language's bindings) folds with ``portableCaseFold(_:)``. Both paths keep
+/// only letters, marks, numbers and the apostrophe.
 func fold(_ s: String) -> String {
-#if os(Android)
-    let bytes = Array(s.utf8)
-    var length: Int32 = 0
-    guard bytes.count <= Int(Int32.max), let pointer = bytes.withUnsafeBytes({ raw in
-        host_case_fold(raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count), &length)
-    }) else { return s }
-    defer { host_free(pointer) }
-    let folded = String(decoding: UnsafeRawBufferPointer(start: pointer, count: Int(length)), as: UTF8.self)
-#else
-    let folded = s.folding(options: [.caseInsensitive], locale: nil)
-#endif
-    return String(folded.unicodeScalars.filter {
+    String(caseFolded(s).unicodeScalars.filter {
         if $0 == "'" { return true }
         switch $0.properties.generalCategory {
         case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
@@ -205,6 +236,55 @@ func fold(_ s: String) -> String {
         default: return false
         }
     })
+}
+
+/// Tests: fold as a process with no host does.
+enum WordFolding {
+    @TaskLocal static var withoutHost = false
+}
+
+private func caseFolded(_ s: String) -> String {
+    if WordFolding.withoutHost { return portableCaseFold(s) }
+#if os(Android)
+    return hostCaseFold(s) ?? portableCaseFold(s)
+#elseif os(WASI)
+    // No ICU in the web core (exp/web-no-icu): the portable fold.
+    return portableCaseFold(s)
+#else
+    return s.folding(options: [.caseInsensitive], locale: nil)
+#endif
+}
+
+#if os(Android)
+/// The host's full case folding, or nil when no host registered one.
+private func hostCaseFold(_ s: String) -> String? {
+    let bytes = Array(s.utf8)
+    var length: Int32 = 0
+    guard bytes.count <= Int(Int32.max), let pointer = bytes.withUnsafeBytes({ raw in
+        host_case_fold(raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count), &length)
+    }) else { return nil }
+    defer { host_free(pointer) }
+    return String(decoding: UnsafeRawBufferPointer(start: pointer, count: Int(length)), as: UTF8.self)
+}
+#endif
+
+/// Full Unicode case folding (CaseFolding.txt's C and F mappings) from the standard library alone: each scalar's
+/// lowercase of its uppercase, except the three places that rule misses. Dotless i has no folding; capital sharp s
+/// folds to "ss"; Cherokee folds to its capitals. It gives CaseFolding 16.0's mapping for every scalar that version
+/// assigns, which is what the Android host's ICU folding gives.
+func portableCaseFold(_ s: String) -> String {
+    var out = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        switch u.value {
+        case 0x41...0x5A: out.append(Unicode.Scalar(u.value + 0x20)!)
+        case 0...0x7F: out.append(u)
+        case 0x0131: out.append(u)
+        case 0x1E9E: out.append(contentsOf: "ss".unicodeScalars)
+        case 0x13A0...0x13FF, 0xAB70...0xABBF: out.append(contentsOf: String(u).uppercased().unicodeScalars)
+        default: out.append(contentsOf: String(u).uppercased().lowercased().unicodeScalars)
+        }
+    }
+    return String(out)
 }
 
 /// Force word times to be non-decreasing without reordering the words.
@@ -252,45 +332,110 @@ func clampMonotonic(_ words: [Word]) -> [Word] {
 /// claims, the end is taken to be the last point still sounding at a tenth of
 /// the loudest part of that word, which is a threshold relative to the speaker
 /// and so survives a change of level, language or recording.
+///
+/// `energies`, when given, are FrameEnergies of the same samples: a word that starts on one of their grids reads its
+/// frames there instead of summing them again, the same floats either way.
 func refineEnds(_ words: [Word], samples: ArraySlice<Float>, windowStart: TimeInterval,
-                sampleRate: Double, frame: TimeInterval = 0.01) -> [Word] {
+                sampleRate: Double, frame: TimeInterval = 0.01, energies grids: FrameEnergies? = nil) -> [Word] {
     guard !words.isEmpty, !samples.isEmpty else { return words }
     let step = Swift.max(1, Int(frame * sampleRate))
     let base = samples.startIndex
-
-    func energy(at index: Int) -> Float {
-        let low = Swift.max(base, base + index)
-        let high = Swift.min(samples.endIndex, low + step)
-        guard low < high else { return 0 }
-        var sum: Float = 0
-        for i in low..<high { sum += samples[i] * samples[i] }
-        return sum / Float(high - low)
+    // Each frame's energy once a word, read in place (the same sums in the same order as one frame at a time).
+    return samples.withUnsafeBufferPointer { buffer -> [Word] in
+        let x = buffer.baseAddress!, n = buffer.count
+        func energy(at index: Int) -> Float {
+            let low = Swift.max(0, index), high = Swift.min(n, low + step)
+            guard low < high else { return 0 }
+            var sum: Float = 0
+            for i in low..<high { sum += x[i] * x[i] }
+            return sum / Float(high - low)
+        }
+        var energies: [Float] = []
+        return words.map { word in
+            let from = Int((word.start - windowStart) * sampleRate)
+            let to = Int((word.end - windowStart) * sampleRate)
+            guard to > from, from >= 0, to - base <= samples.count else { return word }
+            energies.removeAll(keepingCapacity: true)
+            var peak: Float = 0
+            var index = from
+            // On a grid: frame from + k * step is the grid's frame (from - phase) / step + k; past the samples it is 0, as
+            // below.
+            if let grids, grids.step == step, let g = grids.grids.first(where: { from % step == $0.phase }) {
+                var j = (from - g.phase) / step
+                while index < to {
+                    let e = j < g.energies.count ? g.energies[j] : 0
+                    energies.append(e); peak = Swift.max(peak, e); index += step; j += 1
+                }
+            }
+            // Four whole frames at a time, one lane each: every frame still sums its own samples in order (the same
+            // floats as one frame at a time), but four sums advance together instead of waiting on one another.
+            while index + 4 * step <= to, index >= 0, index + 4 * step <= n {
+                var sum = SIMD4<Float>(repeating: 0)
+                for i in 0..<step {
+                    let v = SIMD4<Float>(x[index + i], x[index + step + i], x[index + 2 * step + i], x[index + 3 * step + i])
+                    sum += v * v
+                }
+                let e = sum / Float(step)
+                for k in 0..<4 { energies.append(e[k]); peak = Swift.max(peak, e[k]) }
+                index += 4 * step
+            }
+            while index < to { let e = energy(at: index); energies.append(e); peak = Swift.max(peak, e); index += step }
+            guard peak > 0 else { return word }
+            // Swept against the aligner over 6295 words: 0.02 through 0.10 all land
+            // within 2 ms of the same error, so this is a shallow choice rather than
+            // a fitted one. The lower end wins narrowly and errs late, which is the
+            // safe direction: an end that runs a little long falls in the gap
+            // after the word, where a short one clips the word itself.
+            let floorEnergy = peak * 0.05
+            var last = from
+            for (k, e) in energies.enumerated() where e >= floorEnergy { last = from + k * step }
+            // Keep the frame that was still sounding, not the one after it.
+            let refined = windowStart + Double(last + step) / sampleRate
+            return Word(text: word.text, start: word.start,
+                        end: Swift.max(word.start, Swift.min(word.end, refined)))
+        }
     }
+}
 
-    return words.map { word in
-        let from = Int((word.start - windowStart) * sampleRate)
-        let to = Int((word.end - windowStart) * sampleRate)
-        guard to > from, from >= 0, to - base <= samples.count else { return word }
-        var peak: Float = 0
-        var index = from
-        while index < to { peak = Swift.max(peak, energy(at: index)); index += step }
-        guard peak > 0 else { return word }
-        // Swept against the aligner over 6295 words: 0.02 through 0.10 all land
-        // within 2 ms of the same error, so this is a shallow choice rather than
-        // a fitted one. The lower end wins narrowly and errs late, which is the
-        // safe direction: an end that runs a little long falls in the gap
-        // after the word, where a short one clips the word itself.
-        let floorEnergy = peak * 0.05
-        var last = from
-        index = from
-        while index < to {
-            if energy(at: index) >= floorEnergy { last = index }
+/// A window's frame energies as refineEnds sums them, worked out ahead: on the grid of whole frames from the window's
+/// start, and on the grid one sample earlier, where a word lands when its start in seconds rounds down a sample.
+struct FrameEnergies: Sendable {
+    let step: Int
+    let grids: [(phase: Int, energies: [Float])]
+
+    init(_ samples: ArraySlice<Float>, sampleRate: Double, frame: TimeInterval = 0.01) {
+        let step = Swift.max(1, Int(frame * sampleRate))
+        self.step = step
+        grids = Set([0, step - 1]).sorted().map { ($0, frameEnergies(samples, step: step, phase: $0)) }
+    }
+}
+
+/// Each frame's mean square from sample `phase` of `samples` on, as refineEnds sums them: frame j over samples
+/// [phase + j * step, min(count, phase + j * step + step)), in order, four frames at a time in four lanes.
+func frameEnergies(_ samples: ArraySlice<Float>, step: Int, phase: Int) -> [Float] {
+    samples.withUnsafeBufferPointer { buffer -> [Float] in
+        guard let x = buffer.baseAddress, phase < buffer.count else { return [] }
+        let n = buffer.count, frames = (n - phase + step - 1) / step
+        var out = [Float](); out.reserveCapacity(frames)
+        var index = phase
+        while index + 4 * step <= n {
+            var sum = SIMD4<Float>(repeating: 0)
+            for i in 0..<step {
+                let v = SIMD4<Float>(x[index + i], x[index + step + i], x[index + 2 * step + i], x[index + 3 * step + i])
+                sum += v * v
+            }
+            let e = sum / Float(step)
+            for k in 0..<4 { out.append(e[k]) }
+            index += 4 * step
+        }
+        while index < n {
+            let high = Swift.min(n, index + step)
+            var sum: Float = 0
+            for i in index..<high { sum += x[i] * x[i] }
+            out.append(sum / Float(high - index))
             index += step
         }
-        // Keep the frame that was still sounding, not the one after it.
-        let refined = windowStart + Double(last + step) / sampleRate
-        return Word(text: word.text, start: word.start,
-                    end: Swift.max(word.start, Swift.min(word.end, refined)))
+        return out
     }
 }
 

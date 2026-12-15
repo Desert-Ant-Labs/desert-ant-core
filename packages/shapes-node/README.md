@@ -1,19 +1,15 @@
 # @desert-ant-labs/shapes
 
-Draw a rough circle and Shapes snaps it to a clean one, in the browser and in Node. The same goes for boxes, diamonds, stars, hearts, clouds, arrows and connectors, drawn in one stroke or several, and for the marks people make on a page: a check, a cross, a plus, a bracket, a zigzag and a scribble. For a drawing that isn't one of these kinds, `recognize` returns `null`, so you can keep that ink. The ink never leaves the device.
+Draw a rough circle and Shapes snaps it to a clean one, in the browser or in Node. The same goes for boxes, diamonds, stars, hearts, clouds, arrows and connectors, drawn in one stroke or several, and for the marks people make on a page: a check, a cross, a plus, a bracket, a zigzag and a scribble. For a drawing that isn't one of these kinds, `recognize` returns `null`, so you can keep that ink. The ink never leaves the device.
 
 A small model reads the drawing and gives the most likely kind with the numbers of its template. The SDK fits the template to the ink, checks that the fit lies on the ink and that a closed outline is drawn, and snaps the shape: lines and edges to the axes, near-circles to circles, near-squares to squares, near-regular polygons to regular ones, and rotations to 15° steps.
 
-Two entries share one `Shapes` API:
+The package has two entries with the same `Shapes` API:
 
-- **`@desert-ant-labs/shapes`** (default): a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference, for the **browser**. It has no native dependencies, so a single import builds cleanly for every target of a multi-target bundler (Next.js, Remix, SvelteKit, Nuxt), including the browser bundle and the Client-Component SSR pass those frameworks render in Node. It is safe to *import* during server-side rendering, but LiteRT.js needs a browser (or Web Worker) to initialize, so `Shapes.load()` runs inference only in the browser; calling it in plain Node throws an actionable error pointing you to `/native`.
-- **`@desert-ant-labs/shapes/native`**: a prebuilt native core, Core ML on macOS and LiteRT on Linux, for **server-side inference** in Node. No `@litertjs/core`, no build tools, no flags. Import it from server-only code (API routes, server actions, plain Node scripts). Do not import it from a component that also renders in the browser.
+- `@desert-ant-labs/shapes`, the default entry, runs Shapes in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Shapes.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/shapes/native` runs Shapes in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-# Browser (default entry):
-npm i @desert-ant-labs/shapes @litertjs/core
-
-# Server-side inference in Node (/native entry) needs no extra install:
 npm i @desert-ant-labs/shapes
 ```
 
@@ -30,11 +26,10 @@ const shape = await shapes.recognize(points);   // one stroke: [{x, y}, ...] or 
 shapes.dispose(); // release the model (both builds)
 ```
 
-Server-only code that wants the native core imports the same API from the
-`/native` subpath:
+On a server, import from `/native` instead:
 
 ```js
-import { Shapes } from "@desert-ant-labs/shapes/native"; // server only
+import { Shapes } from "@desert-ant-labs/shapes/native";
 ```
 
 ## Shapes
@@ -66,30 +61,21 @@ The kinds and field names are identical in Swift and Kotlin, so a drawing recogn
 
 ## Loading the model
 
-By default `Shapes.load()` downloads the model files from Hugging Face ([`desert-ant-labs/shapes`](https://huggingface.co/desert-ant-labs/shapes)) at the SDK's pinned tag, verifies them, and caches them. The browser build fetches the `.tflite` for LiteRT.js and caches it in the browser. The native build (`/native`) fetches the `.tflite` on Linux or the `.mlmodelc/` on macOS and caches it under the OS cache dir.
+By default `Shapes.load()` downloads the model files from Hugging Face ([`desert-ant-labs/shapes`](https://huggingface.co/desert-ant-labs/shapes)) at the SDK's pinned tag, verifies them, and caches them. All platforms download `ant/shapes.antk` and `shapes_meta.json`. On macOS, the SDK builds the Core ML program in the model folder. In the browser, the files stay in the origin's private storage. In Node, they go under the OS cache directory.
 
 To self-host or run fully offline, skip the Hugging Face download:
 
-- `directory`: an explicit model directory (native build, or the browser build under Node). Files already there are used offline, otherwise the model is downloaded into it.
-- `modelBaseUrl`: a base URL you serve the model files from, for example `"/assets/shapes/"` (browser build).
+- `modelBaseUrl`: a base URL you serve the model files from, ending in `/` (browser).
+- `directory`: an explicit model directory (Node). Files already there are used offline, otherwise the model is downloaded into it.
 
 `Shapes.load()` also accepts:
 
-- `cacheRoot`: base directory for the managed on-disk cache, default `~/.cache` (native build, or the browser build under Node).
+- `cacheRoot`: base directory for the managed on-disk cache, default `~/.cache`.
 - `onProgress`: load or download progress callback, fraction in `[0, 1]`.
-
-Browser-build-only options:
-
-- `litert`: a bring-your-own `@litertjs/core` module.
-- `litertWasmDir`: URL or path to the LiteRT.js Wasm directory. Serve the `wasm/` files from the `@litertjs/core` version you install, under a path that names that version, so a cache never pairs them with another version's JS.
-- `accelerator`: one of `"wasm"`, `"webgpu"`, or `"webnn"`.
 
 ## Bundlers and SSR
 
-The default `@desert-ant-labs/shapes` import is safe to use directly in components:
-it is pure JavaScript + WebAssembly with no native modules, so bundlers can build
-it for the browser and for the Node SSR pass from the same module graph with no
-configuration.
+The default `@desert-ant-labs/shapes` import has no native modules, so bundlers build it for the browser and for the Node SSR pass from the same module graph with no configuration.
 
 The `@desert-ant-labs/shapes/native` subpath loads a native addon (via `koffi`) and
 is for server-only code. If you import it inside a framework that bundles server
@@ -103,7 +89,7 @@ module.exports = { serverExternalPackages: ["@desert-ant-labs/shapes"] };
 
 ## Platforms
 
-The native server build (`/native`) ships for linux-x64, linux-arm64, and darwin-arm64. Other Node platforms throw a clear error at `load()`; use the default WebAssembly build, the Swift package, or a browser for those.
+The native server build (`/native`) ships for linux-x64, linux-arm64, and darwin-arm64. Other Node platforms throw a clear error at `load()`; use the Swift package there.
 
 <!-- license:start -->
 ## License

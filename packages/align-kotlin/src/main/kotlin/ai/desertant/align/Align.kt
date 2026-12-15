@@ -1,5 +1,6 @@
 package ai.desertant.align
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 
@@ -42,12 +43,15 @@ class AlignException(message: String) : Exception(message)
  *
  * @param directory the model's home. Files already there are used, otherwise
  *   the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
-class Align(
+class Align @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::AlignException, AlignNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::AlignException, AlignNative, null, computeUnits)
 
     companion object {
         /** The nine language codes the model was trained on. */

@@ -33,6 +33,17 @@ public func dal_destroy(_ handle: UnsafeMutableRawPointer?) {
     nativeDestroy(handle)
 }
 
+// The last calls of `modelId`'s model, or of every model for NULL (DesertAnt.recentRuns in Node).
+@_cdecl("dal_recent_runs")
+public func dal_recent_runs(_ modelId: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+    nativeRecentRuns(modelId)
+}
+
+@_cdecl("dal_clear_recent_runs")
+public func dal_clear_recent_runs() {
+    nativeClearRecentRuns()
+}
+
 // 1 when no device license is left in the queue, 0 when some are.
 @_cdecl("dal_flush_licenses")
 public func dal_flush_licenses() -> Int32 {
@@ -60,6 +71,13 @@ public func dal_buffer_free(_ pointer: UnsafeMutablePointer<CChar>?) {
 @_cdecl("dal_set_log_level")
 public func dal_set_log_level(_ level: Int32) -> Int32 {
     nativeSetLogLevel(level)
+}
+
+// DesertAnt.stallSeconds and .fetchSeconds from JavaScript. 0 when both took, -1 when one is not above 0 (and
+// neither changed).
+@_cdecl("dal_set_download_limits")
+public func dal_set_download_limits(_ stallSeconds: Double, _ fetchSeconds: Double) -> Int32 {
+    (try? DesertAnt.setDownloadLimits(stallSeconds: stallSeconds, fetchSeconds: fetchSeconds)) != nil ? 0 : -1
 }
 
 // The host's logger, receiving every message (level, source, message); null removes it unless calls are in flight, whose count returns.

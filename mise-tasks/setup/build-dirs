@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Wipe kept build output when the package, its sources, the toolchain, the flags or the system headers changed"
+#MISE dir="{{config_root}}"
+#MISE tools={node="22"}
+set -euo pipefail
+
+# Self-hosted runners keep .build* between runs, and SwiftPM's incremental build misses a header added to a C
+# target's include directory, a new toolchain or a changed flag, and clang's module cache misses a system header an OS
+# update changed.
+# Tools/build-key.mjs says what is kept and what starts over.
+node --test Tools/build-key.test.mjs >/dev/null
+node Tools/build-key.mjs

@@ -1,13 +1,12 @@
 import DesertAnt
 
-/// The toxic model: on-device hate-speech triage. One graph per runtime, each in its own folder on the Hub with
-/// its own `toxic_meta.json` (the tensor names, the heads, the default thresholds); the tokenizer at the top of
-/// the repo serves both.
+/// Toxic runs on Core ML on Apple platforms and on the Ant Kernels elsewhere.
+/// All platforms use the same tokenizer and `toxic_meta.json`.
 public enum ToxicModel: ModelDeclaration {
     public static let id = "toxic"
     public static let product = "Toxic"
-    public static let revision = "v0.2.2"
-    public static let sdkVersion = "6.1.0"
+    public static let revision = "v0.2.3"
+    public static let sdkVersion = "7.0.0"
     public static let summary = "On-device hate-speech triage in 35 languages."
 
     /// The tokenizer as the SDK reads it, shared by every runtime: the pieces, the merges and the added tokens.
@@ -19,27 +18,51 @@ public enum ToxicModel: ModelDeclaration {
     /// window and special ids, the default threshold per head.
     public static let meta = "toxic_meta.json"
 
-    /// The Hub folder a platform reads: the compiled Core ML program on Apple platforms, the LiteRT file
-    /// elsewhere, both with the embedding table at 4-bit and the layers at 8-bit.
-    public static func directory(for platform: ModelPlatform) -> String {
-        platform == .apple ? "coreml-mixed" : "litert-mixed"
-    }
+    /// The generated program and the shared metadata have different paths.
+    public static let coreMLDirectory = "coreml-mixed"
+    public static let antMetaDirectory = "."
+
+    public static func directory(for platform: ModelPlatform) -> String { antMetaDirectory }
 
     /// The platform's meta, relative to the repo root.
     public static func meta(for platform: ModelPlatform) -> String {
-        "\(directory(for: platform))/\(meta)"
+        meta
     }
 
-    /// Both graphs take `embeddings`, `[1, 128, 384]`, and a float `attention_mask`, `[1, 128]`, and return
-    /// `probabilities`, `[1, 11]`, one per head in the meta's order.
+    /// The Ant Kernels' file (container family 3, the pre-LN trunk): the 4-bit table inside, every other matrix int8
+    /// with a scale per row. It takes `ids` and `mask`, int32 `[1, 128]`, and returns `probabilities`, `[1, 11]`.
+    public static let antKernels = "ant/toxic.antk"
+    /// The Ant Kernels' file as ``revision`` published it, the bytes that passed the accuracy bar. The store refuses
+    /// other bytes after a download, and the load refuses them before opening the file, cached or placed in a
+    /// directory, as ``ToxicError/unsupported(_:)``.
+    public static let sha256 = [antKernels: "44995c948b675569a27341197a173a5e60c55dd0e9d9925cf9998fcb3a6d16c6"]
+    public static func refusal(_ reason: String) -> any Error { ToxicError.unsupported(reason) }
+    /// Linux and Android (arm64 and x86-64) and Windows (x86-64 and arm64): the Ant Kernels are Toxic's only runtime
+    /// there. The browser and other devices get `ToxicError.unsupported`.
+    public static let antKernelsTargets: AntKernelsTargets = [.linuxAndAndroid, .windowsX86_64, .windowsArm64]
+    /// The SDK extracts the token table from the weights when it builds the Core ML program.
+    private static let inputs = [antKernels, meta, tokenizer]
+    public static let files: [ModelPlatform: [String]] = [.apple: inputs]
+    public static let runtimeFiles: [ModelRuntime: [String]] = [.antKernels: inputs]
+
+    /// The Core ML program on Apple (it takes `embeddings`, `[1, 128, 384]`, and a float `attention_mask`, the SDK
+    /// looking the rows up in ``table``), the Ant Kernels' file everywhere else.
     public static func artifact(for platform: ModelPlatform) -> String {
-        "\(directory(for: platform))/" + (platform == .apple ? "\(id).mlmodelc" : "\(id).tflite")
+        platform == .apple ? "\(coreMLDirectory)/\(id).mlmodelc" : antKernels
     }
 
-    public static let files: [ModelPlatform: [String]] = Dictionary(uniqueKeysWithValues: ModelPlatform.allCases.map { platform in
-        (platform, [artifact(for: platform) + (platform == .apple ? "/" : ""), meta(for: platform), tokenizer, table])
-    })
+    /// Why Toxic can't run on this device, or nil where it can: Apple, the browser's Ant Kernels core, and the Ant Kernels' targets.
+    public static var unsupportedHere: String? {
+        #if os(WASI) && DAL_WASM_ANT
+        return nil
+        #else
+        if files[.current] != nil || antKernelsTargets.includesCurrent { return nil }
+        return ModelPlatform.current == .web
+            ? "Toxic doesn't run in the browser in this SDK"
+            : "Toxic has no runtime on this device: it runs on Apple platforms, on Linux and Android (arm64 and x86-64) and on Windows"
+        #endif
+    }
 
-    /// The Core ML program targets iOS 18 and macOS 15; the LiteRT file runs anywhere.
+    /// The Core ML program targets iOS 18 and macOS 15.
     public static let osFloor = OSFloor.multifunction
 }

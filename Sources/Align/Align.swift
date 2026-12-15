@@ -3,10 +3,13 @@ import DesertAnt
 /// Errors thrown for input `refine` cannot use.
 public enum AlignError: MessageError, Sendable {
     case invalidInput(String)
+    /// The Ant Kernels can't run Align here: the file didn't load, or their self-test failed on this CPU.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .invalidInput(let detail): "Invalid Align input: \(detail)."
+        case .unsupported(let detail): "Align can't run on this device: \(detail)."
         }
     }
 }
@@ -25,8 +28,10 @@ public final class Align: Sendable {
             self.assets = assets
             self.frontend = Frontend(cfg: assets.config, melFilters: assets.melFilters)
             let name = AlignModel.outputName(for: .current)
-            self.coarse = StageModel(session: assets.coarse, width: assets.config.coarse_frames, outputName: name)
-            self.fine = StageModel(session: assets.fine, width: assets.config.fine_frames, outputName: name)
+            self.coarse = StageModel(session: assets.coarse, width: assets.config.coarse_frames,
+                                     outputName: assets.antKernels ? AlignModel.coarseStage : name)
+            self.fine = StageModel(session: assets.fine, width: assets.config.fine_frames,
+                                   outputName: assets.antKernels ? AlignModel.fineStage : name)
         }
     }
 
@@ -34,18 +39,20 @@ public final class Align: Sendable {
     /// model loads on the first ``refine(_:audio:sampleRate:languageCode:)`` or
     /// ``download(progress:)``, off your calling thread.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise the
-    /// model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
-    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML programs.
+    ///
+    /// On Apple platforms, Align defaults to `.cpuAndNPU` when you omit `computeUnits`
+    /// or pass `.all`. If either stage fails to open, Align retries both on the CPU.
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root under
     /// which the managed layout lives.
     @_spi(AlignBindings)
-    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits? = nil) {
         model = LoadedModel(AlignModel.self, directory: directory, cacheRoot: cacheRoot) { files in
             Runtime(assets: try await .align(files: files, computeUnits: computeUnits, revision: AlignModel.revision))
         }
@@ -141,8 +148,12 @@ public final class Align: Sendable {
 
     struct Boundary { let frame: Int; let bytes: [Int32]; let kind: Int32 }
 
+    /// `trace` gets each boundary's coarse position, the frame its fine window centers on and the fine position (start
+    /// then end, word by word): the continuous estimates behind the decisions that follow them.
     static func runCascade(_ rt: Runtime, _ words: [WordTiming], logmel: [Float], nFrames: Int,
-                           langId: Int32, sampleOffset: Int, streaming: Bool) async throws -> [WordTiming] {
+                           langId: Int32, sampleOffset: Int, streaming: Bool,
+                           trace: (_ coarse: [Double], _ fineCenters: [Int], _ fine: [Double]) -> Void = { _, _, _ in })
+        async throws -> [WordTiming] {
         guard !words.isEmpty else { return words }
         // Cropping indexes the log-mel, so it needs at least one frame. Streaming with
         // nothing buffered yet is the documented "no context" fallback, not an error.
@@ -176,6 +187,7 @@ public final class Align: Sendable {
         }
         let finePred = try await batched(rt, bounds, width: cfg.fine_frames, logmel: logmel, nFrames: nFrames,
                                          langId: langId, centers: fineCenters, model: rt.fine)
+        trace(coarsePred.map(\.position), fineCenters, finePred.map(\.position))
 
         // The calibration policy was fit only on the validation split; it reduces held-out MAE
         // and large regressions.

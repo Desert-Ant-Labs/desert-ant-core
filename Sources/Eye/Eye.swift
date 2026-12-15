@@ -11,7 +11,7 @@ import DesertAnt
 /// what is in it (`.dog`, `.beach`), how it came out (`.blurry`,
 /// `.eyesClosed`), who is in it (`.groupShot`, `.portrait`) and whether it is
 /// sensitive. Every tag has a confidence where 0.5 is the recommended cutoff
-/// and 0.9 a strict one. Runs on Core ML on Apple platforms and LiteRT
+/// and 0.9 a strict one. Runs on Core ML on Apple platforms and the Ant Kernels
 /// everywhere else. Create one and reuse it.
 ///
 /// ```swift
@@ -31,20 +31,29 @@ public final class Eye: @unchecked Sendable {
     /// `directory`, a managed cache location is used. Eye finds faces with Face's
     /// detector, which it downloads from Face's repo (into `directory` too, when
     /// given), so an app that also uses Face downloads it once.
+    /// On Apple platforms, use a writable folder for the Core ML programs.
     ///
     /// With `faceprints`, every face in an analysis also gets its ``Faceprint``,
     /// which downloads Face's embedder too.
-    public convenience init(directory: String? = nil, faceprints: Bool = false) {
-        self.init(directory: directory, cacheRoot: nil, faceprints: faceprints)
+    ///
+    /// `computeUnits` is the hardware the model, and Face's graphs with it, may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, faceprints: Bool = false, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, faceprints: faceprints, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root.
     @_spi(EyeBindings)
-    public init(directory: String?, cacheRoot: String?, faceprints: Bool = false) {
+    public init(directory: String?, cacheRoot: String?, faceprints: Bool = false, computeUnits: ComputeUnits = .all) {
+        #if os(WASI)
+        // Nothing downloads on the web: Eye's own sidecar and Face's detector would serve no load.
+        model = LoadedModel { () throws -> Model in throw EyeError.unsupported(EyeModel.webUnsupported) }
+        #else
         let distributions = [EyeModel.distribution, FaceModel.detectorFiles] + (faceprints ? [FaceModel.embedderFiles] : [])
         model = LoadedModel(distributions, directory: directory, cacheRoot: cacheRoot) { files in
-            Model(assets: try await .eye(files: files[0], faceDetector: files[1], faceEmbedder: files.count > 2 ? files[2] : nil))
+            Model(assets: try await .eye(files: files[0], faceDetector: files[1], faceEmbedder: files.count > 2 ? files[2] : nil,
+                                       computeUnits: computeUnits, cacheRoot: cacheRoot))
         }
+        #endif
     }
 
     /// Creates an eye from explicitly provided assets (the wasm self-hosted and

@@ -45,17 +45,17 @@ export interface AnalyzeOptions extends CallOptions {
 
 /**
  * How the model is loaded, from `@desert-ant-labs/core`: `directory` (Node) or
- * `modelBaseUrl` (browser) adopt self-hosted files, `onProgress` reports the
- * download, and the `litert*` / `accelerator` options tune the browser runtime.
+ * `modelBaseUrl` (browser) adopt self-hosted files, and `onProgress` reports
+ * the download.
  */
 export type LoadOptions = ModelLoadOptions;
 
 /**
  * On-device hate-speech triage for JavaScript. The default
- * `@desert-ant-labs/toxic` import is the browser WebAssembly + LiteRT.js build
- * and is safe to import during server-side rendering; for server-side inference
- * in Node import `@desert-ant-labs/toxic/native` from server-only code. Both
- * expose this same API.
+ * `@desert-ant-labs/toxic` import is the browser Ant Kernels build and is safe
+ * to import during server-side rendering; for inference in Node import
+ * `@desert-ant-labs/toxic/native` from server-only code. Both expose this same
+ * API.
  *
  * ```ts
  * const toxic = await Toxic.load();

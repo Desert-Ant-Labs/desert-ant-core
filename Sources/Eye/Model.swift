@@ -90,7 +90,7 @@ final class Model: Sendable {
             ($0, try floats(o[$0]))
         })
         return (Photo(
-            embedding: try floats(o["embedding"], count: 512),
+            embedding: Decode.unitLength(try floats(o["embedding"], count: 512)),
             type: Decode.named(L.type, try d("type", nil)),
             reject: Decode.named(L.reject, try d("reject", nil)),
             sensitive: Decode.named(L.sensitive, try d("sensitive", nil)),

@@ -89,6 +89,7 @@ enum Cluster {
                     for k in 0..<d { a[r * d + k] = sums[g][k] * inv }
                 }
                 let live = alive
+                Cluster.work?.add(m * m)
                 let best = Cluster.nearest(a, m: m, d: d, minSim: minSim, scale: scale, tries: means ? 8 : 16) { i, j in
                     let gi = live[i], gj = live[j]
                     // Two faces of one photo are never one person, in either pass.
@@ -116,6 +117,16 @@ enum Cluster {
     }
 
     @TaskLocal static var portable = false
+
+    /// Similarity products computed, in face pairs: the grouping's work independent of the machine, which tests bound
+    /// where a clock would flake. Counted only when a test sets one. Unlocked: grouping adds to it on the thread that
+    /// called it, the task that set it.
+    final class Work: @unchecked Sendable {
+        private(set) var pairs = 0
+        func add(_ n: Int) { pairs += n }
+    }
+
+    @TaskLocal static var work: Work?
 
     static func nearest(_ a: [Float], m: Int, d: Int, minSim: Float, scale: [Float]?, tries: Int,
                         allowed: (Int, Int) -> Bool) -> [Int] {

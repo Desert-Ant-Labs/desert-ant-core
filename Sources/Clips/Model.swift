@@ -13,9 +13,9 @@ import Transcript
 ///
 /// The signatures above are the 128 package's. The two functions can run at
 /// different sequence lengths, so widths are read from the loaded graph (see
-/// ``Model/scoreSeqLen``). The names are Core ML's; each runtime's own come
-/// from ``ClipModel/Export`` (LiteRT numbers them), and the ids and mask are
-/// int32 here and widened by the LiteRT session where the graph takes int64.
+/// ``Model/scoreSeqLen``). The names are Core ML's, which the Ant Kernels file
+/// keeps (``ClipModel/antSelector``, ``ClipModel/antScorer``). The ids and mask
+/// are int32 here.
 ///
 /// Fixed shapes throughout: sessions cache their input buffers per shape and
 /// rebuild whenever one changes, so feeding arbitrary lengths would trade
@@ -50,34 +50,29 @@ final class Model: @unchecked Sendable {
     /// +0.068 Likert.
     static let scoreSeqLen = 128
 
-    private let selector: any InferenceSession
-    private let scorer: any InferenceSession
     private let tokenizer: Tokenizer
-    /// This runtime's tensor names for each graph.
-    private let select: ClipModel.Export
-    private let score: ClipModel.Export
+    private let assets: ModelAssets
 
-    /// Buffer widths taken from the loaded graphs, so one binary serves the 128 and 256
-    /// packages without a rebuild and a 256 artifact is never silently truncated to 128.
-    private var selectWidth: Int { selector.inputWidth(select.inputs[0]) ?? Self.seqLen }
-    private var scoreWidth: Int { scorer.inputWidth(score.inputs[0]) ?? Self.scoreSeqLen }
-
-    init(assets: ModelAssets, platform: ModelPlatform = .current) throws {
-        selector = assets.selector
-        scorer = assets.scorer
-        select = ClipModel.selector(for: platform)
-        score = ClipModel.scorer(for: platform)
+    init(assets: ModelAssets) throws {
         guard let tokenizer = Tokenizer(bytes: assets.tokenizer) else {
             throw ClipError.modelNotFound
         }
         self.tokenizer = tokenizer
+        self.assets = assets
     }
 
     /// The whole pipeline: per-sentence signals, candidate spans, span scores,
     /// then the non-overlapping choice. See `Pipeline.swift` for the selection.
+    ///
+    /// On the Ant Kernels, a value that isn't finite is ``ClipError/unsupported(_:)``: their inputs are token ids, so
+    /// it's the kernels that are wrong on this CPU, and Clips has no other runtime here.
     func clips(in transcript: [String], limit: Int?) async throws -> [Clip] {
         guard transcript.count >= Pipeline.minSentences else { return [] }
-        let saliency = try await perSentenceSaliency(transcript)
+        return try await clips(in: transcript, limit: limit, on: assets)
+    }
+
+    private func clips(in transcript: [String], limit: Int?, on h: ModelAssets) async throws -> [Clip] {
+        let saliency = try await perSentenceSaliency(transcript, on: h)
         // Computed once and threaded through: the anchor count is `budget * 4`, so enumeration
         // and ranking must size from one number or the pool is not the one the ranker expects.
         let candidates = Pipeline.enumerateCandidates(
@@ -85,14 +80,15 @@ final class Model: @unchecked Sendable {
             budget: Pipeline.budget(for: transcript, limit: limit))
         guard !candidates.isEmpty else { return [] }
         let texts = candidates.map { span in span.map { transcript[$0] }.joined(separator: " ") }
-        let scores = try await scoreSpans(texts)
+        let scores = try await scoreSpans(texts, on: h)
         return Pipeline.rank(candidates: candidates, scores: scores, transcript: transcript,
                              limit: limit)
     }
 
     /// Per-sentence saliency, batched. The export also emits `start_p`/`end_p`,
     /// but only saliency picks anchors; span boundaries come from the scorer's ranking.
-    private func perSentenceSaliency(_ sentences: [String]) async throws -> [Double] {
+    private func perSentenceSaliency(_ sentences: [String], on h: ModelAssets) async throws -> [Double] {
+        let select = h.select, selectWidth = h.selector.inputWidth(select.inputs[0]) ?? Self.seqLen
         var saliency: [Double] = []
         saliency.reserveCapacity(sentences.count)
         let n = sentences.count
@@ -111,7 +107,7 @@ final class Model: @unchecked Sendable {
                     sentence, position: Double(start + r) / Double(max(n, 1)))
                 for (c, value) in features.enumerated() { disc[r * 5 + c] = value }
             }
-            let out = try await selector.run(
+            let out = try await h.selector.run(
                 inputs: [select.inputs[0]: Tensor(int32: ids, shape: [Self.batch, selectWidth]),
                          select.inputs[1]: Tensor(int32: mask, shape: [Self.batch, selectWidth]),
                          select.inputs[2]: Tensor(float32: disc, shape: [Self.batch, 5])],
@@ -119,13 +115,15 @@ final class Model: @unchecked Sendable {
             guard out.count == 3, let values = out[0].float32Values, values.count >= slice.count else {
                 throw ClipError.predictionFailed
             }
+            if h.antKernels, !values[0..<slice.count].allSatisfy(\.isFinite) { throw Self.nonFinite("selector") }
             for r in 0..<slice.count { saliency.append(Double(values[r])) }
         }
         return saliency
     }
 
     /// Per-span quality, batched.
-    private func scoreSpans(_ texts: [String]) async throws -> [Double] {
+    private func scoreSpans(_ texts: [String], on h: ModelAssets) async throws -> [Double] {
+        let score = h.score, scoreWidth = h.scorer.inputWidth(score.inputs[0]) ?? Self.scoreSeqLen
         var scores: [Double] = []
         scores.reserveCapacity(texts.count)
         for start in stride(from: 0, to: texts.count, by: Self.batch) {
@@ -135,16 +133,21 @@ final class Model: @unchecked Sendable {
             for (r, text) in slice.enumerated() {
                 write(text, row: r, ids: &ids, mask: &mask, width: scoreWidth)
             }
-            let out = try await scorer.run(
+            let out = try await h.scorer.run(
                 inputs: [score.inputs[0]: Tensor(int32: ids, shape: [Self.batch, scoreWidth]),
                          score.inputs[1]: Tensor(int32: mask, shape: [Self.batch, scoreWidth])],
                 outputs: score.outputs)
             guard let values = out.first?.float32Values, values.count >= slice.count else {
                 throw ClipError.predictionFailed
             }
+            if h.antKernels, !values[0..<slice.count].allSatisfy(\.isFinite) { throw Self.nonFinite("scorer") }
             for r in 0..<slice.count { scores.append(Double(values[r])) }
         }
         return scores
+    }
+
+    static func nonFinite(_ output: String) -> ClipError {
+        .unsupported("the Ant Kernels' \(output) computed a value that isn't finite")
     }
 
     /// Tokenize `text` into row `r` of a batch `width` tokens wide, setting the

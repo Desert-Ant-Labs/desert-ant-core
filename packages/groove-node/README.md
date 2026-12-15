@@ -2,20 +2,12 @@
 
 Find the beats, bars, tempo, drum hits, sections and energy of a song, in the browser or in Node. Use Groove to cut video on the beat, pulse lights with the kick, or pace a game to the bars. The audio never leaves the device.
 
-Groove has two entries with the same `Groove` API:
+The package has two entries with the same `Groove` API:
 
-- `@desert-ant-labs/groove` runs in the browser, on WebAssembly and [LiteRT.js](https://www.npmjs.com/package/@litertjs/core). The CPU path uses XNNPACK, and WebGPU is optional. You can import this entry in code that frameworks such as Next.js, Remix, SvelteKit and Nuxt also render on the server. `Groove.load()` throws in plain Node and names the `/native` entry.
-- `@desert-ant-labs/groove/native` runs in Node, on a prebuilt native core: LiteRT on Linux and Core ML on macOS. Import it only from server code, such as API routes, server actions and Node scripts.
+- `@desert-ant-labs/groove`, the default entry, runs Groove in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Groove.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/groove/native` runs Groove in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ## Install
-
-For the browser:
-
-```bash
-npm i @desert-ant-labs/groove @litertjs/core
-```
-
-For Node:
 
 ```bash
 npm i @desert-ant-labs/groove

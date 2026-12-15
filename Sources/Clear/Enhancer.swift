@@ -1,10 +1,10 @@
-// Ported from clear-swift's Inference chunk loop. Tensors are float32 (LiteRT's
-// I/O type; Core ML casts to fp16).
+// Ported from clear-swift's Inference chunk loop. Tensors are float32 (the Ant
+// Kernels' I/O type; Core ML casts to fp16).
 //
 // The model is a fixed 200-frame window and each chunk is independent, so the
 // chunk groups go to `ParallelRuns`: several requests in flight on one Core ML
-// session, or one each across a pool of LiteRT sessions, since a LiteRT run
-// holds its session for the duration.
+// session, or one batch at a time on the Ant Kernels' session, which spreads
+// the batch's chunks over the CPU itself.
 
 import DesertAnt
 #if canImport(Accelerate)
@@ -55,6 +55,9 @@ private final class ChunkCounter: @unchecked Sendable {
 struct ClearEnhancer {
     let sessions: [any InferenceSession]
     let chunkLen: Int
+    /// Chunks per run on a session that takes any batch in the planar layout
+    /// (the Ant Kernels); nil for the platform's own layout.
+    let chunkBatch: Int?
     private let stft = ClearSTFT()
 
     /// How many independent chunks one `run` consumes, and in which layout.
@@ -62,16 +65,18 @@ struct ClearEnhancer {
     /// The Core ML export is ANE-shaped: planar `[B, C, F, T]` tensors with a
     /// fixed batch of four windows (`spec (4,2,481,200)`,
     /// `feat_erb (4,1,32,200)`, `feat_spec (4,2,96,200)`). Every other runtime
-    /// (LiteRT/ONNX/JS host) keeps the original DFN3 layout: one window per
-    /// run, interleaved `[1, 1, T, F, 2]`.
+    /// (the JS host) keeps the original DFN3 layout: one window per run,
+    /// interleaved `[1, 1, T, F, 2]`. The Ant Kernels take Core ML's planar
+    /// layout at any batch, `chunkBatch` chunks per run.
     #if canImport(CoreML)
     static let batchSize = 4
     #else
     static let batchSize = 1
     #endif
 
-    init(sessions: [any InferenceSession], chunkLen: Int = 200) {
+    init(sessions: [any InferenceSession], chunkBatch: Int? = nil, chunkLen: Int = 200) {
         self.sessions = sessions.isEmpty ? [] : sessions
+        self.chunkBatch = chunkBatch.map { max(1, $0) }
         self.chunkLen = chunkLen
     }
 
@@ -129,7 +134,14 @@ struct ClearEnhancer {
         defer { outRe.deinitialize(count: count); outRe.deallocate(); outIm.deinitialize(count: count); outIm.deallocate() }
 
         let nChunks = (nFrames + chunkLen - 1) / chunkLen
-        let batch = Self.batchSize
+        let planar: Int?
+        #if canImport(CoreML)
+        planar = chunkBatch == nil ? Self.batchSize : nil
+        #else
+        planar = nil
+        #endif
+        let batch = chunkBatch ?? Self.batchSize
+        let groupBatch = planar ?? (chunkBatch == nil ? nil : batch)
         let nGroups = (nChunks + batch - 1) / batch
         let chunkLen = self.chunkLen
         // Output ranges are disjoint per chunk, so the shared buffers need no
@@ -142,6 +154,7 @@ struct ClearEnhancer {
             let firstChunk = g * batch
             let chunks = min(batch, nChunks - firstChunk)
             try await Self.runGroup(session: session, firstChunk: firstChunk, chunks: chunks,
+                                    planarBatch: planar ?? groupBatch.map { _ in chunks },
                                     nFrames: nFrames, chunkLen: chunkLen,
                                     featErb: fe, featSpecReal: fsr, featSpecImag: fsi,
                                     specReal: sr, specImag: si, outRe: outRe, outIm: outIm)
@@ -161,25 +174,27 @@ struct ClearEnhancer {
         return enhanced
     }
 
-    /// Run one group of `chunks` consecutive windows (`batchSize` of them at
-    /// most) through `session` and scatter the result into the output planes.
-    private static func runGroup(session: any InferenceSession, firstChunk: Int, chunks: Int,
+    /// Run one group of `chunks` consecutive windows through `session` and
+    /// scatter the result into the output planes: as one planar batch of
+    /// `planarBatch` windows (Core ML's fixed four, or the Ant Kernels' any
+    /// size), else one interleaved window.
+    private static func runGroup(session: any InferenceSession, firstChunk: Int, chunks: Int, planarBatch: Int?,
                                  nFrames: Int, chunkLen: Int,
                                  featErb: [Float], featSpecReal: [Float], featSpecImag: [Float],
                                  specReal: [Float], specImag: [Float],
                                  outRe: UnsafeMutablePointer<Float>, outIm: UnsafeMutablePointer<Float>) async throws {
-        #if canImport(CoreML)
-        try await runPlanarBatch(session: session, firstChunk: firstChunk, chunks: chunks,
-                                 nFrames: nFrames, chunkLen: chunkLen,
-                                 featErb: featErb, featSpecReal: featSpecReal, featSpecImag: featSpecImag,
-                                 specReal: specReal, specImag: specImag, outRe: outRe, outIm: outIm)
-        #else
+        if let planarBatch {
+            try await runPlanarBatch(session: session, firstChunk: firstChunk, chunks: chunks, batch: planarBatch,
+                                     nFrames: nFrames, chunkLen: chunkLen,
+                                     featErb: featErb, featSpecReal: featSpecReal, featSpecImag: featSpecImag,
+                                     specReal: specReal, specImag: specImag, outRe: outRe, outIm: outIm)
+            return
+        }
         let start = firstChunk * chunkLen
         try await runChunk(session: session, start: start, end: min(start + chunkLen, nFrames),
                            nFrames: nFrames, chunkLen: chunkLen,
                            featErb: featErb, featSpecReal: featSpecReal, featSpecImag: featSpecImag,
                            specReal: specReal, specImag: specImag, outRe: outRe, outIm: outIm)
-        #endif
     }
 
     /// The original DFN3 layout: one window per run, interleaved complex.
@@ -258,17 +273,16 @@ struct ClearEnhancer {
         #endif
     }
 
-    #if canImport(CoreML)
-    /// The Core ML export's layout: a fixed batch of `batchSize` independent
-    /// windows as planar `[B, C, F, T]` tensors (frequency-major, time last),
-    /// which is what the ANE program declares. Unused batch elements are left
-    /// zero and their outputs ignored.
-    private static func runPlanarBatch(session: any InferenceSession, firstChunk: Int, chunks: Int,
+    /// The Core ML export's layout, which the Ant Kernels' file shares: a
+    /// batch of `batch` independent windows as planar `[B, C, F, T]` tensors
+    /// (frequency-major, time last), which is what the ANE program declares.
+    /// Unused batch elements are left zero and their outputs ignored.
+    private static func runPlanarBatch(session: any InferenceSession, firstChunk: Int, chunks: Int, batch: Int,
                                        nFrames: Int, chunkLen: Int,
                                        featErb: [Float], featSpecReal: [Float], featSpecImag: [Float],
                                        specReal: [Float], specImag: [Float],
                                        outRe: UnsafeMutablePointer<Float>, outIm: UnsafeMutablePointer<Float>) async throws {
-        let T = chunkLen, B = batchSize
+        let T = chunkLen, B = batch
         let nFreq = ClearDSP.nFreq, nErb = ClearDSP.nErb, nDf = ClearDSP.nDf
         let look = ClearDSP.convLookahead
 
@@ -330,6 +344,9 @@ struct ClearEnhancer {
             let s = sp.baseAddress! + srcFrame * cols
             dst.withUnsafeMutableBufferPointer { dp in
                 let d = dp.baseAddress! + planeOffset
+                #if !canImport(Accelerate)
+                for t in 0..<frames { for c in 0..<cols { d[c * T + t] = s[t * cols + c] } }
+                #else
                 if frames == T {
                     vDSP_mtrans(s, 1, d, 1, vDSP_Length(cols), vDSP_Length(frames))
                 } else {
@@ -340,6 +357,7 @@ struct ClearEnhancer {
                                   vDSP_Length(frames), vDSP_Length(T))
                     }
                 }
+                #endif
             }
         }
     }
@@ -350,6 +368,9 @@ struct ClearEnhancer {
                                    frames: Int, into dst: UnsafeMutablePointer<Float>) {
         src.withUnsafeBufferPointer { sp in
             let s = sp.baseAddress! + planeOffset
+            #if !canImport(Accelerate)
+            for t in 0..<frames { for c in 0..<cols { dst[t * cols + c] = s[c * T + t] } }
+            #else
             if frames == T {
                 vDSP_mtrans(s, 1, dst, 1, vDSP_Length(frames), vDSP_Length(cols))
             } else {
@@ -360,9 +381,9 @@ struct ClearEnhancer {
                     vDSP_mtrans(tp.baseAddress!, 1, dst, 1, vDSP_Length(frames), vDSP_Length(cols))
                 }
             }
+            #endif
         }
     }
-    #endif
 
     #if canImport(Accelerate)
     private static func interleave(_ re: [Float], _ im: [Float], srcOffset: Int, into dst: inout [Float], dstOffset: Int, count: Int) {

@@ -5,29 +5,12 @@ names the language it is in, so an app can pick the right recognizer before it
 starts transcribing. Everything runs locally, so the audio never leaves the
 device or browser.
 
-Two entries share one `Ear` API:
+The package has two entries with the same `Ear` API:
 
-- **`@desert-ant-labs/ear`** (default): a WebAssembly pipeline with
-  [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference
-  (XNNPACK-accelerated CPU by default, optional WebGPU), for the **browser**. It
-  has no native dependencies, so a single import builds cleanly for every target
-  of a multi-target bundler (Next.js, Remix, SvelteKit, Nuxt), including the
-  browser bundle and the Client-Component SSR pass those frameworks render in
-  Node. It is safe to *import* during server-side rendering, but LiteRT.js needs
-  a browser (or Web Worker) to initialize, so `Ear.load()` runs inference only in
-  the browser; calling it in plain Node throws an actionable error pointing you
-  to `/native`.
-- **`@desert-ant-labs/ear/native`**: a prebuilt native core (LiteRT on Linux,
-  Core ML on macOS), for **server-side inference** in Node. No `@litertjs/core`,
-  no build tools, no flags. Import it from server-only code (API routes, server
-  actions, plain Node scripts). Do not import it from a component that also
-  renders in the browser.
+- `@desert-ant-labs/ear`, the default entry, runs Ear in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Ear.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/ear/native` runs Ear in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-# Browser (default entry):
-npm i @desert-ant-labs/ear @litertjs/core
-
-# Server-side inference in Node (/native entry) needs no extra install:
 npm i @desert-ant-labs/ear
 ```
 

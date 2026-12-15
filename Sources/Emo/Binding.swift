@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Emo: BoundModel {
     /// Input payload: `string text`.
@@ -44,10 +45,14 @@ private extension EmojiSkinTone {
 }
 
 /// How the generic bindings construct Emo.
-public enum EmoBinding: ModelBinding {
+public enum EmoBinding: ComputeUnitsBinding {
     public static let id = EmoModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Emo(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Emo(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

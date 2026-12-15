@@ -15,15 +15,14 @@
 # raising them raises what an app needs. Move them deliberately.
 #
 # Not here: the foojay resolver (a settings plugin, resolved before any catalog
-# exists), the NDK (ANDROID_NDK_VERSION), the JDK (gradle-daemon-jvm.properties
-# and vars.java in mise.toml), and LiteRT (a download in kotlin/build.gradle.kts).
+# exists), the NDK (ANDROID_NDK_VERSION), and the JDK (gradle-daemon-jvm.properties
+# and vars.java in mise.toml).
 
 [versions]
 agp = "9.5.1"
 kotlin = "2.3.21"
 kotlinFloor = "2.3.0"
 maven-publish = "0.37.0"
-dokka = "2.3.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.10.0"
 junit = "4.13.2"
@@ -41,7 +40,6 @@ jvmTarget = "17"
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 maven-publish-gradle-plugin = { module = "com.vanniktech:gradle-maven-publish-plugin", version.ref = "maven-publish" }
-dokka-gradle-plugin = { module = "org.jetbrains.dokka:dokka-gradle-plugin", version.ref = "dokka" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }

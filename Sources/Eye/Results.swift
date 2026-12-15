@@ -193,12 +193,17 @@ public enum EyeError: MessageError, Sendable {
     case invalidImage
     /// On-device inference failed or returned an unexpected output.
     case predictionFailed
+    /// Eye can't run on this device: off Apple platforms and the web the Ant Kernels are its only runtime, and they
+    /// don't run here, or their file is missing, isn't the one this SDK pins, is too new for it or didn't load. The
+    /// message says which.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .resourceMissing: "An Eye model resource was not found."
         case .invalidImage: "Eye could not read the image."
         case .predictionFailed: "On-device photo analysis failed."
+        case .unsupported(let message): message
         }
     }
 }

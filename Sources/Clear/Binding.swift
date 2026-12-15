@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Clear: BoundModel {
     /// Input payload: `f32Array` (the first channel), then `f64 sampleRate`,
@@ -76,10 +77,14 @@ extension Clear: BoundModel {
 }
 
 /// How the generic bindings construct Clear.
-public enum ClearBinding: ModelBinding {
+public enum ClearBinding: ComputeUnitsBinding {
     public static let id = ClearModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Clear(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Clear(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

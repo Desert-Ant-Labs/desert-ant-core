@@ -8,19 +8,15 @@ import DesertAnt
 public enum EarModel: ModelDeclaration {
     public static let id = "ear"
     public static let product = "Ear"
-    public static let revision = "v0.2.0"
-    public static let sdkVersion = "6.1.0"
+    public static let revision = "v0.2.1"
+    public static let sdkVersion = "7.0.0"
     public static let summary = "On-device spoken language identification across 102 languages."
 
     /// Artifact names describe roles rather than the network behind them, so
     /// replacing the detector is a new upload rather than an SDK change.
     ///
-    /// The Apple artifact is a compiled Core ML program, not an `.mlpackage`.
-    /// Core ML keys its specialized Neural Engine program cache on the compiled
-    /// model's path, so an `.mlpackage` recompiles into a fresh temporary
-    /// directory on every launch and never hits that cache.
+    /// Core ML keys its Neural Engine cache by path, so the generated program needs a stable name.
     public static let coreML = "ear.mlmodelc"
-    public static let liteRT = "ear.tflite"
 
     /// Sidecars: the language codes in head order, the geometry the frontend
     /// refuses to hardcode, and the mel filterbank. The filterbank ships as a
@@ -31,17 +27,26 @@ public enum EarModel: ModelDeclaration {
     public static let meta = "ear_meta.json"
     public static let melFilters = "mel_filters.f32"
 
-    private static let sidecars = [languages, meta, melFilters]
+    /// The Ant Kernels' file: the same network, f16 weights, f32 activations. Its function `ear` takes `image`
+    /// `[1, 1, mels, frames]`, the log-mel the frontend computes, and gives `logits` `[1, 103, 1, 1]`.
+    public static let antKernels = "ant/ear.antk"
+    /// The browser runs the same weights through `@desert-ant-labs/ant-web`.
+    public static let antKernelsTargets: AntKernelsTargets = [.linuxAndAndroid, .windowsX86_64, .windowsArm64]
 
-    public static let files: [ModelPlatform: [String]] = [
-        .apple: [coreML + "/"] + sidecars,
-        .android: [liteRT] + sidecars,
-        .linux: [liteRT] + sidecars,
-        .windows: [liteRT] + sidecars,
-        .web: [liteRT] + sidecars,
+    private static let sidecars = [languages, meta, melFilters]
+    private static let inputs = [antKernels] + sidecars
+
+    /// The Ant Kernels file's SHA-256, checked after download and before every load.
+    public static let sha256: [String: String] = [
+        antKernels: "ae8bf7fd096c98735ab168a3a2b33ae434ba14a28da1a263f95b24e5b0786454",
     ]
 
+    public static let files: [ModelPlatform: [String]] = [.apple: inputs]
+
+    /// The Ant Kernels' file and the sidecars, where ``antKernelsTargets`` include the device.
+    public static var runtimeFiles: [ModelRuntime: [String]] { [.antKernels: inputs] }
+
     public static func artifact(for platform: ModelPlatform) -> String {
-        platform == .apple ? coreML : liteRT
+        platform == .apple ? coreML : antKernels
     }
 }

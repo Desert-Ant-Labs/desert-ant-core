@@ -1,22 +1,14 @@
 import DesertAnt
 
 /// The uhm model: on-device filler-word detection ("uh", "um", "hmm", ...)
-/// with one prediction every 20 ms. One published tier (``Uhm/Quality``; the
-/// HuBERT-base tier is disabled until republished): the small DistilHuBERT
-/// `uhm`, hosted on the Hub as an unzipped `.mlmodelc/` and a Core AI
-/// `.aimodel/` for Apple, and a `.tflite` for every other platform.
+/// with one prediction every 20 ms. Apple builds the detector from `ant/uhm.antk` and
+/// uses a separate SoundAnalysis classifier for filler types.
+/// The browser runs `ant/uhm.antk` through `@desert-ant-labs/ant-web`.
 public enum UhmModel: ModelDeclaration {
     public static let id = "uhm"
     public static let product = "Uhm"
-    // `v1.1.0` runs every operation on the Neural Engine (uhm-training
-    // research/PROGRESS_ane_residency.md): the `v1.0.0` weights in a graph that
-    // takes a pre-tiled window and returns BC1S probabilities, which is why
-    // `FillerDetector` reads its layout off the artifact. A pin is exact and a
-    // published tag never moves, so older SDKs keep resolving `v1.0.0`.
-    // `v1.2.0` keeps the weights and rebuilds both Apple exports from one graph
-    // that runs on the Neural Engine of current chips, and adds `uhm.aimodel`.
-    public static let revision = "v1.2.0"
-    public static let sdkVersion = "6.1.0"
+    public static let revision = "v1.2.1"
+    public static let sdkVersion = "7.0.0"
     public static let summary = "On-device filler-word detection: frame-precise \"uh\"/\"um\"/\"hmm\" spans."
 
     /// The SDK default. A caller-selected tier (`Uhm(quality:)`) downloads
@@ -25,9 +17,18 @@ public enum UhmModel: ModelDeclaration {
     public static let quality = Uhm.Quality.default.resolved
 
     public static let coreML = quality.coreML
-    public static let liteRT = quality.liteRT
+    public static let antKernels = quality.antKernels
+    /// The Ant Kernels file's SHA-256 at `revision`, checked after download and before every load.
+    public static let sha256: [String: String] = [
+        antKernels: "3441714ceede0a4c4ec4f3192fb84880f3838f0315df6c333190ff2ed9e5055a",
+    ]
+    public static let antKernelsTargets: AntKernelsTargets = [.linuxAndAndroid, .windowsX86_64, .windowsArm64]
 
-    /// Core AI export: preferred on iOS 27 and macOS 27, with `files` as the fallback.
+    /// What a WebAssembly core built without `DAL_WASM_ANT` reports as
+    /// ``UhmError/unsupported(_:)``. The browser build runs Uhm through ant-web.
+    package static let webUnsupported = "the browser build has no Ant Kernels yet"
+
+    /// The conventional name of a Core AI asset supplied by the app.
     public static let coreAI = quality.coreAI
     public static let runtimeFiles: [ModelRuntime: [String]] = quality.runtimeFiles
 

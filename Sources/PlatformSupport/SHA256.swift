@@ -2,14 +2,18 @@
 // it: CryptoKit on Apple platforms, CNG (bcrypt) on Windows. Those are
 // precompiled, so hashing runs at hardware speed even in a Debug build, where
 // the portable loop below manages about 4 MB/s and verifying a large cached
-// model takes minutes. `SoftwareSHA256` is the pure-Swift fallback (no
-// Foundation, no swift-crypto/BoringSSL) for Linux, Android, and wasm.
+// model takes minutes. Linux and Android have no OS hash the SDK can call, so
+// there it is Bitcoin Core's SHA-256, vendored in CSHA256, which runs the CPU's
+// SHA instructions where a CPU check finds them. `SoftwareSHA256` is the
+// pure-Swift fallback (no Foundation, no swift-crypto/BoringSSL) for wasm.
 
 #if canImport(CryptoKit)
 import CryptoKit
 #elseif os(Windows)
 import CBCrypt
 import WinSDK
+#elseif canImport(CSHA256)
+import CSHA256
 #endif
 
 struct SoftwareSHA256 {
@@ -119,6 +123,36 @@ struct SoftwareSHA256 {
     private func rotr(_ x: UInt32, _ n: UInt32) -> UInt32 { (x >> n) | (x << (32 - n)) }
 }
 
+#if canImport(CSHA256) && !canImport(CryptoKit) && !os(Windows)
+/// SHA-256 from Bitcoin Core (Sources/CSHA256), with the same surface as `SoftwareSHA256`. The state is a plain value,
+/// so a copy hashes on independently, as CryptoKit's does.
+struct LibrarySHA256 {
+    private var ctx = csha256_ctx()
+
+    init() { csha256_init(&ctx) }
+
+    mutating func update<C: Collection>(_ bytes: C) where C.Element == UInt8 {
+        if bytes.withContiguousStorageIfAvailable({ update(buffer: $0) }) != nil { return }
+        Array(bytes).withUnsafeBufferPointer { update(buffer: $0) }  // rare: non-contiguous collection
+    }
+
+    mutating func update(_ bytes: [UInt8]) { bytes.withUnsafeBufferPointer { update(buffer: $0) } }
+    mutating func update(_ bytes: ArraySlice<UInt8>) { bytes.withUnsafeBufferPointer { update(buffer: $0) } }
+
+    private mutating func update(buffer: UnsafeBufferPointer<UInt8>) {
+        guard let base = buffer.baseAddress, !buffer.isEmpty else { return }
+        csha256_write(&ctx, base, buffer.count)
+    }
+
+    /// Finish and return the 32-byte digest. The value is consumed.
+    mutating func finalize() -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: 32)
+        out.withUnsafeMutableBufferPointer { csha256_finalize(&ctx, $0.baseAddress!) }
+        return out
+    }
+}
+#endif
+
 #if os(Windows)
 /// SHA-256 from Windows CNG, with the same surface as `SoftwareSHA256`.
 struct WindowsSHA256 {
@@ -184,12 +218,14 @@ struct WindowsSHA256 {
 #endif
 
 /// Streaming SHA-256. Backed by CryptoKit on Apple platforms, CNG on Windows,
-/// and `SoftwareSHA256` everywhere else; all produce the same digest.
+/// Bitcoin Core's on Linux and Android, and `SoftwareSHA256` on wasm; all produce the same digest.
 public struct SHA256 {
     #if canImport(CryptoKit)
     private var impl = CryptoKit.SHA256()
     #elseif os(Windows)
     private var impl = WindowsSHA256()
+    #elseif canImport(CSHA256)
+    private var impl = LibrarySHA256()
     #else
     private var impl = SoftwareSHA256()
     #endif

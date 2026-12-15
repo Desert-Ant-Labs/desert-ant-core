@@ -1,5 +1,5 @@
 {
-  "revision": "v0.3.4",
+  "revision": "v0.3.5",
   "note": "Int8 Core ML and Android LiteRT on the shared LibriVox fixture. The model adds a short second speaker at the end of this single-narrator clip.",
   "duration": 6.0,
   "speakers": [

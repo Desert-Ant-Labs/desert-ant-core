@@ -1,7 +1,7 @@
 {
   "name": "@desert-ant-labs/eye",
-  "version": "6.1.0",
-  "description": "On-device photo understanding for JavaScript: scenes, quality, faces, people, pets, crops and sharpness. Runs in the browser (WebAssembly + LiteRT.js) and server-side in Node (native), from one import.",
+  "version": "7.0.0",
+  "description": "On-device photo understanding for JavaScript in Node: scenes, quality, faces, people, pets, crops and sharpness, on a prebuilt native core.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
   "homepage": "https://desertant.com/models/eye/",
@@ -17,8 +17,9 @@
     "face-analysis",
     "object-detection",
     "on-device",
+    "node",
     "wasm",
-    "litert",
+    "ant-kernels",
     "isomorphic"
   ],
   "publishConfig": {
@@ -42,8 +43,7 @@
     "./browser": {
       "types": "./index.d.ts",
       "default": "./browser.js"
-    },
-    "./wasm": "./dist/EyeWeb.wasm"
+    }
   },
   "imports": {
     "#platform": {
@@ -62,28 +62,16 @@
     "tags.js",
     "tags.d.ts",
     "index.d.ts",
-    "dist",
     "native",
     "LICENSE.md",
     "THIRD_PARTY_NOTICES.md",
     "README.md"
   ],
   "dependencies": {
-    "@bjorn3/browser_wasi_shim": "^0.3.0",
-    "@desert-ant-labs/core": "^6.1.0"
+    "@desert-ant-labs/ant-web": "^7.0.0",
+    "@desert-ant-labs/core": "^7.0.0"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"
-  },
-  "peerDependencies": {
-    "@litertjs/core": "2.6.0"
-  },
-  "peerDependenciesMeta": {
-    "@litertjs/core": {
-      "optional": true
-    }
-  },
-  "devDependencies": {
-    "@litertjs/core": "2.6.0"
   }
 }

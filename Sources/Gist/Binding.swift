@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Gist: BoundModel {
     /// Input payload: `string text`.
@@ -39,10 +40,14 @@ extension Gist: BoundModel {
 /// Always the default (multilingual) variant: `make` has no variant slot.
 /// Selecting the English build from Kotlin or JS needs a variant on the shared
 /// ABI, not a change here.
-public enum GistBinding: ModelBinding {
+public enum GistBinding: ComputeUnitsBinding {
     public static let id = GistModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Gist(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Gist(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

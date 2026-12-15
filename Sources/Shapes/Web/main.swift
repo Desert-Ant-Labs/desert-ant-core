@@ -1,14 +1,13 @@
-#if os(WASI)
+// Shapes's browser core: shape recognition on the Ant Kernels' wasm build (ant/shapes.antk),
+// with its shapes_meta.json sidecar beside it.
+#if os(WASI) && DAL_WASM_ANT
 import DesertAnt
 import WasmBindings
 @_spi(ShapesBindings) import Shapes
 
-// Shapes' WebAssembly entry point. The exported surface is the shared one in
-// `WasmBindings`, with payloads from `Shapes/Binding.swift`. Only the self-hosted
-// `modelBaseUrl` path is model-specific, because only Shapes knows its sidecar.
 installWasmModel(
-    WasmModel(ShapesModel.self, binding: ShapesBinding.self) { sidecars, session in
-        guard let meta = sidecars[ShapesModel.meta(for: .web)] else {
+    WasmModel(ShapesModel.self, binding: ShapesBinding.self, sidecars: [ShapesModel.meta]) { files, session in
+        guard let meta = files[ShapesModel.meta] else {
             throw ShapesError.resourceMissing
         }
         return Shapes(assets: ModelAssets(

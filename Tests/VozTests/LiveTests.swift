@@ -66,6 +66,29 @@ struct LiveTests {
         #expect(last?.committedWords.count == expected)
     }
 
+    /// Passes that commit words before finish(), one per second of audio, each awaited before the next append so the
+    /// passes fall the same way on every machine: the final pass must not commit a committed word again.
+    @Test func wordsCommittedBeforeFinishAreNotRepeated() async throws {
+        let voz = try makeVoz(delay: 0)
+        let audio = [Float](repeating: 0.1, count: 16_000 * 8)
+        let expected = try await voz.transcribe(samples: audio).words
+        let live = voz.liveTranscriber()
+        var updates = live.updates.makeAsyncIterator()
+        var committedEarly = 0
+        for start in stride(from: 0, to: audio.count, by: 16_000) {
+            await live.append(Array(audio[start..<(start + 16_000)]), sampleRate: 16_000)
+            committedEarly = await updates.next()?.committedWords.count ?? committedEarly
+        }
+        #expect(committedEarly > 0, "the passes before finish() committed words")
+        await live.finish()
+        var last: Voz.LiveUpdate?
+        while let update = await updates.next() { last = update }
+        let words = try #require(last?.committedWords)
+        #expect(last?.isFinal == true)
+        #expect(words.count == expected.count)
+        #expect(zip(words, words.dropFirst()).allSatisfy { $0.end <= $1.start + 1e-6 }, "no word committed twice")
+    }
+
     @Test func finishWithNoPassRunningTranscribesEverything() async throws {
         let voz = try makeVoz(delay: 0)
         let audio = [Float](repeating: 0.1, count: 16_000 * 3)

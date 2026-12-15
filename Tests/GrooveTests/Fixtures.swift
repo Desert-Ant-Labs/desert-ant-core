@@ -40,12 +40,12 @@ enum GrooveFixtures {
         return Analysis(settings: meta.analysis, fps: 50, heads: meta.outputs.events)
     }
 
-    /// A directory holding this platform's model files, for the end-to-end test.
     static var modelDirectory: String? {
         guard let path = ProcessInfo.processInfo.environment["GROOVE_MODEL_DIR"] else { return nil }
         let expanded = NSString(string: path).expandingTildeInPath
-        return FileManager.default.fileExists(atPath: expanded + "/" + GrooveModel.artifact(for: .current))
-            ? expanded : nil
+        guard let inputs = GrooveModel.distribution.currentFiles,
+              inputs.allSatisfy({ FileManager.default.fileExists(atPath: expanded + "/" + $0) }) else { return nil }
+        return expanded
     }
 
     /// The audio file `groove_pipeline_golden.json` was made from.

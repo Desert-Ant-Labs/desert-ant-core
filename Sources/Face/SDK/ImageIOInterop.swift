@@ -7,14 +7,14 @@ import ImageIO
 import UIKit
 
 public extension Face {
-    /// The faces in a `UIImage` (orientation applied, full resolution).
+    /// The faces in a `UIImage` (orientation applied, full resolution up to 2^25 pixels).
     func faces(in image: UIImage, options: Options = .recognition) async throws -> [DetectedFace] {
         try await faces(in: ImagePixels(image), options: options)
     }
 }
 
 public extension FaceDetector {
-    /// The faces in a `UIImage` (orientation applied, full resolution).
+    /// The faces in a `UIImage` (orientation applied, full resolution up to 2^25 pixels).
     func faces(in image: UIImage, options: Options = .init()) async throws -> [FaceDetection] {
         try await faces(in: ImagePixels(image), options: options)
     }

@@ -14,6 +14,14 @@ enum Decode {
         return e.map { $0 / s }
     }
 
+    /// `x` scaled to unit length in f64. The graph ends in an L2 normalization, but on a float16 unit (the Neural
+    /// Engine, a GPU) its output only reaches unit length to float16 precision, and which unit Core ML picks can change
+    /// between loads; similarities and duplicate thresholds assume exactly unit length.
+    static func unitLength(_ x: [Float]) -> [Float] {
+        let n = x.reduce(0.0) { $0 + Double($1) * Double($1) }.squareRoot()
+        return n > 0 ? x.map { Float(Double($0) / n) } : x
+    }
+
     static func named(_ names: [String], _ values: [Double]) -> [String: Double] {
         Dictionary(uniqueKeysWithValues: zip(names, values))
     }

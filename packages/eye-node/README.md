@@ -1,15 +1,14 @@
 # @desert-ant-labs/eye
 
-On-device photo understanding for JavaScript that runs in the browser and in Node: find and filter the photos you want. One call tags a photo with what it is (screenshot, receipt, selfie), what is in it (dog, beach, 558 scenes), how it came out (blurry, eyes closed), who is in it (group shot, portrait) and whether it is sensitive. Every tag has a confidence where 0.5 is the recommended cutoff and 0.9 a strict one. Images stay local.
+On-device photo understanding for JavaScript, in the browser and in Node: find and filter the photos you want. One call tags a photo with what it is (screenshot, receipt, selfie), what is in it (dog, beach, 558 scenes), how it came out (blurry, eyes closed), who is in it (group shot, portrait) and whether it is sensitive. Every tag has a confidence where 0.5 is the recommended cutoff and 0.9 a strict one. Images stay local.
 
-Two entries share one `Eye` API:
+The package has two entries with the same `Eye` API:
 
-- **`@desert-ant-labs/eye`** (default): a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference, for the **browser**: on the GPU through WebGPU when the browser has it, else on the CPU. Safe to import during server-side rendering; `Eye.load()` runs inference only in a browser or Web Worker.
-- **`@desert-ant-labs/eye/native`**: a prebuilt native core, Core ML on macOS and LiteRT on Linux, for **server-side inference** in Node. Import it from server-only code.
+- `@desert-ant-labs/eye`, the default entry, runs Eye in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Eye.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/eye/native` runs Eye in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-npm i @desert-ant-labs/eye @litertjs/core   # browser
-npm i @desert-ant-labs/eye                  # Node, prebuilt native core
+npm i @desert-ant-labs/eye
 ```
 
 ```js
@@ -26,7 +25,9 @@ const groups = Eye.duplicates(library, { dates });   // near-duplicates, best fi
 eye.dispose();
 ```
 
-`JSON.stringify(photo)` stores an analysis and `Analysis.fromJSON` restores it, so a library can be filtered later without the model. `options.parts` picks what to compute (`"photo"`, `"layout"`, `"faces"`, `"sharpness"`; all by default); tags that need a part left out are absent. In the browser, `image` is anything `createImageBitmap` accepts or an `ImageData`. In Node, pass decoded pixels as `{ data, width, height }` with RGB or RGBA bytes, upright:
+`JSON.stringify(photo)` stores an analysis and `Analysis.fromJSON` restores it, so a library can be filtered later without the model. `options.parts` picks what to compute (`"photo"`, `"layout"`, `"faces"`, `"sharpness"`; all by default); tags that need a part left out are absent.
+
+In the browser, `analyze` takes anything `createImageBitmap` accepts, or an `ImageData`. In Node, pass decoded pixels as `{ data, width, height }` with RGB or RGBA bytes, upright:
 
 ```js
 import sharp from "sharp";

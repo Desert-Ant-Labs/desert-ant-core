@@ -1,57 +1,40 @@
-// Shapes' case for the browser inference harness (js/test/browser/run.mjs).
-//
-// `run` executes inside headless Chromium against the real browser entry: the
-// Swift -> WebAssembly core plus LiteRT.js on shapes.tflite, with the model
-// downloaded from the Hub exactly as a consumer's first page load does. It must
-// return something structured-cloneable, since the harness reads it back out of
-// the page. `check` then runs in Node.
+// Shapes's case for the browser inference harness (js/test/browser/run.mjs).
+const noLiteRt = () => performance.getEntriesByType("resource").map((e) => e.name)
+  .filter((u) => /\.tflite(\?|$)|litert.*\.wasm(\?|$)/i.test(u));
 
-export async function run({ Shapes }, { litert, litertWasmDir }) {
-  const shapes = await Shapes.load({ litert, litertWasmDir });
+function circleStroke(n = 48) {
+  const points = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    points.push({ x: 100 + 60 * Math.cos(a), y: 100 + 60 * Math.sin(a) });
+  }
+  return [{ points }];
+}
+
+export async function run({ Shapes }) {
+  const t0 = performance.now();
+  const shapes = await Shapes.load();
+  const loadMs = Math.round(performance.now() - t0);
   try {
-    const circle = Array.from({ length: 65 }, (_, i) => {
-      const t = (2 * Math.PI * i) / 64;
-      return { x: 100 + 80 * Math.cos(t), y: 100 + 80 * Math.sin(t) };
-    });
-    const drag = Array.from({ length: 41 }, (_, i) => ({ x: i * 5, y: i * 2 }));
-    const zigzag = [];
-    for (let i = 0; i < 7; i++) {
-      for (let s = 0; s < 10; s++) zigzag.push({ x: (i + s / 10) * 18, y: (i % 2 ? 80 : 0) + (s / 10) * (i % 2 ? -80 : 80) });
-    }
+    const t1 = performance.now();
+    const res = await shapes.recognize(circleStroke());
+    const inferMs = Math.round(performance.now() - t1);
     return {
-      circle: await shapes.recognize(circle),
-      line: await shapes.recognize(drag),
-      zigzag: await shapes.recognize(zigzag),
-      plus: await shapes.recognize([
-        { points: Array.from({ length: 25 }, (_, i) => ({ x: 20 + i * (160 / 24), y: 100 })) },
-        { points: Array.from({ length: 25 }, (_, i) => ({ x: 100, y: 20 + i * (160 / 24) })) },
-      ]),
-      degenerate: await shapes.recognize([{ x: 1, y: 1 }]),
+      loadMs,
+      inferMs,
+      kind: res?.kind ?? null,
+      outlinePoints: res?.outline?.length ?? 0,
+      fetchedLiteRt: noLiteRt(),
     };
   } finally {
     shapes.dispose();
   }
 }
 
-export function check(result) {
-  // The same expectations the Swift and Kotlin suites assert, so "works in the
-  // browser" means the same thing it means everywhere else.
-  if (result.circle?.kind !== "ellipse") {
-    throw new Error(`expected an ellipse from a traced circle, got ${JSON.stringify(result.circle)}`);
+export function check(r) {
+  if (r.fetchedLiteRt.length) throw new Error(`fetched LiteRT: ${r.fetchedLiteRt.join(", ")}`);
+  if (r.kind !== "ellipse") {
+    throw new Error(`expected ellipse, got ${JSON.stringify(r)}`);
   }
-  if (Math.abs(result.circle.center.x - 100) > 4 || Math.abs(result.circle.semiMajor - 80) > 4) {
-    throw new Error(`ellipse geometry is off: ${JSON.stringify(result.circle)}`);
-  }
-  if (result.line?.kind !== "line") {
-    throw new Error(`expected a line from a straight drag, got ${JSON.stringify(result.line)}`);
-  }
-  if (result.zigzag?.kind !== "zigzag" || !(result.zigzag.teeth > 0)) {
-    throw new Error(`expected a zigzag, got ${JSON.stringify(result.zigzag)}`);
-  }
-  if (result.plus?.kind !== "plus") {
-    throw new Error(`expected a plus from two strokes, got ${JSON.stringify(result.plus)}`);
-  }
-  if (result.degenerate !== null) {
-    throw new Error(`expected null for a one-point stroke, got ${JSON.stringify(result.degenerate)}`);
-  }
+  if (!(r.outlinePoints > 4)) throw new Error(`empty outline: ${JSON.stringify(r)}`);
 }

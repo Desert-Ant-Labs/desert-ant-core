@@ -10,8 +10,12 @@ import Foundation
 /// inputs never change identity, only their contents, so a call is a dispatch
 /// and nothing else.
 final class CoreMLEngine: Engine, @unchecked Sendable {
+    let loadEntry = "coreml"
     let decodeLanes: Int
     let encodeBatch = 1
+    /// A window a call on the Neural Engine, and a decode step whose lanes don't interact: transcriptions beside each
+    /// other share the slots and lanes.
+    let sharesWindows = true
     /// Core ML returns raw logits: the host's argmax over a shared page costs
     /// nothing, and reducing in the graph would only add operations.
     let reducesInGraph = false
@@ -22,8 +26,8 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
     /// unchecked: Core ML's types carry no concurrency annotations, and an
     /// `MLModel` is documented to take concurrent predictions, which
     /// `encodeDepth` exists to use.
-    private nonisolated(unsafe) let mel: MLModel
-    private nonisolated(unsafe) let encoder: MLModel
+    nonisolated(unsafe) let mel: MLModel
+    nonisolated(unsafe) let encoder: MLModel
     private nonisolated(unsafe) let decodeStep: MLModel
 
     /// One bound set of providers and backings per slot, built at load.
@@ -49,7 +53,14 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
         let options: MLPredictionOptions
         let embed, hIn, cIn, encStep, logits, hOut, cOut: Buffer
     }
-    private let narrow: [Narrow]
+    /// Empty after a memory warning until `reopenAfterMemoryWarning` loads them again: the full step decodes every
+    /// group meanwhile. Under `narrowLock`.
+    private var narrow: [Narrow]
+    private let narrowLock = NSLock()
+    /// Loads the narrow steps, for after a memory warning.
+    private let loadNarrow: () -> [Narrow]
+    /// When the narrow steps may load again after a memory warning dropped them. Under `narrowLock`.
+    private var narrowReloadAt: Date?
 
     /// Four in flight.
     ///
@@ -75,17 +86,18 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
     /// 242 to 251. A phone wins too with the narrow steps, which the pipeline
     /// then overlaps with the encoder.
     ///
-    /// Asked for in every place the decode step is loaded, so they share one
-    /// specialization rather than compiling the model twice.
+    /// The full and narrow steps share one CPU specialization.
     static let decodeUnits = MLComputeUnits.cpuOnly
 
-    /// Lanes the decode step declares, needed before the buffers exist.
-    static func declaredLanes(directory: URL) throws -> Int {
+    static func loadDecodeStep(directory: URL) throws -> MLModel {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = decodeUnits
-        let model = try MLModel(
-            contentsOf: directory.appendingPathComponent(VozModel.decodeStep),
-            configuration: configuration)
+        NeuralEngineCompile.apply(to: configuration)
+        return try MLModel(contentsOf: directory.appendingPathComponent(VozModel.decodeStep), configuration: configuration)
+    }
+
+    /// Lanes the decode step declares, needed before the buffers exist.
+    static func declaredLanes(of model: MLModel) throws -> Int {
         guard let embed = model.modelDescription.inputDescriptionsByName["embed"],
               let constraint = embed.multiArrayConstraint, constraint.shape[0].intValue > 0 else {
             throw VozError.invalidModel("decode step is missing its embed input")
@@ -93,7 +105,7 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
         return constraint.shape[0].intValue
     }
 
-    init(directory: URL, computeUnits: MLComputeUnits, buffers: PipelineBuffers) throws {
+    init(directory: URL, computeUnits: MLComputeUnits, decodeStep: MLModel, buffers: PipelineBuffers) throws {
         func options(_ units: MLComputeUnits) -> MLModelConfiguration {
             let options = MLModelConfiguration()
             options.computeUnits = units
@@ -110,16 +122,8 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
         let asked = options(computeUnits)
         mel = try load(VozModel.mel, asked)
         encoder = try load(VozModel.encoder, asked)
-        decodeStep = try load(VozModel.decodeStep, options(Self.decodeUnits))
-
-        guard let embed = decodeStep.modelDescription.inputDescriptionsByName["embed"],
-              let constraint = embed.multiArrayConstraint else {
-            throw VozError.invalidModel("decode step is missing its embed input")
-        }
-        decodeLanes = constraint.shape[0].intValue
-        guard decodeLanes > 0 else {
-            throw VozError.invalidModel("decode step declares no lanes")
-        }
+        self.decodeStep = decodeStep
+        decodeLanes = try Self.declaredLanes(of: decodeStep)
 
         slots = try buffers.slots.map { slot in
             let melOptions = MLPredictionOptions()
@@ -145,44 +149,66 @@ final class CoreMLEngine: Engine, @unchecked Sendable {
             "logits": buffers.logitsOut.array, "h_out": buffers.hOut.array,
             "c_out": buffers.cOut.array]
 
-        var narrow: [Narrow] = []
-        if #available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *) {
-            let full = decodeLanes
-            for lanes in [1, 2, 4, 8] where lanes < full {
-                let configuration = options(Self.decodeUnits)
+        let decodeLanes = decodeLanes
+        let shapes = (embed: buffers.embed.shape, hIn: buffers.hIn.shape, cIn: buffers.cIn.shape, encStep: buffers.encStep.shape,
+                      logits: buffers.logitsOut.shape, hOut: buffers.hOut.shape, cOut: buffers.cOut.shape)
+        let narrowOptions = { options(Self.decodeUnits) }
+        loadNarrow = {
+            var narrow: [Narrow] = []
+            guard #available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *) else { return narrow }
+            for lanes in [1, 2, 4, 8] where lanes < decodeLanes {
+                let configuration = narrowOptions()
                 configuration.functionName = "decoder_\(lanes)"
                 guard let model = try? MLModel(
                     contentsOf: directory.appendingPathComponent(VozModel.decodeStep),
                     configuration: configuration) else { continue }
-                func make(_ like: Buffer) throws -> Buffer {
-                    try Buffer([lanes] + like.shape.dropFirst())
-                }
-                let embed = try make(buffers.embed), hIn = try make(buffers.hIn)
-                let cIn = try make(buffers.cIn), encStep = try make(buffers.encStep)
-                let logits = try make(buffers.logitsOut), hOut = try make(buffers.hOut)
-                let cOut = try make(buffers.cOut)
+                func make(_ shape: [Int]) throws -> Buffer { try Buffer([lanes] + shape.dropFirst()) }
+                guard let embed = try? make(shapes.embed), let hIn = try? make(shapes.hIn), let cIn = try? make(shapes.cIn),
+                      let encStep = try? make(shapes.encStep), let logits = try? make(shapes.logits),
+                      let hOut = try? make(shapes.hOut), let cOut = try? make(shapes.cOut) else { continue }
                 let options = MLPredictionOptions()
-                options.outputBackings = ["logits": logits.array, "h_out": hOut.array,
-                                          "c_out": cOut.array]
-                narrow.append(Narrow(
-                    lanes: lanes, model: model,
-                    provider: try MLDictionaryFeatureProvider(dictionary: [
-                        "embed": MLFeatureValue(multiArray: embed.array),
-                        "h_in": MLFeatureValue(multiArray: hIn.array),
-                        "c_in": MLFeatureValue(multiArray: cIn.array),
-                        "enc_step": MLFeatureValue(multiArray: encStep.array)]),
-                    options: options, embed: embed, hIn: hIn, cIn: cIn, encStep: encStep,
-                    logits: logits, hOut: hOut, cOut: cOut))
+                options.outputBackings = ["logits": logits.array, "h_out": hOut.array, "c_out": cOut.array]
+                guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+                    "embed": MLFeatureValue(multiArray: embed.array),
+                    "h_in": MLFeatureValue(multiArray: hIn.array),
+                    "c_in": MLFeatureValue(multiArray: cIn.array),
+                    "enc_step": MLFeatureValue(multiArray: encStep.array)]) else { continue }
+                narrow.append(Narrow(lanes: lanes, model: model, provider: provider, options: options, embed: embed, hIn: hIn,
+                                     cIn: cIn, encStep: encStep, logits: logits, hOut: hOut, cOut: cOut))
             }
+            return narrow
         }
-        self.narrow = narrow
+        narrow = loadNarrow()
     }
+
+    /// The system's memory warning: drops the narrow decode steps, models and buffers, and decodes every group on the
+    /// full step until they load again. The mel, encoder and full step stay: every transcription needs them.
+    func memoryWarning(now: Date) -> Bool {
+        narrowLock.lock(); defer { narrowLock.unlock() }
+        guard !narrow.isEmpty else { return false }
+        narrow = []
+        narrowReloadAt = now.addingTimeInterval(VozMemory.reopenInterval)
+        return true
+    }
+
+    /// Loads the narrow steps again once `VozMemory.reopenInterval` has passed since the memory warning.
+    func reopenAfterMemoryWarning(now: Date) {
+        narrowLock.lock()
+        guard let at = narrowReloadAt, now >= at else { narrowLock.unlock(); return }
+        narrowReloadAt = nil
+        narrowLock.unlock()
+        let loaded = loadNarrow()
+        narrowLock.withLock { narrow = loaded }
+    }
+
+    /// Tests: how many narrow decode steps are loaded.
+    var narrowSteps: Int { narrowLock.withLock { narrow.count } }
 
     /// Runs the smallest narrow step that holds `activeLanes`, if there is one.
     private func runNarrow(embed: Buffer, hIn: Buffer, cIn: Buffer, encStep: Buffer,
                            logits: Buffer, hOut: Buffer, cOut: Buffer,
                            activeLanes: [Int]) throws -> Bool {
-        guard let small = narrow.first(where: { $0.lanes >= activeLanes.count }) else {
+        guard let small = narrowLock.withLock({ narrow.first(where: { $0.lanes >= activeLanes.count }) }) else {
             return false
         }
         func gather(_ from: Buffer, _ into: Buffer) {

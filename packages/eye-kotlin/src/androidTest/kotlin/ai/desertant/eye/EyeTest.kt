@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 /**
  * Instrumented tests over the real on-device path: JNI, the Swift core, and
- * LiteRT running each function as a signature of eye.tflite. The expected
+ * the Ant Kernels running each function of ant/eye.antk. The expected
  * analysis is the reference the Swift and Node suites check
  * (Tests/EyeTests/Resources, packaged as test assets). The model is adopted from
  * the test assets when a local export was packaged (EYE_MODEL_DIR at build
@@ -33,13 +33,18 @@ class EyeTest {
 
     private val context get() = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    /** A local export (EYE_MODEL_DIR, with Face's detector and embedder) when the assets hold one, else the cache. */
+    /**
+     * A local export (EYE_MODEL_DIR, with Face's detector and embedder) when the assets hold Eye's Ant Kernels file,
+     * else the cache. On arm64 Face's graphs run only on the Ant Kernels, so its LiteRT files aren't adopted there.
+     */
     private val directory by lazy {
-        if ("eye.tflite" in assets.list("").orEmpty()) {
+        val arm64 = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+        if (!arm64 && "eye.antk" in assets.list("ant").orEmpty()) {
             File(context.cacheDir, "eye-local").apply {
-                mkdirs()
-                for (name in listOf("eye.tflite", "eye_meta.json", "face_detect.tflite", "face.tflite")) {
-                    if (name !in assets.list("").orEmpty()) continue
+                File(this, "ant").mkdirs()
+                for (name in listOf("ant/eye.antk", "eye_meta.json", "face_detect.tflite", "face.tflite")) {
+                    val (folder, file) = name.substringBeforeLast('/', "") to name.substringAfterLast('/')
+                    if (file !in assets.list(folder).orEmpty()) continue
                     assets.open(name).use { src -> File(this, name).outputStream().use { src.copyTo(it) } }
                 }
             }.path
@@ -138,5 +143,13 @@ class EyeTest {
         assertNull(analysis.faces)
         assertNull(analysis.confidence(Tags.DOG))
         assertTrue(analysis.details!!.sharpness!!.score in 0.0..1.0)
+    }
+
+    /** Sizes whose pixel count overflows Int are refused as mismatched, not divided by zero or wrapped into a match. */
+    @Test fun rejectsSizesThatOverflow() {
+        for ((w, h, n) in listOf(Triple(65536, 65536, 12), Triple(65537, 65536, 196608), Triple(Int.MAX_VALUE, 2, 6))) {
+            val error = runCatching { runBlocking { eye.analyze(ByteArray(n), w, h) } }.exceptionOrNull()
+            assertTrue("${w}x$h: $error", error is IllegalArgumentException)
+        }
     }
 }

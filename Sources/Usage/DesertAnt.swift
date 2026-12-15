@@ -55,10 +55,11 @@ public enum DesertAnt {
         set { withLock { storedSendsDeviceContext = newValue } }
     }
 
-    /// Whether models compile faster for the Neural Engine on the M6 and A20 Pro.
-    /// `true` by default. On an iPhone 18 Pro, Voz's first load takes 9.5s with
-    /// this setting and 33.4s without it. Predictions and outputs are the same
-    /// either way.
+    /// Whether models compile faster for the Neural Engine on the M6 and A20 Pro
+    /// before iOS and macOS 27.2. `true` by default. On an iPhone 18 Pro on iOS 27.0,
+    /// Voz's first load takes 9.5s with this setting and 33.4s without it.
+    /// Predictions and outputs are the same either way. From 27.2 the SDK doesn't
+    /// use the options, whatever this setting says.
     ///
     /// This setting uses a private Core ML API. To use only public APIs, set it
     /// to `false` before the first model loads:
@@ -80,6 +81,28 @@ public enum DesertAnt {
     public static var logLevel: LogLevel {
         get { Log.level }
         set { Log.level = newValue }
+    }
+
+    /// Seconds a model download may go without a byte before it fails with
+    /// `ModelStoreError.unreachable`, headers included. 30 by default; set it
+    /// with ``setDownloadLimits(stallSeconds:fetchSeconds:)``.
+    public static var stallSeconds: Double { DownloadLimits.stallSeconds }
+
+    /// Seconds a model's files may take to download in all before the download
+    /// fails with `ModelStoreError.unreachable`. 1800 by default; set it with
+    /// ``setDownloadLimits(stallSeconds:fetchSeconds:)``.
+    public static var fetchSeconds: Double { DownloadLimits.fetchSeconds }
+
+    /// Set how long a model download may wait, before a model downloads:
+    /// either limit or both, in seconds above 0, or `.infinity` for none. A
+    /// value that isn't seconds above 0 throws `DownloadLimitError`, and
+    /// neither limit changes.
+    ///
+    /// ```swift
+    /// try DesertAnt.setDownloadLimits(stallSeconds: 60, fetchSeconds: 3600)
+    /// ```
+    public static func setDownloadLimits(stallSeconds: Double? = nil, fetchSeconds: Double? = nil) throws {
+        try DownloadLimits.set(stallSeconds: stallSeconds, fetchSeconds: fetchSeconds)
     }
 
     /// Where every message the SDK and its runtimes write goes, as

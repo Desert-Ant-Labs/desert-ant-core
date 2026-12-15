@@ -1,6 +1,7 @@
 package ai.desertant.moderator
 
 import ai.desertant.androidtest.assertRecordsWhereItRan
+import ai.desertant.core.DesertAnt
 import android.graphics.BitmapFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -22,8 +23,10 @@ import kotlin.math.abs
 
 /**
  * Instrumented tests over the real on-device path: JNI, the Swift core, and
- * LiteRT. Expected scores are the reference goldens the Swift and Node suites
- * check (Tests/ModeratorTests/Resources, packaged as test assets). The model is
+ * LiteRT or the Ant Kernels. Expected scores are the goldens the Swift and Node
+ * suites check (Tests/ModeratorTests/Resources, packaged as test assets), for the
+ * file that ran: the Ant Kernels file's for this CPU's lane, held to the 1.2e-7
+ * that lanes move across devices, else the LiteRT file's. The model is
  * adopted from the test assets when a local export was packaged
  * (MODERATOR_MODEL_DIR at build time), else downloaded at the pinned revision.
  */
@@ -32,18 +35,32 @@ class ModeratorTest {
     private lateinit var moderator: Moderator
     private val assets = InstrumentationRegistry.getInstrumentation().context.assets
     private val golden by lazy { JSONObject(assets.open("moderator_golden.json").bufferedReader().readText()) }
-    /** Android loads moderator.tflite, so it compares against the LiteRT file's own outputs when the golden has them. */
-    private val expected by lazy { golden.optJSONObject("litert") ?: golden }
+
+    /** The goldens and tolerance for the file the latest run used, read from what it recorded. */
+    private fun expected(): Pair<JSONObject, Double> {
+        val graphs = DesertAnt.recentRuns("moderator").lastOrNull()?.graphs.orEmpty().map { it.graph }
+        val ant = golden.optJSONObject("antKernels")
+        if (ant != null && graphs.any { it.endsWith(".antk") }) return ant.getJSONObject(antLane()) to 1.2e-7
+        return (golden.optJSONObject("litert") ?: golden) to 0.02
+    }
+
+    /** The kernel lane whose scores this CPU gives: on arm64 the best instruction set its features list. */
+    private fun antLane(): String {
+        // Every x86 kernel set gives the dot product lane's scores.
+        if (android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") return "dotprod"
+        val features = File("/proc/cpuinfo").readLines().firstOrNull { it.startsWith("Features") }.orEmpty()
+            .substringAfter(':').trim().split(' ')
+        return when {
+            "i8mm" in features -> "i8mm"
+            "asimddp" in features -> "dotprod"
+            else -> "neon"
+        }
+    }
 
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val directory = if ("moderator.tflite" in assets.list("").orEmpty()) {
-            File(context.cacheDir, "moderator-local").apply {
-                mkdirs()
-                assets.open("moderator.tflite").use { src -> File(this, "moderator.tflite").outputStream().use { src.copyTo(it) } }
-            }.path
-        } else null
-        moderator = Moderator(context, directory)
+        // The Ant Kernels are Moderator's only runtime on Android, so the SDK downloads their file.
+        moderator = Moderator(context, null)
         runBlocking { moderator.download() }
     }
 
@@ -64,7 +81,7 @@ class ModeratorTest {
         val pairs = listOf(got.nipples to "nipples", got.genitals to "genitals", got.buttocks to "buttocks",
             got.nude to "nude", got.sexAct to "sexAct")
         for ((value, key) in pairs) {
-            assertTrue("$key: got $value, want ${want.getDouble(key)}", abs(value - want.getDouble(key)) < tolerance)
+            assertTrue("$key: got $value, want ${want.getDouble(key)}", abs(value - want.getDouble(key)) <= tolerance)
         }
     }
 
@@ -73,7 +90,8 @@ class ModeratorTest {
         val (w, h) = s.getInt("width") to s.getInt("height")
         for (quality in Quality.entries) {
             val result = moderator.analyze(synthetic(w, h), w, h, Options(quality = quality))
-            assertClose(result.regions, expected.getJSONObject("synthetic").getJSONObject(quality.name.lowercase()), 0.02)
+            val (expected, tolerance) = expected()
+            assertClose(result.regions, expected.getJSONObject("synthetic").getJSONObject(quality.name.lowercase()), tolerance)
         }
         assertRecordsWhereItRan("moderator")
     }
@@ -83,7 +101,8 @@ class ModeratorTest {
         val bitmap = assets.open(sfw.getString("file")).use { BitmapFactory.decodeStream(it) }
         for (quality in Quality.entries) {
             val result = moderator.analyze(bitmap, Options(quality = quality))
-            assertClose(result.regions, expected.getJSONObject("sfw").getJSONObject(quality.name.lowercase()), 0.02)
+            val (expected, tolerance) = expected()
+            assertClose(result.regions, expected.getJSONObject("sfw").getJSONObject(quality.name.lowercase()), tolerance)
             assertFalse(result.isNSFW)
         }
     }
@@ -99,12 +118,21 @@ class ModeratorTest {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         val result = moderator.analyze(bitmap)
         assertTrue("score ${result.score}", result.isNSFW)
-        assertClose(result.regions, expected.getJSONObject("positive").getJSONObject("accurate"), 0.05)
+        // JPEG decoders differ slightly, so the painting keeps a looser bound than the lossless inputs.
+        assertClose(result.regions, expected().first.getJSONObject("positive").getJSONObject("accurate"), 0.05)
         assertFalse(moderator.analyze(bitmap, Options(threshold = 0.99)).isNSFW)
     }
 
     @Test fun rejectsMismatchedPixels() {
         val error = runCatching { runBlocking { moderator.analyze(ByteArray(5), 2, 2) } }.exceptionOrNull()
         assertTrue(error is IllegalArgumentException)
+    }
+
+    /** Sizes whose pixel count overflows Int are refused as mismatched, not divided by zero or wrapped into a match. */
+    @Test fun rejectsSizesThatOverflow() {
+        for ((w, h, n) in listOf(Triple(65536, 65536, 12), Triple(65537, 65536, 196608), Triple(Int.MAX_VALUE, 2, 6))) {
+            val error = runCatching { runBlocking { moderator.analyze(ByteArray(n), w, h) } }.exceptionOrNull()
+            assertTrue("${w}x$h: $error", error is IllegalArgumentException)
+        }
     }
 }

@@ -64,7 +64,7 @@ extension Clear {
             path: path, sampleRate: sampleRate,
             channels: options.channelMode == .mono ? 1 : nil)
         let channelCount = reader.channelCount
-        let enhancer = ClearEnhancer(sessions: assets.sessions)
+        let enhancer = ClearEnhancer(sessions: assets.sessions, chunkBatch: assets.chunkBatch)
         let meter = Loudness.StreamingMeter(sampleRate: sampleRate, channels: channelCount)
 
         // The front end is per window and quick; report it once so the phase

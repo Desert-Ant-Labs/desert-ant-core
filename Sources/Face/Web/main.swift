@@ -1,16 +1,20 @@
-#if os(WASI)
+// Face's browser core: the detector (ant/face_detect.antk) and embedder (ant/face.antk)
+// on the Ant Kernels' wasm build.
+#if os(WASI) && DAL_WASM_ANT
 import DesertAnt
 import WasmBindings
 @_spi(FaceBindings) import Face
 
-// The page compiles the detector (the artifact) itself; the embedder is a
-// sidecar it compiles under its file name.
 installWasmModel(
-    WasmModel(FaceModel.self, binding: FaceBinding.self, selfHosted: { _, detect in
-        FaceBinding.make(detect: detect,
-                         embed: inferenceSession(model: FaceModel.embedder(for: .web), sdk: FaceModel.sdkInfo))
-    }, selfHostedVariant: { variant, _, detect in
-        guard variant == "detector" else { throw FaceError.resourceMissing }
-        return FaceBinding.make(detect: detect)
-    }))
+    WasmModel(FaceModel.self, binding: FaceBinding.self, sidecars: [], opensAntSession: false,
+              selfHosted: { _, _ in
+                  let detect = try antWebLicensedSession(registered: FaceModel.antDetector, sdk: FaceModel.sdkInfo)
+                  let embed = try antWebLicensedSession(registered: FaceModel.antEmbedder, sdk: FaceModel.sdkInfo)
+                  return FaceBinding.make(detect: detect, embed: embed, antKernels: true)
+              },
+              selfHostedVariant: { variant, _, _ in
+                  guard variant == "detector" else { throw FaceError.resourceMissing }
+                  let detect = try antWebLicensedSession(registered: FaceModel.antDetector, sdk: FaceModel.sdkInfo)
+                  return FaceBinding.make(detect: detect, antKernels: true)
+              }))
 #endif
