@@ -2468,7 +2468,7 @@
       "family": "diffusionGemma",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2535,7 +2535,7 @@
       "family": "gemma4",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2631,7 +2631,7 @@
       "family": "gemma4",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2727,7 +2727,7 @@
       "family": "inkling",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2800,7 +2800,7 @@
       "family": "dense",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2881,7 +2881,7 @@
       "family": "qwen35",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2955,7 +2955,7 @@
       "family": "qwen35",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -3021,7 +3021,7 @@
       "family": "hybrid",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
