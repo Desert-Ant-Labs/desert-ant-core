@@ -9,11 +9,11 @@ Multilingual on-device PII detection and redaction.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 27 |
-| **Weights** | [v0.4.2](https://huggingface.co/desert-ant-labs/redact/tree/v0.4.2) |
+| **Weights** | [v0.4.3](https://huggingface.co/desert-ant-labs/redact/tree/v0.4.3) |
 | **Demo** | https://desertant.com/models/redact/ |
 <!-- model:end -->
 
-Strip names, addresses, emails, phone numbers, cards, IBANs and national IDs out of text before it leaves the device, across 27 [languages](#languages). Redact replaces each one with a placeholder, so you can send the redacted text to an LLM and put the original values back in its reply. A token classifier finds names and addresses, and a pattern layer catches structured IDs. The model is 11.6MB as 4-bit Core ML on Apple platforms, or 24.5MB as int8 LiteRT on Android, Linux, Windows, Node and the web.
+Strip names, addresses, emails, phone numbers, cards, IBANs and national IDs out of text before it leaves the device, across 27 [languages](#languages). Redact replaces each one with a placeholder, so you can send the redacted text to an LLM and put the original values back in its reply. A token classifier finds names and addresses, and a pattern layer catches structured IDs. The SDK downloads 25.1MB of weights. On Apple platforms the Swift SDK builds the Core ML classifier from `ant/redact.antk`.
 
 > `"Call Anna Kovács at anna@example.hu, IBAN GB29NWBK60161331926819"` →
 > `"Call [GIVEN_NAME_1] [SURNAME_1] at [EMAIL_1], IBAN [BANK_ACCOUNT_1]"`
@@ -24,7 +24,7 @@ Strip names, addresses, emails, phone numbers, cards, IBANs and national IDs out
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Redact` product to your target.
@@ -32,15 +32,14 @@ Then add the `Redact` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:redact")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/redact @litertjs/core   # browser
-npm i @desert-ant-labs/redact                  # Node, prebuilt native core
+npm i @desert-ant-labs/redact
 ```
 <!-- model-install:end -->
 
@@ -86,6 +85,8 @@ Redact(context).use { redact ->
 
 ### JavaScript
 
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+
 ```ts
 import { Redact } from "@desert-ant-labs/redact";     // browser
 // import { Redact } from "@desert-ant-labs/redact/native"; // server-side Node
@@ -121,12 +122,12 @@ We scored every system below with the same scoring code, on the same rows. Each 
 
 | System | Recall | Precision | Size | Params |
 |---|---:|---:|---:|---:|
-| **redact** | **88.8** | **99.6** | **11.6MB** | **23M** |
+| **redact** | **88.8** | **99.6** | **25.1MB** | **23M** |
 | GLiNER-PII | 91.1 | 90.4 | 2.3GB | 570M |
 | Rampart | 61.4 | 97.2 | 14.7MB | 18.5M |
 | OpenAI privacy filter | 60.2 | 93.5 | 3GB | 1.5B |
 
-Recall is the share of personal data a system masks fully, so none of it leaks. We macro-average recall over WikiANN, MultiNERD and a format-valid structured-PII set, across 24 EU languages. Precision is the share of masked spans that really were personal data, measured on the structured set. The size column shows the Core ML build that Redact uses on Apple platforms. On Android, Linux, Windows, the browser and Node, Redact uses the LiteRT build, which is 24.5MB.
+Recall is the share of personal data a system masks fully, so none of it leaks. We macro-average recall over WikiANN, MultiNERD and a format-valid structured-PII set, across 24 EU languages. Precision is the share of masked spans that really were personal data, measured on the structured set. Redact's size is the size of the `.antk` weights.
 
 Every false positive corrupts the text your LLM receives. We test for false positives on 11,528 rows in 27 languages that hold no personal data but look like they might: sentence-initial capitals, ALL-CAPS input, month and weekday names, UI vocabulary, bare numbers and company names. Redact returns 94.1% of those rows untouched.
 

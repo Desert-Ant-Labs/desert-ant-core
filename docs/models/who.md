@@ -8,7 +8,7 @@ On-device speaker labeling: per-person turns with timestamps.
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v0.3.4](https://huggingface.co/desert-ant-labs/who/tree/v0.3.4) |
+| **Weights** | [v0.3.5](https://huggingface.co/desert-ant-labs/who/tree/v0.3.5) |
 | **Demo** | https://desertant.com/models/who/ |
 | **Status** | Beta |
 <!-- model:end -->
@@ -17,7 +17,7 @@ Label the speakers in a recording and see exactly when each person starts and st
 
 Use the timestamps to label a transcript by speaker, jump to the next time a guest talks, or cut every time the speaker changes. Who is a speaker diarization model made for podcasts, interviews, calls and meetings, and handles recordings of any length.
 
-Who numbers the speakers in the order they first speak, and when two people talk at once, Who marks both of them. Who processes each five-minute section in one pass and matches voices across sections. Who runs on the Neural Engine on Apple platforms, through LiteRT on Linux, Windows and Android, and through WebAssembly in the browser and Node. There's also an ONNX build. The Core ML download is 81MB as float16 or 42MB with 8-bit weights, and both builds have the same error rate on AMI meetings, 12.6%.
+Who numbers the speakers in the order they first speak, and when two people talk at once, Who marks both of them. Who processes each five-minute section in one pass and matches voices across sections. Who runs on the Neural Engine on Apple platforms, and on the Ant Kernels on Android, Linux, Windows and in the browser. In Node, Who runs Core ML on macOS and the Ant Kernels on Linux. The SDK downloads 32MB of 8-bit weights and supporting files. On Apple platforms, the Swift SDK builds five Core ML programs on the device.
 
 <!-- model-install:start -->
 ## Install
@@ -25,7 +25,7 @@ Who numbers the speakers in the order they first speak, and when two people talk
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Who` product to your target.
@@ -33,15 +33,14 @@ Then add the `Who` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:who")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/who @litertjs/core   # browser
-npm i @desert-ant-labs/who                  # Node, prebuilt native core
+npm i @desert-ant-labs/who
 ```
 <!-- model-install:end -->
 
@@ -86,9 +85,11 @@ for (turn in result.turns) {
 who.close()
 ```
 
-On Android the graphs run through LiteRT on the CPU, the 8-bit build, 32 MB. Create one `Who` and reuse it; `diarize` suspends on a background dispatcher. `result.keepingSpeakers(minimumShare = 0.05)` drops the speakers under a share of the recording, a laugh or a jingle that got a number of its own, as the Swift SDK's `keepingSpeakers(minimumShare:)` does.
+On Android the graphs run on the Ant Kernels on the CPU, a 32MB download. Create one `Who` and reuse it; `diarize` suspends on a background dispatcher. `result.keepingSpeakers(minimumShare = 0.05)` drops the speakers under a share of the recording, a laugh or a jingle that got a number of its own, as the Swift SDK's `keepingSpeakers(minimumShare:)` does.
 
 ### JavaScript
+
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
 import { Who } from "@desert-ant-labs/who";           // browser
@@ -123,20 +124,7 @@ let who = Who()                                        // downloads the 8-bit bu
 let result = try await who.diarize(contentsOf: url)    // or diarize(samples:sampleRate:)
 ```
 
-What differs underneath: the model runs through LiteRT on the CPU, and the download is the 8-bit build, 32 MB, the one precision published for these platforms. `Who(variant: .fp16)` is an error here rather than a silent switch, since there is no float16 build to load. The turns match the Apple platforms' within the arithmetic of the runtimes.
-
-Threads: LiteRT takes half the machine's logical cores, at most eight; set `DAL_LITERT_THREADS` to choose.
-
-
-### Choosing a precision
-
-Two precisions are published. Both compute at float16 on the Neural Engine and run at the same speed; `.int8` stores its weights as 8-bit integers and halves the download, at a cost of about half a point of diarization error and with no saving in memory, since the Engine decompresses the weights at load. `.fp16` is the default and the one to ship unless the download size decides.
-
-```swift
-let who = Who(variant: .int8)                          // about half the download
-```
-
-`.fp16` is the default.
+Linux and Windows run the same 8-bit weights on the Ant Kernels.
 
 ### Downloading ahead of time
 
@@ -155,24 +143,12 @@ if !who.isDownloaded() {
 
 ## Files
 
-Each folder holds the model for one runtime, plus its own copy of the four supporting files.
-
-| Directory | Runtime | Weights | Size |
-|---|---|---|---:|
-| `coreml-fp16/` | Core ML, compiled | float16 | 81MB |
-| `coreml-int8/` | Core ML, compiled | 8-bit | 42MB |
-| `litert-int8/` | LiteRT | 8-bit | 32MB |
-| `onnx-int8/` | ONNX Runtime | 8-bit matrix products, the rest float32 | 99MB |
-
-The Core ML and ONNX folders hold five graphs each. The LiteRT folder holds the same five as signatures of one file, `who.tflite`.
+`Who()` uses `.int8` on every platform. If your app specifies `.fp16`, switch to `Who()`. Loading `.fp16` throws `WhoError.invalidModel`.
 
 | File | Contents |
 |---|---|
-| `encoder_6000` | From 60s of audio to voice frames |
-| `queries_6000` | The speakers in those 60s and when each one speaks |
-| `encoder_30000` | From 300s of audio to voice frames |
-| `queries_30000` | The speakers in those 300s and when each one speaks |
-| `voice_3256` | A voice print of a 30s stretch, used to match speakers across sections |
+| `ant/who.antk` | An encoder and a speaker query graph for each window length, 60s and 300s |
+| `ant/voice.antk` | The voice graph that matches speakers across sections |
 | `who_meta.json` | The front end's geometry, each graph's input and output names, the decision thresholds |
 | `who_mel_banks.f32` | The mel filterbank the encoders read, 80 by 257, little-endian |
 | `who_voice_banks.f32` | The mel filterbank the voice graph reads |
@@ -214,18 +190,9 @@ On VoxConverse, the error rate rises with the number of speakers in a recording.
 
 ## Performance
 
-Through the SDK.
+With desert-ant-core 4.2.0 on a MacBook Pro (M5 Pro, macOS 26.6), the 8-bit Core ML build ran 965x faster than real time on 16 meetings totaling 544 minutes.
 
-| Device | SDK | Workload | Result |
-|---|---|---|---:|
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | float16 build, 16 meetings, 544 minutes | 953x faster than real time |
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | 8-bit build, 16 meetings, 544 minutes | 965x faster than real time |
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | float16 build, model loaded | 241MB memory |
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | float16 build, an 8-minute recording | 279MB peak memory |
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | float16 build, a 34-minute recording | 377MB peak memory |
-| MacBook Pro, M5 Pro, macOS 26.6 | desert-ant-core 4.2.0, coreml | float16 build, a 2.65-hour recording | 867MB peak memory |
-
-On CPU alone, the 8-bit LiteRT build runs the same 544 minutes in 89s on the M5 Pro, measured outside the SDK.
+On CPU alone, the 8-bit LiteRT build runs the same 544 minutes in 89s on the M5 Pro, measured outside the SDK. Outside Apple platforms, the SDK runs the Ant Kernels files instead.
 
 ## Limitations
 

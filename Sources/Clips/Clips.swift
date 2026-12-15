@@ -4,16 +4,20 @@ import Transcript
 /// Errors thrown while loading or running the model. (`MessageError` is
 /// `LocalizedError` wherever Foundation exists, so `localizedDescription`
 /// shows `message`.)
-public enum ClipError: MessageError, Sendable {
+public enum ClipError: MessageError, Equatable, Sendable {
     /// A model resource (an export or the tokenizer) could not be found.
     case modelNotFound
     /// On-device selection failed or returned an unexpected output.
     case predictionFailed
+    /// Clips' runtime can't run on this device: on Android, Linux and x86_64 Windows that's the Ant Kernels, whose
+    /// self-test failed here, whose file didn't load, or which computed a value that isn't finite.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .modelNotFound: "A Clips model resource was not found."
         case .predictionFailed: "On-device clip selection failed."
+        case .unsupported(let m): "Clips can't run on this device: \(m)"
         }
     }
 }
@@ -54,25 +58,20 @@ public final class Clips: @unchecked Sendable {
     /// model loads on the first ``clips(in:limit:)`` or ``download(progress:)``,
     /// off your calling thread.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise the
-    /// model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
+    /// On Apple platforms, omitting `computeUnits` or passing ``ComputeUnits/all``
+    /// lets Clips use the CPU and Neural Engine. If either function fails to open,
+    /// Clips retries both on the CPU.
     ///
-    /// `computeUnits` is which backends Core ML may prepare and run the graph
-    /// on. It defaults to ``ComputeUnits/cpuAndNeuralEngine`` rather than
-    /// ``ComputeUnits/all`` because the export was chosen on ANE latency, and
-    /// preparing a GPU path is paid on first load, once per function (`.all`
-    /// compiles two graphs for three backends). Measured on an iPhone 17 Pro
-    /// with the model on disk: `.all` took 3-4 minutes to specialize and
-    /// `.cpuAndNeuralEngine` ~41s, with selection latency unchanged (5.31s ->
-    /// 4.92s on a 49-sentence transcript). Pass `.cpuOnly` to take the ANE out
-    /// of the picture when diagnosing a partitioning problem.
-    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+    /// The default avoids preparing a GPU path for each function. On an iPhone 17 Pro
+    /// with the model on disk, Core ML took about 41 seconds to specialize the program
+    /// with `.cpuAndNeuralEngine` and 3-4 minutes with Core ML's `.all`. Selection
+    /// took 4.92s and 5.31s respectively on a 49-sentence transcript. Pass `.cpuOnly`
+    /// to rule out the Neural Engine when diagnosing a partitioning problem.
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
@@ -81,8 +80,8 @@ public final class Clips: @unchecked Sendable {
     /// `~/.cache` on the web). On Apple/Linux FileManager provides it, so the
     /// public `init(directory:)` passes `nil`.
     @_spi(ClipBindings)
-    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
-        model = LoadedModel(ClipModel.self, directory: directory, cacheRoot: cacheRoot) { files in
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits? = nil) {
+        model = LoadedModel(ClipModel.distribution, directory: directory, cacheRoot: cacheRoot) { files in
             try Model(assets: await .clip(files: files, computeUnits: computeUnits))
         }
     }

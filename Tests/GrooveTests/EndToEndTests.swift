@@ -4,6 +4,23 @@ import Testing
 
 @testable import Groove
 
+#if canImport(CoreML)
+import TestSupport
+
+@Test(.modelBacked)
+func grooveBuildsFromTheDownloadedWeights() async throws {
+    let files = try await ModelFixture.files(GrooveModel.self)
+    let groove = Groove(directory: files.rootPath)
+    #expect(groove.isDownloaded())
+    var clicks = [Float](repeating: 0, count: 8 * 22_050)
+    for i in stride(from: 0, to: clicks.count, by: 11_025) { clicks[i] = 1 }
+    let song = try await groove.analyze(samples: clicks, sampleRate: 22_050)
+    #expect(abs(song.duration - 8) < 0.001)
+    #expect(song.tempo.isFinite)
+    #expect(files.exists(".antcompiled/" + GrooveModel.coreML))
+}
+#endif
+
 /// The whole pipeline, audio file to Song, against the Python pipeline on the
 /// same file (`groove_pipeline_golden.json`, LiteRT).
 ///

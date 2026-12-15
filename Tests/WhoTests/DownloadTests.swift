@@ -26,7 +26,7 @@ struct DownloadTests {
     @Test func downloadsTheDefaultVariantAndThenDiarizes() async throws {
         let cache = Self.scratch()
         defer { try? FileManager.default.removeItem(atPath: cache) }
-        let who = Who(directory: nil, cacheRoot: cache)
+        let who = Who(directory: cache)
         #expect(!who.isDownloaded())
         let reported = Reported()
         try await who.download { reported.observe($0) }
@@ -34,14 +34,15 @@ struct DownloadTests {
         #expect(reported.highest >= 0.99)
         let result = try await who.diarize(samples: SmokeTests.audio(seconds: 40), sampleRate: 16000)
         #expect(abs(result.duration - 40) < 1e-6)
-    }
-
-    @Test func theOtherVariantIsItsOwnDownload() async throws {
-        let cache = Self.scratch()
-        defer { try? FileManager.default.removeItem(atPath: cache) }
-        let int8 = Who(directory: nil, cacheRoot: cache, variant: .int8)
-        try await int8.download()
-        #expect(int8.isDownloaded())
-        #expect(!Who(directory: nil, cacheRoot: cache, variant: .fp16).isDownloaded())
+        #expect(Who(directory: cache, variant: .int8).isDownloaded())
+        #expect(!Who(directory: cache, variant: .fp16).isDownloaded())
+        #if canImport(CoreML)
+        let root = URL(fileURLWithPath: cache)
+        for graph in ModelVariant.graphs {
+            let program = ModelVariant.int8.compiled(graph)
+            #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(program).path))
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".antcompiled/" + program).path))
+        }
+        #endif
     }
 }

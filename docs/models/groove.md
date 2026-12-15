@@ -8,7 +8,7 @@ On-device music analysis: beats, bars, tempo, drum hits, sections and energy.
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v1.0.0](https://huggingface.co/desert-ant-labs/groove/tree/v1.0.0) |
+| **Weights** | [v1.1.0](https://huggingface.co/desert-ant-labs/groove/tree/v1.1.0) |
 <!-- model:end -->
 
 Find the beats, bars, tempo, drum hits and sections of a song, on device. Use Groove in a video editor that cuts on the beat, a light show that pulses with the kick, a rhythm game paced to the bars, a DJ tool that lines up two tracks, or a music library that tags tempo.
@@ -19,7 +19,7 @@ Find the beats, bars, tempo, drum hits and sections of a song, on device. Use Gr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Groove` product to your target.
@@ -27,15 +27,14 @@ Then add the `Groove` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:groove")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/groove @litertjs/core   # browser
-npm i @desert-ant-labs/groove                  # Node, prebuilt native core
+npm i @desert-ant-labs/groove
 ```
 <!-- model-install:end -->
 
@@ -86,7 +85,7 @@ groove.close()
 
 ### JavaScript
 
-The default import is the browser build, which runs on WebAssembly and LiteRT.js. For inference in Node, import the `/native` subpath, which runs a prebuilt native core.
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```js
 import { Groove } from "@desert-ant-labs/groove";           // browser
@@ -126,12 +125,11 @@ let bigMoments = song.sections.filter { $0.strength > 0.7 }
 
 | File | Platforms | Size |
 | --- | --- | ---: |
-| `groove.mlmodelc` | Apple | 1.4MB |
-| `groove.tflite` | Android, Linux, Windows, browser, Node | 4.9MB |
+| `ant/groove.antk` | Apple, Android, Linux, Windows, browser and Node | 3.7MB |
 | `groove_meta.json` | all | 3KB |
 | `mel_filters.f32` | all | 263KB |
 
-The SDK decodes the audio, mixes it to mono at 22,050Hz and computes the log-mel spectrogram. The SDK then runs the network on 30s windows that overlap by 6s, joins the windows and builds the timeline.
+On Apple platforms the SDK builds the Core ML program from `ant/groove.antk`. The SDK decodes the audio, mixes it to mono at 22,050Hz and computes the log-mel spectrogram. The SDK then runs the network on 30s windows that overlap by 6s, joins the windows and builds the timeline.
 
 ## Results
 
@@ -141,9 +139,9 @@ Every number is a mir_eval F-measure in percent, at the standard tolerance: 70ms
 
 GTZAN has 999 songs. Bars are scored on the downbeats.
 
-| Model | Size | Beats | Bars |
-| --- | ---: | ---: | ---: |
-| Groove, Core ML on the Apple Neural Engine | 1.4MB | 89.9 | 80.4 |
+| Model | Beats | Bars |
+| --- | ---: | ---: |
+| Groove, Core ML on the Apple Neural Engine | 89.9 | 80.4 |
 
 ### Drum hits on real recordings
 

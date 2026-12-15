@@ -15,7 +15,7 @@ import TestSupport
 struct AlignBindingTests {
     /// A refiner over the cached model, reached through the binding only.
     private func refiner() async throws -> Align {
-        let files = try await ModelFixture.files(AlignModel.self)
+        let files = try await ModelFixture.preparedFiles(AlignModel.self)
         return Align(assets: try await .align(files: files, computeUnits: .cpuOnly, revision: nil))
     }
 

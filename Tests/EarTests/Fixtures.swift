@@ -13,18 +13,13 @@ import Foundation
 /// It lives outside the suites because a suite's own trait cannot refer to the
 /// type it is defining.
 enum EarFixtures {
-    /// A directory holding this platform's model files.
-    ///
-    /// Checked against the artifact the catalog names for the platform in hand,
-    /// not against the Core ML one: on Linux the file is `ear.tflite`, and
-    /// hardcoding `ear.mlmodelc` would silently skip every accuracy test off Apple.
     static var modelDirectory: String? {
         let path = ProcessInfo.processInfo.environment["EAR_MODEL_DIR"]
             ?? NSHomeDirectory() + "/work/ear/model"
         let expanded = NSString(string: path).expandingTildeInPath
-        let artifact = EarModel.artifact(for: .current)
-        return FileManager.default.fileExists(atPath: expanded + "/" + artifact)
-            ? expanded : nil
+        guard let inputs = EarModel.distribution.currentFiles,
+              inputs.allSatisfy({ FileManager.default.fileExists(atPath: expanded + "/" + $0) }) else { return nil }
+        return expanded
     }
 
     static var filterbank: [UInt8]? {

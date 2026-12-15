@@ -5,11 +5,11 @@ To run a model offline, download its files and point the SDK at the folder. The 
 1. Find the model's `Catalog.swift` in [`Sources/`](https://github.com/Desert-Ant-Labs/desert-ant-core/tree/main/Sources), at the tag you build against. The catalog lists the Hugging Face repo, the revision, and the files for each platform.
 2. Download those files with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli). For example, Redact on Apple platforms:
    ```bash
-   hf download desert-ant-labs/redact --revision v0.4.0 \
-     --include "redact.mlmodelc/*" redact_tokenizer.bin labels.json \
+   hf download desert-ant-labs/redact --revision v0.4.3 \
+     --include ant/redact.antk redact_tokenizer.bin labels.json \
      --local-dir redact
    ```
-   On Android, Linux, Windows, and the web, the catalog lists `redact.tflite` in place of the `.mlmodelc` folder.
+   On Apple platforms, the Swift SDK builds the Core ML program from `ant/redact.antk` and saves it in `redact/.antcompiled`. If your app bundles the files, copy them to a writable folder before the first load.
 3. Point the SDK at the folder:
    - Swift: `Redact(directory: path)`
    - Kotlin: `Redact(context, directory = path)`

@@ -5,6 +5,7 @@
 #USAGE flag "--shapes-pilot" help="Run the offline Shapes inference pilot with DAL_IOS_SHAPES_MODEL_DIR"
 #USAGE flag "--simulator <udid>" help="Select a specific iOS simulator"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
+dal_prune_stale_swiftpm_binary_cache
 
 # The auto-generated "<package>-Package" scheme builds every target and runs
 # every suite, so this covers every model. -skipMacroValidation avoids the
@@ -54,21 +55,24 @@ fi
 pilot_flags=()
 parallel=YES
 stage_pilot() {
-    local key="$1" entry="$2" suite="$3" dir
+    local key="$1" suite="$2" dir entry
+    shift 2
     dir="${!key:-}"
-    if [[ -z "$dir" || ! -e "$dir/$entry" ]]; then
-        echo "error: $key must contain the pinned $entry" >&2
-        exit 1
-    fi
+    for entry in "$@"; do
+        if [[ -z "$dir" || ! -f "$dir/$entry" ]]; then
+            echo "error: $key must contain the pinned $entry" >&2
+            exit 1
+        fi
+    done
     export "TEST_RUNNER_$key=$(cd "$dir" && pwd -P)"
     pilot_flags+=("-only-testing:$suite")
     parallel=NO
 }
 if [[ -n "${usage_moderator_pilot:-}" ]]; then
-    stage_pilot DAL_IOS_MODERATOR_MODEL_DIR moderator.mlmodelc ModeratorTests/ModeratorSimulatorParityTests
+    stage_pilot DAL_IOS_MODERATOR_MODEL_DIR ModeratorTests/ModeratorSimulatorParityTests ant/moderator.antk
 fi
 if [[ -n "${usage_shapes_pilot:-}" ]]; then
-    stage_pilot DAL_IOS_SHAPES_MODEL_DIR coreml-palette4/shapes.mlmodelc ShapesTests/ShapesSimulatorParityTests
+    stage_pilot DAL_IOS_SHAPES_MODEL_DIR ShapesTests/ShapesSimulatorParityTests ant/shapes.antk shapes_meta.json
 fi
 
 # Run the bundles in parallel. This package has 21 test targets, so the run is

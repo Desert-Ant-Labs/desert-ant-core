@@ -21,17 +21,24 @@ public enum ModelFixture {
         try await Downloads.shared.task(for: M.id) { try await M.resolve() }.value
     }
 
+    /// Direct asset initializers need the same prepared programs as an SDK load.
+    public static func preparedFiles<M: ModelDeclaration>(_ model: M.Type) async throws -> StoredModel {
+        try await Downloads.shared.task(for: M.id + "#prepared") {
+            try await M.distribution.prepare(files(model))
+        }.value
+    }
+
     /// Copy this platform's declared model files into `directory`, which is how a
     /// user pre-populates a location for a `<Model>(directory:)` initializer. Only
     /// the declared entries are copied, so the cache's `.dal-meta` bookkeeping is
-    /// left behind.
+    /// left behind. Where the device runs the model on the Ant Kernels, those are
+    /// the Ant Kernels' files, the ones it downloads.
     public static func populate<M: ModelDeclaration>(_ model: M.Type, into directory: URL) async throws {
         let files = try await files(model)
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        for entry in M.files[.current] ?? [] {
+        for entry in M.distribution.currentFiles ?? [] {
             let name = entry.hasSuffix("/") ? String(entry.dropLast()) : entry
-            // an entry can sit in a folder of the repo (`coreml-palette4/shapes.mlmodelc`)
             let destination = directory.appendingPathComponent(name)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: URL(fileURLWithPath: files.path(name)), to: destination)

@@ -8,7 +8,7 @@ import TestSupport
 @Suite(.serialized, .modelBacked)
 struct UhmBindingTests {
     private func detector() async throws -> Uhm? {
-        let files = try await ModelFixture.files(UhmModel.self)
+        let files = try await ModelFixture.preparedFiles(UhmModel.self)
         return try? Uhm(modelPath: files.path(UhmModel.artifact(for: .current)))
     }
 

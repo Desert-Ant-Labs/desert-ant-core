@@ -138,16 +138,13 @@ public final class Shapes: @unchecked Sendable {
     /// the model loads on the first ``recognize(points:options:)`` or
     /// ``download(progress:)``, off your calling thread.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise
-    /// the model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// `computeUnits` is the hardware the model may run on (see ``ComputeUnits``).
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root under
@@ -155,9 +152,9 @@ public final class Shapes: @unchecked Sendable {
     /// `~/.cache` on the web). On Apple/Linux FileManager provides it, so the
     /// public `init(directory:)` passes `nil`.
     @_spi(ShapesBindings)
-    public init(directory: String?, cacheRoot: String?) {
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
         model = LoadedModel(ShapesModel.self, directory: directory, cacheRoot: cacheRoot) { files in
-            try Model(assets: await .shapes(files: files))
+            try Model(assets: await .shapes(files: files, computeUnits: computeUnits))
         }
     }
 
