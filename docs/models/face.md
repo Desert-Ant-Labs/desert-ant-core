@@ -8,7 +8,7 @@ On-device face matching across a photo library or through a video.
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v1.0.0](https://huggingface.co/desert-ant-labs/face/tree/v1.0.0) |
+| **Weights** | [v1.1.0](https://huggingface.co/desert-ant-labs/face/tree/v1.1.0) |
 | **Demo** | https://desertant.com/models/face/ |
 <!-- model:end -->
 
@@ -20,7 +20,7 @@ Face finds the faces in a photo and gives each one a faceprint: 128 numbers that
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Face` product to your target.
@@ -28,15 +28,14 @@ Then add the `Face` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:face")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/face @litertjs/core   # browser
-npm i @desert-ant-labs/face                  # Node, prebuilt native core
+npm i @desert-ant-labs/face
 ```
 <!-- model-install:end -->
 
@@ -96,7 +95,11 @@ Face(context).use { face ->
 }
 ```
 
+Every SDK reads pixels the same way, so a photo reaches the model as the same bytes on every platform. Alpha is ignored: a transparent pixel counts as the color stored under it, as Pillow reads it in the pipelines behind the model's results. An image of more than 2^25 pixels (33.5 million, such as 8192 x 4096) is reduced to that many as it decodes, keeping its aspect ratio, so a huge file never costs its full size in memory. On Android, decode with `inPremultiplied = false` to keep the color under transparent pixels; a premultiplied `Bitmap` has none left there.
+
 ### JavaScript
+
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
 import { Face } from "@desert-ant-labs/face";          // browser
@@ -114,7 +117,7 @@ In the browser, `image` can be anything `createImageBitmap` accepts or an `Image
 
 ### Faces without faceprints
 
-`FaceDetector` finds the faces and their five landmarks, and downloads the detector alone: 7.6 MB on Apple platforms, 15 MB elsewhere, against 26 MB and 52 MB for `Face`. `Face` and Eye use the same detector, and an app that uses more than one of them downloads it once.
+`FaceDetector` finds faces and their five landmarks. It downloads only the detector (7.6MB). `Face` adds the embedder (9.6MB). Eye shares the same files, so an app that uses both downloads each file once.
 
 ```swift
 let detector = FaceDetector()
@@ -211,18 +214,20 @@ In Swift the options are `FaceDetector.Options`, which `Face` also takes as `Fac
 | Open Images faces, turned 90, 180 or 270 degrees | AP50 | 0.80 | 0.80 |
 | WIDER Face val | AP easy / medium / hard | 0.8903 / 0.8631 / 0.6960 | |
 
+The LiteRT column scores `face_detect.tflite`. Outside Apple platforms, the SDK runs `ant/face_detect.antk` instead.
+
 ### Files
 
 The SDK downloads these from Hugging Face on first use and caches them. `FaceDetector` and Eye download the detector only.
 
 | File | Size | Contents |
 | --- | ---: | --- |
-| `face_detect.mlmodelc` | 7.6 MB | The detector for Core ML, every op on the Neural Engine |
-| `face.mlmodelc` | 18 MB | The embedder for Core ML, every op on the Neural Engine |
-| `face_detect.tflite` | 15 MB | The detector for LiteRT: Android, Linux, Windows, the browser and Node |
-| `face.tflite` | 37 MB | The embedder for LiteRT |
+| `ant/face_detect.antk` | 7.6MB | The detector for the Ant Kernels: Android, Linux, Windows and the browser, on arm64 and x86-64 |
+| `ant/face.antk` | 9.6MB | The embedder for the Ant Kernels |
 
-In the browser, a `modelBaseUrl` serves `face_detect.tflite` and `face.tflite`, or `face_detect.tflite` alone for `FaceDetector`.
+On Apple platforms the Swift SDK builds each Core ML program from the corresponding `.antk` file.
+
+In the browser, a `modelBaseUrl` serves `ant/face_detect.antk` and `ant/face.antk`, or `ant/face_detect.antk` alone for `FaceDetector`.
 
 ### Speed
 
@@ -236,6 +241,8 @@ Milliseconds per photo, the median of 50 to 100 runs after two warm-up runs: `Fa
 | AMD Ryzen 7 255, Ubuntu 26.04 | LiteRT, CPU | 64 | 77 | 90 | 22 s |
 | Nothing A001T, MediaTek MT6878, Android 16 | LiteRT, GPU (OpenCL) | 173 | 220 | 317 | 3 min 22 s |
 | Chrome 151 on the Mac mini, M6 | LiteRT.js, WebGPU | 21 | 28 | 102 | 1 min 49 s |
+
+The LiteRT rows time `face_detect.tflite` and `face.tflite`. On those devices, the SDK runs the Ant Kernels files instead.
 
 On Apple platforms the first `Face` call after a download takes a few seconds longer, while Core ML compiles the models for the device.
 

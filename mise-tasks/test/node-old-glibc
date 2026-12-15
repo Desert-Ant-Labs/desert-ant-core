@@ -19,13 +19,16 @@ for model in $(dal_select all node); do
     models+=("$model") dirs+=("./packages/$model-node")
 done
 
+# The model packages depend on @desert-ant-labs/ant-web at this version, which npm only has once it is published.
+dirs+=(./packages/ant-web)
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 npm pack --silent --pack-destination "$work" "${dirs[@]}"
 cp Tools/old-glibc.mjs "$work/"
 node_home=$(dirname "$(dirname "$(command -v node)")")
 
-# Without libcurl every load() must reject after the core and LiteRT link; with it, align downloads and refines.
+# Without libcurl every load() must reject after the core links; with it, align downloads and refines.
 docker run --rm -v "$work:/pkgs:ro" -v "$node_home:/opt/node:ro" \
     -e DAL_LICENSE_ENDPOINT -e HF_TOKEN -e DAL_HF_REPO_SUFFIX -e DEBIAN_FRONTEND=noninteractive -e MODELS="${models[*]}" ubuntu:20.04 bash -c '
     set -euo pipefail

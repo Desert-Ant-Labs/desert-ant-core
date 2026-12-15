@@ -1,4 +1,4 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -18,14 +18,14 @@ import Foundation
 ///   Voz's encoder on an M3 Ultra: 34.8 ms per call one at a time, 13.2 ms with
 ///   four in flight. On single-engine chips the same depth is free rather than
 ///   useful.
-/// - **LiteRT** cannot: a session serializes its whole run under a mutex, so
-///   concurrency there means several sessions, one request each. That is what
-///   a caller's session pool is for, and why passing more than one session here
-///   is how a LiteRT model uses more than one core.
+/// - **The Ant Kernels** cannot: a runner serializes its whole run under a
+///   lock, so concurrency there means several sessions, one request each. That
+///   is what a caller's session pool is for, and why passing more than one
+///   session here is how an Ant Kernels model runs two calls at once.
 ///
 /// So the caller says what its work is and hands over the sessions it has; this
 /// decides how many to keep in flight. A pool of one on Core ML runs four deep;
-/// a pool of four on LiteRT runs one deep in each.
+/// a pool of four on the Ant Kernels runs one deep in each.
 public enum ParallelRuns {
 
     /// How many requests to keep in flight per session.

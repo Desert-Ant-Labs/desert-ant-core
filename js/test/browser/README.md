@@ -1,8 +1,6 @@
 # Browser inference
 
-`mise run test:browser` runs every model's real browser path in headless
-Chromium: the Swift → WebAssembly core plus LiteRT.js, on weights downloaded
-from the Hub, through the package's default entry.
+`mise run test:browser` runs every model's real browser path in headless Chromium: the Ant Kernels in WebAssembly (`@desert-ant-labs/ant-web`), on weights downloaded from Hugging Face, through the package's default entry.
 
 ## Why
 
@@ -16,7 +14,7 @@ the one shipped platform nothing executed:
   `#if !os(WASI)`, so no weights are ever loaded there.
 - `test:node` runs the native core, which is a different backend entirely.
 
-So a break in WebAssembly instantiation, the LiteRT.js session, the Hub download
+So a break in WebAssembly instantiation, the Ant Kernels' Web Worker, the Hugging Face download
 in a browser, or the browser side of the `#platform` split would have reached
 consumers. Now it fails here.
 
@@ -42,8 +40,8 @@ Add `packages/<model>-node/test/browser-case.js`. Nothing in the harness
 changes.
 
 ```js
-export async function run({ Model }, { litert, litertWasmDir }) {
-  const model = await Model.load({ litert, litertWasmDir });
+export async function run({ Model }) {
+  const model = await Model.load();
   try {
     return { /* anything structured-cloneable */ };
   } finally {
@@ -64,7 +62,7 @@ everywhere else.
 ## Running it
 
 ```bash
-mise run build:wasm            # required: a stub dist cannot infer
+mise run build:wasm            # required: builds packages/ant-web/builds
 mise run test:browser
 mise run test:browser emo
 mise run test:browser --headed # watch it
@@ -75,11 +73,7 @@ Chromium is fetched on demand on first run. The model download needs network;
 
 ## Running it as a machine with no GPU
 
-CI runners have no GPU, and one model notices. Voz's encoder compiles shaders
-that need `shader-f16`; the software adapter a GPU-less machine exposes does not
-have it, and ONNX Runtime fails to create the session rather than running it
-slowly. Voz's case asks the adapter and falls back to the wasm (CPU) provider,
-which runs the same graphs through the same pipeline.
+CI runners have no GPU, and one model notices. Voz runs its encoder on WebGPU where that is faster. On the software adapter a GPU-less machine exposes, Voz keeps the encoder on the Ant Kernels' CPU path, and Voz's case checks that it did.
 
     DAL_BROWSER_SOFTWARE=1 mise run test:browser
 

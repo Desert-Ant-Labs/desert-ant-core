@@ -3,7 +3,7 @@
 // committed, so the suite downloads the pinned revision into a directory under
 // the package on the first run and reuses it offline afterward. The native core
 // picks each OS's runtime and artifact itself: Core ML (.mlmodelc) on macOS,
-// LiteRT (.tflite) on Linux.
+// the Ant Kernels (ant/clear-studio.antk) on Linux.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
@@ -205,7 +205,7 @@ test("matches the cross-platform reference", modelOpts, async () => {
   for (let i = 0; i < golden.blockRMS.length; i++) {
     worst = Math.max(worst, Math.abs(got[i] - golden.blockRMS[i]) / scale);
   }
-  // Core ML and LiteRT do not agree bit for bit; 5% of full scale is loose
+  // Core ML and the Ant Kernels do not agree bit for bit; 5% of full scale is loose
   // enough for a different runtime and tight enough to catch a wrong pipeline.
   // The envelope is printed, not asserted: the reference was produced on
   // Apple, and a golden per runtime is what would let another runtime assert

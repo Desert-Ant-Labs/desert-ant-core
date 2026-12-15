@@ -1,7 +1,7 @@
 // Proves the default entry (browser.js, the browser WebAssembly build) fails
-// loudly and helpfully when someone calls Redact.load() in plain Node. LiteRT.js
-// can only initialize in a browser or Web Worker, so server-side inference must
-// go through the native build. We import the default entry in a child Node
+// loudly and helpfully when someone calls Redact.load() in plain Node. The Ant
+// Kernels' browser build runs only in a browser or Web Worker, so server-side
+// inference must go through the native build. We import the default entry in a child Node
 // process (no DOM), call Redact.load, and assert it rejects with guidance
 // pointing at `@desert-ant-labs/redact/native`. This is the Node-observable
 // contract.

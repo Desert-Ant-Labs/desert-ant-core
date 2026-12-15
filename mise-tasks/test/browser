@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run each model's real browser path in headless Chromium (wasm + LiteRT.js inference)"
+#MISE description="Run each model's real browser path in headless Chromium (Ant Kernels inference in wasm)"
 #MISE dir="{{config_root}}/js"
 #MISE depends=["npm-install"]
 #MISE tools={node="22"}
@@ -8,10 +8,10 @@
 
 # The browser is the default entry of every model package. The bundle matrix
 # proves the package builds for a browser, and test:wasi runs the Swift core under wasm with the
-# model-backed tests compiled out. This loads real weights and runs LiteRT.js in
-# a real engine, which is what a consumer's first page load does.
+# model-backed tests compiled out. This loads real weights and runs the Ant
+# Kernels in a real engine, which is what a consumer's first page load does.
 #
-# Needs `mise run build:wasm` first (a stub dist cannot infer) and network for
+# Needs `mise run build:wasm` first (it builds ant-web's cores) and network for
 # the model download. See test/browser/run.mjs.
 set -euo pipefail
 # dal.sh cds to the repo root when sourced, and this task runs from js/ (see
@@ -23,7 +23,7 @@ cd "$MISE_PROJECT_ROOT/js"
 # there is nothing here for a Windows host to run and nothing it did wrong. The
 # run.mjs check below would say "run mise run build:wasm first", which on this
 # host is advice that cannot be taken.
-if [ "${usage_model:-all}" != tongue ] && [ "$(dal_host_os)" = windows ] && ! ls ../packages/*-node/dist/*.wasm > /dev/null 2>&1; then
+if [ "$(dal_host_os)" = windows ] && [ -z "$(find ../packages/*-node/dist -maxdepth 2 -name '*.wasm' 2> /dev/null | head -1)" ]; then
     echo "skip: no model package has a wasm core, and build:wasm has no Windows lane"
     echo "      (see mise-tasks/build/wasm). Run this on Linux, macOS, or in CI."
     exit 0
@@ -45,8 +45,14 @@ args=()
 [ "${usage_model:-all}" = all ] || args+=(--only "${usage_model}")
 [ -z "${usage_headed:-}" ] || args+=(--headed)
 
-# Tongue is plain JavaScript with no wasm core, so its browser test is its own script.
+# Tongue loads no model runtime, so its browser test is its own script. It
+# needs the real core in dist/core.
 [ "${usage_model:-all}" = tongue ] || node test/browser/run.mjs ${args[@]+"${args[@]}"}
+# Voz again with only a software adapter: the encoder stays on the Ant Kernels' CPU path and
+# transcribes the same (its case checks both).
+if [ "${usage_model:-all}" = all ] || [ "${usage_model:-all}" = voz ]; then
+    [ "${DAL_BROWSER_ENGINE:-chromium}" != chromium ] || DAL_BROWSER_SOFTWARE=1 node test/browser/run.mjs --only voz
+fi
 if [ "${usage_model:-all}" = all ] || [ "${usage_model:-all}" = tongue ]; then
     # npm runs scripts through cmd.exe on Windows, which has no `cp`: use the bash this task runs in.
     npm_args=()

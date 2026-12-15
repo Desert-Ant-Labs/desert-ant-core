@@ -7,9 +7,9 @@
 // one instantiated module, so there is nothing to collide.
 //
 // The JS host is late-bound: a module instantiates at import time, but its
-// LiteRT.js session only exists once the app calls `load()`. The seam in
-// `js/src/litert.js` supplies an object whose methods forward to whatever host is
-// installed by then.
+// session only exists once the app calls `load()`. No shipping host implements
+// this contract: ant-web's worker answers every `JSHost` import with an error,
+// because an Ant Kernels core opens its sessions in wasm.
 #if os(WASI)
 import JavaScriptKit
 
