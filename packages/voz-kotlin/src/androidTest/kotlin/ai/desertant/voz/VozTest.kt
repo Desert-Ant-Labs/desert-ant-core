@@ -14,8 +14,8 @@ import java.io.File
 /**
  * Fast instrumented smoke for the Android binding, so voz stays in the
  * every-commit device lane without downloading the model. The suite never
- * downloads: it proves the part only a device can, that libVozAndroid.so, the
- * static Swift runtime, and LiteRT load, and that a handle created through the
+ * downloads: it proves the part only a device can, that libVozAndroid.so and the
+ * static Swift runtime load, and that a handle created through the
  * shared core crosses JNI and releases cleanly.
  */
 @RunWith(AndroidJUnit4::class)
@@ -44,7 +44,7 @@ class VozTest {
         try {
             voz.transcribe(FloatArray(0))
             fail("empty samples must throw")
-        } catch (expected: IllegalArgumentException) {}
+        } catch (expected: VozAudioException) {}
         try {
             voz.transcribe(floatArrayOf(0f), sampleRate = 0.0)
             fail("a zero sample rate must throw")
