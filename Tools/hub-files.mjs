@@ -3,12 +3,12 @@
 // at the ref whose weights it publishes, so the tag's commit carries that card.
 // Usage: node Tools/hub-files.mjs <dir> <model>...
 import { mkdirSync, writeFileSync } from "node:fs";
-import { manifest, renderHubFiles } from "./manifest-docs.mjs";
+import { allEntries, entrySlug, manifest, renderHubFiles } from "./manifest-docs.mjs";
 
 const [dir, ...ids] = process.argv.slice(2);
-const { models } = manifest();
+const entries = allEntries(manifest());
 for (const id of ids) {
-  const model = models.find((m) => m.id === id);
+  const model = entries.find((m) => entrySlug(m) === id || m.id === id);
   if (!model) throw new Error(`no model named ${id} in manifest.json`);
   const files = renderHubFiles(model);
   mkdirSync(`${dir}/${id}`, { recursive: true });

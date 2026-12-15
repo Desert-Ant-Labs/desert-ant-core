@@ -14,8 +14,11 @@ if [ "$(dal_host_os)" != linux ]; then
     exit 0
 fi
 
-# The host vendors LiteRT, because uv is on the host; the image finds it already in place.
-dal_vendor_litert
+case "$(dal_arch)" in
+    arm64) dal_vendor_antkernels linux-arm64 ;;
+    *)     dal_vendor_antkernels linux-x86_64 ;;
+esac
+
 # Rootless Docker or Podman maps the image's root to the caller already, and a chown would give the files to a subuid.
 owner=""
 security=$(docker info -f '{{println .SecurityOptions}}' 2> /dev/null || echo rootless)

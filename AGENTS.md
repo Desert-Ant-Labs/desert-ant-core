@@ -17,7 +17,9 @@ the output.
 `mise run check:manifest` holds it to the repo: ids, names, summaries and weights
 revisions are compared field by field against `Sources/<Product>/Catalog.swift`,
 SDK coordinates against `packages/`, and `sdkVersion` against `VERSION`. Adding a
-`Catalog.swift` without a manifest entry fails, and so does the reverse.
+`Catalog.swift` without a manifest entry fails, and so does the reverse. External
+LLMs live under top-level `llms` in `manifest.json` and are checked field by field
+against `Sources/LLM/LLMCatalog.swift`.
 
 ## Generated files, never hand-edited
 
@@ -79,11 +81,11 @@ make up the model sections of this repo's `THIRD_PARTY_NOTICES.md`. Every page
 links it.
 
 The SDK's own libraries are the manifest's top-level `notices`, kind `library`:
-everything the packages link, bundle or depend on, such as LiteRT, ICU through
+everything the packages link, bundle or depend on, such as ICU through
 Foundation, and the npm and Maven dependencies. Add an entry when you add a
 dependency or vendor a binary. This repo's `THIRD_PARTY_NOTICES.md` lists them
 first, and it ships in every npm package and in the `ai.desertant:core` AAR,
-because those redistribute LiteRT and statically link ICU.
+because those statically link ICU.
 
 A model's `notices` list what its published files contain or derive from, and
 the training data whose license asks for attribution, as one entry each:
@@ -151,6 +153,12 @@ fails `check:links`.
 4. Run `mise run docs:render` and commit the generated changes with it.
 5. Add `packages/<model>-node` and `packages/<model>-kotlin` if the model ships
    those SDKs, and set `sdks.*.status` to match. The check compares them.
+6. Aim to support every target architecture from the start: Apple Metal
+   (macOS and iOS), NVIDIA CUDA (Linux and Windows), Vulkan SPIR-V (AMD, Intel,
+   NVIDIA, and Android GPUs), and CPU (x86 AVX-512/AVX2 and ARM64 NEON), plus
+   WebGPU/WASM for specialist models that fit browser memory. Never skip a
+   backend like Vulkan or CPU silently; if one must be deferred, record why
+   and track it explicitly.
 
 ## Rules that are easy to get wrong
 
@@ -215,7 +223,7 @@ Use the least expensive environment that exercises the behavior under test:
   `RobolectricTestRunner`; do not convert existing plain JVM suites wholesale.
   Use the existing API 24 and 37 coverage unless another API exercises a
   specific compatibility boundary. Do not add an API matrix to pure logic.
-- Instrumented tests in `src/androidTest` for shipping JNI libraries, LiteRT,
+- Instrumented tests in `src/androidTest` for shipping JNI libraries, the Ant Kernels,
   inference, codecs, hardware bitmaps, actual pre-unlock access and persistence
   across process death. Android runtime differences in Unicode, regex,
   networking and cryptographic providers also need device or emulator evidence;

@@ -11,7 +11,9 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 node --input-type=module <<'NODE'
 import { readFileSync } from "node:fs";
 
-const models = JSON.parse(readFileSync("manifest.json", "utf8")).models;
+const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
+const models = manifest.models;
+const llms = manifest.llms ?? [];
 
 const hfToken = process.env.HF_TOKEN;
 const hubWeights = (url) => {
@@ -28,6 +30,10 @@ for (const m of models) {
   if (m.demo?.embed) targets.push([m.id, "demo.embed", m.demo.embed]);
   if (m.demo?.space) targets.push([m.id, "demo.space", `https://huggingface.co/spaces/${m.demo.space}`]);
   if (m.languages?.source?.startsWith("http")) targets.push([m.id, "languages.source", m.languages.source]);
+}
+for (const m of llms) {
+  if (m.upstream?.url) targets.push([`llms/${m.id}`, "upstream.url", m.upstream.url]);
+  if (m.weights?.url && m.visibility !== "internal") targets.push([`llms/${m.id}`, "weights.url", hubWeights(m.weights.url)]);
 }
 
 const results = await Promise.all(
