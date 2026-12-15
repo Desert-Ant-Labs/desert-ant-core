@@ -41,14 +41,33 @@ publish_package() { # <directory>
         return 0
     fi
     # The tarball must carry the license (package.json: SEE LICENSE IN ...), and
-    # the third-party notices: the natives ship LiteRT and statically link ICU.
+    # the third-party notices: the natives statically link ICU.
     cp LICENSE.md "$dir/LICENSE.md"
     cp THIRD_PARTY_NOTICES.md "$dir/THIRD_PARTY_NOTICES.md"
     ( cd "$dir" && "${publish_npm[@]}" publish "${npm_args[@]}" )
     echo "published: $name@$version"
 }
 
+# Before the first publish, so a missing core stops the release with nothing out.
+# A package with no core, or with the stub build:wasm-stub stages (an empty
+# .wasm), would publish and then fail in every app.
+for model in $(dal_models_with node); do
+    core=$(dal_wasm_dist "$model")
+    if [ -z "$(find "$core" -maxdepth 1 -name '*.wasm' -size +0 2> /dev/null)" ]; then
+        echo "error: $core holds no built wasm core; run 'mise run build:wasm $model' first" >&2
+        exit 1
+    fi
+done
+
 publish_package js
+# Before the model packages that depend on it. Its builds come from build:wasm.
+# Every model in both builds: a browser without relaxed SIMD runs every model too.
+( cd packages/ant-web && node -e '
+  import("./builds/cores.js").then(({ default: cores }) => {
+    for (const b of ["relaxed", "simd128"]) for (const m of ["voz", "moderator", "clips", "title"])
+      if (!cores[b]?.includes(m)) { console.error(`error: packages/ant-web/builds has no ${m} core in ${b}; run mise run build:wasm`); process.exit(1); }
+  }, () => { console.error("error: packages/ant-web/builds is missing; run mise run build:wasm"); process.exit(1); });' )
+publish_package packages/ant-web
 for model in $(dal_models_with node); do
     publish_package "packages/$model-node"
 done

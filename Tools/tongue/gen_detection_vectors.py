@@ -50,8 +50,8 @@ CASES = [
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reference", type=pathlib.Path, default=pathlib.Path("../tongue-training"))
-    ap.add_argument("--weights", type=pathlib.Path, default=pathlib.Path("Sources/Tongue/Resources/tongue_int8.bin"))
-    ap.add_argument("--meta", type=pathlib.Path, default=pathlib.Path("Sources/Tongue/Resources/tongue_meta.json"))
+    ap.add_argument("--weights", type=pathlib.Path, default=pathlib.Path("Sources/Tongue/SDK/Resources/tongue_int8.bin"))
+    ap.add_argument("--meta", type=pathlib.Path, default=pathlib.Path("Sources/Tongue/SDK/Resources/tongue_meta.json"))
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("detection_vectors.json"))
     args = ap.parse_args()
 

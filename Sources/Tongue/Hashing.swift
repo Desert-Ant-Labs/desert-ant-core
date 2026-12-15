@@ -1,11 +1,3 @@
-#if os(Android)
-// Do not import Foundation on Android: it pulls in the full ICU payload.
-// Use FoundationEssentials to keep ICU out of the SDK.
-import FoundationEssentials
-#else
-import Foundation
-#endif
-
 // FNV-1a character n-gram featurizer, ported from src/tongue_training/hashing.py.
 //
 // Hashing instead of a learned vocabulary is the reason this SDK needs no model
@@ -16,8 +8,8 @@ import Foundation
 // construction.
 //
 // Iterated over **Unicode scalar values**, not UTF-8 bytes or UTF-16 code
-// units. Scalars are the only unit Swift, Kotlin and JavaScript agree on without
-// extra work, and getting this wrong silently shifts every feature.
+// units. Scalars are the unit the Python reference hashes, and getting this
+// wrong silently shifts every feature.
 
 public enum Hashing {
     public static let offsetBasis: UInt32 = 0x811C_9DC5
@@ -63,8 +55,8 @@ public enum Hashing {
         // `split` both work in grapheme clusters, and a space followed by a
         // combining mark is one cluster, so a token starting with a mark (Devanagari
         // virama, Arabic fatha, common once a hashtag's leading letters are stripped)
-        // would swallow its own boundary, while Kotlin's and JavaScript's
-        // `split(" ")` cut on the code unit. Different tokens, different answer.
+        // would swallow its own boundary, while the Python reference's
+        // `split(" ")` cuts on the code point. Different tokens, different answer.
         for token in text.unicodeScalars.split(separator: " ", omittingEmptySubsequences: true) {
             var marked = [boundaryStart]
             marked.append(contentsOf: token)

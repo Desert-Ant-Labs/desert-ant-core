@@ -1,10 +1,17 @@
-#if os(Android)
-// Do not import Foundation on Android: it pulls in the full ICU payload.
-// Use FoundationEssentials to keep ICU out of the SDK.
-import FoundationEssentials
-#else
-import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#elseif canImport(Android)
+import Android
+#elseif canImport(WASILibc)
+import WASILibc
+#elseif canImport(ucrt)
+import ucrt
 #endif
+import JSON
 
 // No inference runtime: a detection is an int8 embedding gather, a sum over the
 // n-grams present, one small matmul and a masked softmax, a few thousand
@@ -49,7 +56,7 @@ struct Metadata: Decodable, Sendable {
 
     init(json: String) throws {
         do {
-            self = try JSONDecoder().decode(Metadata.self, from: Data(json.utf8))
+            self = try JSONDecoder().decode(Metadata.self, from: json)
         } catch {
             throw TongueError.malformedMetadata(String(describing: error))
         }
@@ -116,7 +123,6 @@ struct Weights: Sendable {
         // associative, so the accumulation order is part of the answer: Swift
         // randomises Dictionary iteration per process, which would change
         // probabilities between launches and flip answers near a threshold.
-        // Kotlin and JavaScript sort the same way, so all three pool identically.
         for (bucket, count) in Hashing.buckets(text, numBuckets: numBuckets, orders: ngramOrders)
             .sorted(by: { $0.key < $1.key }) {
             let base = bucket * dimension
@@ -143,7 +149,8 @@ struct Weights: Sendable {
         let total = exponentiated.reduce(0) { $0 + $1.1 }
         return exponentiated
             .sorted { $0.1 > $1.1 }
-            .prefix(topK)
+            // A negative length traps, and a host language passes whatever the app gave.
+            .prefix(max(topK, 0))
             .map { Prediction(language: $0.0, probability: total > 0 ? $0.1 / total : 0) }
     }
 }

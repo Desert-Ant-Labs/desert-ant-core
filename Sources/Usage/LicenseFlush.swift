@@ -85,6 +85,10 @@ public actor LicenseFlush {
             for entry in pending {
                 await entry.task.value
                 awaited.insert(entry.id)
+#if os(WASI)
+                // An await of a task that already ended does not suspend, and without tail calls each one deepens the stack.
+                if awaited.count % 64 == 0 { await Task.yield() }
+#endif
             }
             sentAll = await client.flush(within: max(ends &- now(), 0))
             let started = work.snapshot().contains { !awaited.contains($0.id) }

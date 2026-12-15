@@ -1,22 +1,27 @@
 package ai.desertant.tongue
 
 // The golden vectors are the cross-platform contract. The Python reference and
-// the Swift, Kotlin and JavaScript ports all replay the same files; if any drifts,
-// the model sees different features on that platform and the implementations
-// disagree silently. This exists so drift fails loudly instead.
+// the Swift core replay the same files, here through the Android build of that
+// core, where the regex and the Unicode normalizer are Android's own. The
+// hashing vectors are replayed by the Swift tests alone.
 //
-// A plain main() rather than a JUnit suite: this artifact deliberately has no
-// dependencies, and adding a test framework to run three loops is not worth the
-// transitive weight. `mise run test-kotlin` executes it.
+// No test framework here: androidtest compiles this file and brings its own runner.
+
+/** Where a run gets its models: each suite loads them with its own Context. */
+class TongueModels(
+    val bundled: () -> Tongue,
+    val of: (metadataJson: String, weightBytes: ByteArray) -> Tongue,
+)
 
 private var failures = 0
 private var resourceReader: ((String) -> String)? = null
+private lateinit var models: TongueModels
 
 private fun check(condition: Boolean, message: () -> String) {
     if (!condition) { failures++; println("  FAIL ${message()}") }
 }
 
-/** Minimal reader for the flat vector documents, matching Metadata.parse's approach. */
+/** Minimal reader for the flat vector documents. */
 private object Vectors {
     fun read(name: String): String =
         resourceReader?.invoke(name) ?: Vectors::class.java.classLoader?.getResourceAsStream(name)?.use {
@@ -80,69 +85,36 @@ private object Vectors {
 }
 
 private fun testNormalizer() {
+    val tongue = models.bundled()
     val json = Vectors.read("normalize_vectors.json")
     val cases = Vectors.objects(json, "cases")
     check(cases.isNotEmpty()) { "no normalizer cases loaded" }
     for (case in cases) {
         val input = Vectors.string(case, "input") ?: ""
         val expected = Vectors.string(case, "output") ?: ""
-        val actual = Normalizer.normalize(input)
+        val actual = tongue.detect(input).normalized
         check(actual == expected) { "normalize(${input.quoted()}) = ${actual.quoted()}, expected ${expected.quoted()}" }
     }
     // The cap counts code points, matching Python's slice.
-    val long = "é".repeat(Normalizer.MAX_CHARACTERS + 50)
-    val truncated = Normalizer.normalize(long)
-    check(truncated.codePointCount(0, truncated.length) == Normalizer.MAX_CHARACTERS) {
+    val maxCharacters = (Vectors.number(json, "max_chars") ?: 0).toInt()
+    val truncated = tongue.detect("é".repeat(maxCharacters + 50)).normalized
+    check(maxCharacters > 0 && truncated.codePointCount(0, truncated.length) == maxCharacters) {
         "code-point truncation: got ${truncated.codePointCount(0, truncated.length)}"
     }
     println("normalizer: ${cases.size} cases")
 }
 
-private fun testHasher() {
-    val json = Vectors.read("hashing_vectors.json")
-    check(Hashing.OFFSET_BASIS.toLong() and 0xFFFFFFFFL == (Vectors.number(json, "offset_basis") ?: 0)) {
-        "offset basis differs from the reference"
-    }
-    check(Hashing.PRIME.toLong() == (Vectors.number(json, "prime") ?: 0)) { "prime differs" }
-
-    var hashes = 0
-    for (case in Vectors.objects(json, "fnv1a")) {
-        val input = Vectors.string(case, "input") ?: ""
-        val expected = Vectors.number(case, "hash") ?: 0
-        val actual = Hashing.fnv1a(input)
-        check(actual == expected) { "fnv1a(${input.quoted()}) = $actual, expected $expected" }
-        hashes++
-    }
-
-    // Whole-bag equality: catches boundary marking, order coverage and the modulo,
-    // which per-string hashes alone would not.
-    val buckets = (Vectors.number(json, "num_buckets") ?: 262_144L).toInt()
-    var bags = 0
-    for (case in Vectors.objects(json, "bags")) {
-        val normalized = Vectors.string(case, "normalized") ?: continue
-        val expected = Regex("\"(\\d+)\"\\s*:\\s*(\\d+)")
-            .findAll(case.substringAfter("\"bag\""))
-            .associate { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
-        val actual = Hashing.buckets(normalized, buckets)
-        check(actual == expected) {
-            "bag for ${normalized.quoted()} differs (${actual.size} vs ${expected.size} buckets)"
-        }
-        bags++
-    }
-    println("hasher: $hashes hashes, $bags whole bags")
-}
-
 private fun testRouter() {
-    val tongue = Tongue.bundled(null)
+    val tongue = models.bundled()
     val cases = Vectors.objects(Vectors.read("script_vectors.json"), "cases")
     check(cases.isNotEmpty()) { "no router cases loaded" }
     for (case in cases) {
         val input = Vectors.string(case, "input") ?: ""
-        val normalized = Normalizer.normalize(input)
+        val detection = tongue.detect(input)
         Vectors.string(case, "normalized")?.let { expected ->
-            check(normalized == expected) { "normalization before routing ${input.quoted()}" }
+            check(detection.normalized == expected) { "normalization before routing ${input.quoted()}" }
         }
-        val route = tongue.detect(input).route
+        val route = detection.route
         check(route.verdict.name.lowercase() == Vectors.string(case, "verdict")) {
             "verdict for ${input.quoted()}: ${route.verdict.name.lowercase()} vs ${Vectors.string(case, "verdict")}"
         }
@@ -158,7 +130,7 @@ private fun testRouter() {
 }
 
 private fun testDetection() {
-    val tongue = Tongue.bundled(null)
+    val tongue = models.bundled()
     val expectations = listOf(
         "je voudrais un café au lait" to "fr",
         "kann ich das haben" to "de",
@@ -177,10 +149,9 @@ private fun testDetection() {
     // Equally Italian and Spanish; presenting one would be a lie.
     val tie = tongue.detect("la casa")
     check(tie.isTooCloseToCall) { "'la casa' should be too close to call" }
-    val controlled = Tongue.of(
+    val controlled = models.of(
         """{"labels":["en","fr"],"num_buckets":1,"dim":1,"ngram_orders":[1],"embed_scale":1,"latin_labels":["en","fr"]}""",
         ByteArray(17),
-        null,
     )
     val topOne = controlled.detect("this input is long enough", topK = 1)
     check(topOne.candidates.size == 1) { "topK 1 should return one candidate" }
@@ -206,13 +177,10 @@ private fun testDetection() {
 }
 
 /**
- * Replays detection_vectors.json: the head's output. Without these, three ports
- * could disagree on `language` while all three suites stay green.
+ * Replays detection_vectors.json: the head's output.
  *
- * Generated by scripts/gen_detection_vectors.py, a fourth implementation of the
- * documented arithmetic reading the shipped weights, so agreement here is between
- * four independent implementations rather than three ports and a file one of them
- * wrote. Probabilities carry a tolerance because exp() differs in the last bits
+ * Generated by scripts/gen_detection_vectors.py, a second implementation of the
+ * documented arithmetic reading the shipped weights. Probabilities carry a tolerance because exp() differs in the last bits
  * between libms; the discrete fields are exact.
  */
 private fun testDetectionVectors(tongue: Tongue) {
@@ -257,12 +225,12 @@ private fun testDetectionVectors(tongue: Tongue) {
 
 private fun String.quoted() = "\"" + replace("\n", "\\n") + "\""
 
-fun runGoldenVectors(readResource: ((String) -> String)? = null) {
+fun runGoldenVectors(tongues: TongueModels, readResource: ((String) -> String)? = null) {
     failures = 0
     resourceReader = readResource
+    models = tongues
     println("tongue-kotlin golden vectors")
     testNormalizer()
-    testHasher()
     testRouter()
     testDetection()
     if (failures > 0) {
@@ -271,5 +239,3 @@ fun runGoldenVectors(readResource: ((String) -> String)? = null) {
     }
     println("\nall checks passed")
 }
-
-fun main() = runGoldenVectors()

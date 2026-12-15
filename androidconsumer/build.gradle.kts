@@ -34,8 +34,7 @@ check(loadedKotlin == requestedKotlin) {
 // dependency).
 subprojects {
     if (name == "handshake") return@subprojects
-    val android = name == "app"
-    val classpath = if (android) "debugRuntimeClasspath" else "runtimeClasspath"
+    val classpath = "debugRuntimeClasspath"
     tasks.register("checkKotlinStdlib") {
         val root = configurations.named(classpath).flatMap { it.incoming.resolutionResult.rootComponent }
         val requested = requestedKotlin
@@ -51,10 +50,9 @@ subprojects {
         }
     }
     val sdkVersion = rootDir.resolve("../VERSION").readText().trim()
-    val modelProperty = if (android) "dalConsumerModels" else "dalConsumerJvmModels"
-    val expected = providers.gradleProperty(modelProperty).get().split(',').filter { it.isNotEmpty() }.toSet() +
-        if (android) setOf("bom", "core") else setOf("bom")
-    val compileClasspath = if (android) "debugCompileClasspath" else "compileClasspath"
+    val expected = providers.gradleProperty("dalConsumerModels").get().split(',').filter { it.isNotEmpty() }.toSet() +
+        setOf("bom", "core")
+    val compileClasspath = "debugCompileClasspath"
     tasks.register("checkSdkAlignment") {
         val graphs = listOf(compileClasspath, classpath).associateWith {
             configurations.named(it).flatMap { it.incoming.resolutionResult.rootComponent }

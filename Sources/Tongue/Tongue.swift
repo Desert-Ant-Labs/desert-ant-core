@@ -42,7 +42,7 @@ public struct Tongue: Sendable {
     private let metadata: Metadata
 
     /// Load from raw bytes. The core initializer: no file system, no Foundation,
-    /// so the pipeline cross-compiles as pure Swift. `Tongue()` and
+    /// so the pipeline compiles for Android and WebAssembly too. `Tongue()` and
     /// `Tongue(directory:)` in TongueLoading.swift are conveniences over this.
     public init(metadataJSON: String, weightBytes: [UInt8]) throws {
         self.metadata = try Metadata(json: metadataJSON)

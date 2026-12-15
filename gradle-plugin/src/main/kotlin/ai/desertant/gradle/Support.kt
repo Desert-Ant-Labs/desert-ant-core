@@ -3,7 +3,6 @@ package ai.desertant.gradle
 import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
 import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.JavaPlatform
-import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
 import groovy.util.Node
@@ -79,13 +78,11 @@ abstract class DesertAntPublishExtension {
  *
  * `-PdalPublishDocs=false` leaves the javadoc and sources jars out. Only
  * check:android-consumer passes it: its fixture compiles against the AARs and
- * jars and never reads the docs, which cost a javadoc run per AAR and a Dokka
- * run for Tongue. Central rejects a deployment without them, so publish:maven
- * never sets it.
+ * never reads the docs, which cost a javadoc run per AAR. Central rejects a
+ * deployment without them, so publish:maven never sets it.
  */
 internal fun Project.configureDesertAntPublishing(
     ext: DesertAntPublishExtension,
-    jvm: Boolean = false,
     managedAars: Set<String> = emptySet(),
 ) {
     pluginManager.apply("com.vanniktech.maven.publish")
@@ -102,11 +99,6 @@ internal fun Project.configureDesertAntPublishing(
     val sourcesJar = if (docs) SourcesJar.Sources() else SourcesJar.None()
     if (pluginManager.hasPlugin("java-platform")) {
         publishing.configure(JavaPlatform())
-    } else if (jvm) {
-        // Dokka, not the `javadoc` task: a Kotlin source set has no Java
-        // sources, so the javadoc tool would ship a jar holding only a manifest.
-        val javadocJar = if (docs) JavadocJar.Dokka("dokkaGeneratePublicationHtml") else JavadocJar.None()
-        publishing.configure(KotlinJvm(javadocJar = javadocJar, sourcesJar = sourcesJar))
     } else {
         // AGP's own javadoc jar for the release variant (JavadocJar.Javadoc), as
         // before. With the plugin's default, Empty, Central would get a jar

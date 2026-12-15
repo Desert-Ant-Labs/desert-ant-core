@@ -1,4 +1,4 @@
-"""Generate the pinned symbol/format discard table for all three ports.
+"""Generate the pinned symbol/format discard table for the normalizer.
 
     python3 Tools/tongue/gen_discard_tables.py --reference ../tongue-training
 
@@ -79,31 +79,7 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    kotlin = "\n".join(f"        {a} to {b}," for a, b in table)
-    (root / "packages/tongue-kotlin/src/main/kotlin/ai/desertant/tongue/DiscardTable.kt").write_text(
-        "package ai.desertant.tongue\n\n"
-        + "".join(f"// {line}\n" if line else "//\n" for line in banner.split("\n"))
-        + "\n"
-        + "// Sorted, non-overlapping; looked up by binary search.\n"
-        + "internal object DiscardTable {\n"
-        + "    val ranges: List<Pair<Int, Int>> = listOf(\n"
-        + kotlin
-        + "\n    )\n}\n",
-        encoding="utf-8",
-    )
-
-    ts = "\n".join(f"  [{a}, {b}]," for a, b in table)
-    (root / "packages/tongue-node/src/discard-table.ts").write_text(
-        "".join(f"// {line}\n" if line else "//\n" for line in banner.split("\n"))
-        + "\n"
-        + "// Sorted, non-overlapping; looked up by binary search.\n"
-        + "export const DISCARD_RANGES: ReadonlyArray<readonly [number, number]> = [\n"
-        + ts
-        + "\n];\n",
-        encoding="utf-8",
-    )
-
-    print(f"wrote 3 discard tables: {len(table)} ranges, Unicode {version}")
+    print(f"wrote the discard table: {len(table)} ranges, Unicode {version}")
     return 0
 
 

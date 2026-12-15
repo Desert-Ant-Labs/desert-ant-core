@@ -1,7 +1,6 @@
 // The Android convention plugins for this repo: `ai.desertant.android-library`
 // for the defaults every AAR shares, `ai.desertant.model-sdk` for a model's AAR
-// module, `ai.desertant.jvm-model-sdk` for a pure-Kotlin model, and
-// `ai.desertant.publish` for ai.desertant:core. The root build includes this one
+// module, and `ai.desertant.publish` for ai.desertant:core. The root build includes this one
 // (settings.gradle.kts), so the modules here resolve it from the checkout. It is
 // not published: nothing outside this repo applies it.
 plugins {
@@ -29,9 +28,6 @@ dependencies {
     implementation(libs.android.gradle.plugin)
     implementation(libs.kotlin.gradle.plugin)
     implementation(libs.maven.publish.gradle.plugin)
-    // The jvm-model-sdk convention builds its javadoc jar with Dokka: a Kotlin
-    // source set gives the Java javadoc tool nothing to document.
-    implementation(libs.dokka.gradle.plugin)
 }
 
 gradlePlugin {
@@ -47,12 +43,6 @@ gradlePlugin {
             implementationClass = "ai.desertant.gradle.ModelSdkPlugin"
             displayName = "Desert Ant model SDK (Android)"
             description = "Android library + publish convention for Desert Ant Labs model SDKs."
-        }
-        create("jvmModelSdk") {
-            id = "ai.desertant.jvm-model-sdk"
-            implementationClass = "ai.desertant.gradle.JvmModelSdkPlugin"
-            displayName = "Desert Ant model SDK (pure Kotlin, JVM)"
-            description = "JVM library + publish convention for pure-Kotlin Desert Ant Labs model SDKs."
         }
         create("publish") {
             id = "ai.desertant.publish"

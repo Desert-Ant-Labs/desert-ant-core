@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// The license client in a real browser: `npm run test:browser`, with `-- --headed` to watch and `DAL_BROWSER_ENGINE` for another engine.
+// The package in a real browser, with the real base core: `npm run test:browser`, with `-- --headed` to watch and `DAL_BROWSER_ENGINE` for another engine.
+// Needs `mise run build:wasm tongue` first. The license rules themselves are Tests/UsageTests, which run under wasm too.
 import assert from "node:assert/strict";
-import { createPrivateKey, randomUUID, sign } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,40 +21,19 @@ const ENGINE = process.env.DAL_BROWSER_ENGINE ?? "chromium";
 const TEXT = "kann ich das haben";
 const API_KEY = "dal_browser_key";
 const INSECURE_HOST = "tongue.test";
+const WASM = "/dist/core/TongueWeb.wasm";
 
-const vectors = JSON.parse(fs.readFileSync(path.join(REPO, "Tests/UsageTests/Resources/license_vectors.json"), "utf8"));
-const testKey = vectors.keys.find((key) => key.kid === "test-2");
 const sdkVersion = fs.readFileSync(path.join(REPO, "VERSION"), "utf8").trim();
 const modelVersion = /revision = "([^"]+)"/.exec(fs.readFileSync(path.join(REPO, "Sources/Tongue/Catalog.swift"), "utf8"))[1];
 
-if (!fs.existsSync(path.join(PACKAGE, "dist", "license.js"))) {
+if (!fs.existsSync(path.join(PACKAGE, "dist", "index.js"))) {
   console.error("error: no dist/; run `npm run build` first");
   process.exit(1);
 }
-
-const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-
-function signedToken() {
-  const now = Date.now();
-  const input = [
-    encode({ alg: "ES256", kid: testKey.kid, typ: "dal-license+jwt" }),
-    encode({
-      v: 1,
-      lid: randomUUID(),
-      period: new Date(now).toISOString().slice(0, 7),
-      periodEnd: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      iat: Math.floor(now / 1000) - 5,
-    }),
-  ].join(".");
-  const key = createPrivateKey({ key: Buffer.from(testKey.privateKeyPkcs8, "base64"), format: "der", type: "pkcs8" });
-  return `${input}.${sign("sha256", Buffer.from(input), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
-}
-
-// A license that is in its period, so only the signature check can turn it down.
-function tamperedToken() {
-  const [header, payload, signature] = signedToken().split(".");
-  const changed = { ...JSON.parse(Buffer.from(payload, "base64url").toString()), lid: randomUUID() };
-  return `${header}.${encode(changed)}.${signature}`;
+// `mise run build:wasm-stub` stages an empty .wasm, which no browser can run.
+if (!(fs.statSync(path.join(PACKAGE, WASM), { throwIfNoEntry: false })?.size > 0)) {
+  console.error("error: dist/core holds no real base core; run `mise run build:wasm tongue` first");
+  process.exit(1);
 }
 
 const listen = (server) => new Promise((resolve, reject) => {
@@ -60,34 +41,49 @@ const listen = (server) => new Promise((resolve, reject) => {
   server.listen(0, "127.0.0.1", () => resolve(server.address().port));
 });
 
+// The two packages the build imports by name, from where Node resolves them, so the page runs this checkout's core.
+const resolve = createRequire(path.join(PACKAGE, "package.json")).resolve;
+const ROOTS = {
+  "/dist/": path.join(PACKAGE, "dist"),
+  "/core/": path.dirname(resolve("@desert-ant-labs/core")),
+  "/shim/": path.dirname(resolve("@bjorn3/browser_wasi_shim")),
+};
 const PAGE = `<!doctype html>
 <html><body>
-<script type="importmap">${JSON.stringify({ imports: { "/dist/platform.js": "/dist/platform.browser.js" } })}</script>
+<script type="importmap" nonce="importmap">${JSON.stringify({
+  imports: {
+    // What the package.json "browser" field does in a bundler.
+    "/dist/platform.js": "/dist/platform.browser.js",
+    "@desert-ant-labs/core/base": "/core/base.js",
+    "@bjorn3/browser_wasi_shim": `/shim/${path.basename(resolve("@bjorn3/browser_wasi_shim"))}`,
+  },
+})}</script>
 </body></html>`;
-const MIME = { ".js": "text/javascript", ".json": "application/json", ".bin": "application/octet-stream" };
+const MIME = { ".js": "text/javascript", ".json": "application/json", ".bin": "application/octet-stream", ".wasm": "application/wasm" };
 
 const served = [];
+// Paths the site answers 404 for, to stand in for an app that did not ship the core.
+const missing = new Set();
 const site = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, "http://localhost");
   served.push(pathname);
   if (pathname === "/") {
-    res.writeHead(200, { "content-type": "text/html" });
+    // The strictest policy the README says works: no 'unsafe-eval', so the core cannot make JavaScript from text.
+    res.writeHead(200, {
+      "content-type": "text/html",
+      "content-security-policy": "script-src 'self' 'wasm-unsafe-eval' 'nonce-importmap'",
+    });
     return res.end(PAGE);
   }
-  const file = path.join(PACKAGE, pathname);
-  if (!file.startsWith(path.join(PACKAGE, "dist") + path.sep) || !fs.existsSync(file)) {
+  const root = Object.keys(ROOTS).find((prefix) => pathname.startsWith(prefix));
+  const file = root ? path.join(ROOTS[root], pathname.slice(root.length)) : "";
+  if (!root || missing.has(pathname) || !file.startsWith(ROOTS[root] + path.sep) || !fs.existsSync(file)) {
     res.writeHead(404);
     return res.end("not found");
   }
   res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
   res.end(fs.readFileSync(file));
 });
-
-const grants = {
-  grant: () => ({ token: signedToken(), serverTime: new Date().toISOString() }),
-  "tampered-token": () => ({ token: tamperedToken(), serverTime: new Date().toISOString() }),
-  silent: null,
-};
 
 // The CORS answers of dal-core (backend/src/common/cors.ts) for the license paths.
 const seen = {};
@@ -107,9 +103,9 @@ const licenses = http.createServer((req, res) => {
       res.writeHead(204);
       return res.end();
     }
-    if (!grants[mode]) return;
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(grants[mode]()));
+    if (mode === "silent") return;
+    res.writeHead(503, { "content-type": "application/json", "retry-after": "3600" });
+    res.end(JSON.stringify({ error: "retry" }));
   });
 });
 
@@ -119,12 +115,12 @@ const closed = http.createServer();
 const closedPort = await listen(closed);
 await new Promise((resolve) => closed.close(resolve));
 
-async function inPage({ kid, key, apiKey, text, flush }) {
+async function inPage({ apiKey, text, flush }) {
   const rejections = [];
   addEventListener("unhandledrejection", (event) => rejections.push(String(event.reason)));
-  const license = await import("/dist/license.js");
-  license.licensePublicKeys[kid] = key;
   const { Tongue, DesertAnt } = await import("/dist/index.js");
+  const logged = [];
+  DesertAnt.logger = (level, source, message) => logged.push({ level, source, message });
   let secretError = null;
   try {
     DesertAnt.configure({ apiKey, deviceIdSecret: "s".repeat(32) });
@@ -132,36 +128,32 @@ async function inPage({ kid, key, apiKey, text, flush }) {
     secretError = `${error.name}: ${error.message}`;
   }
   DesertAnt.configure({ apiKey });
-  const tongue = await Tongue.load({ from: "/dist" });
+  let tongue;
+  try {
+    tongue = await Tongue.load({ from: "/dist" });
+  } catch (error) {
+    return { loadError: `${error.name}: ${error.message}`, logged, rejections };
+  }
+  const fetched = () => performance.getEntriesByType("resource").map((entry) => new URL(entry.name).pathname);
   const started = performance.now();
   const detection = tongue.detect(text, { deviceId: "device-1" });
   const detectMs = performance.now() - started;
+  const fetchedAtDetection = fetched();
   const flushed = flush ? await tongue.flushLicenses() : null;
   await new Promise((resolve) => setTimeout(resolve, 100));
   return {
     secretError,
     detection,
     detectMs,
+    fetchedAtDetection,
+    again: tongue.detect(text, { deviceId: "device-1" }),
     flushed,
+    logged,
     storage: Object.fromEntries(Object.keys(localStorage).map((name) => [name, localStorage.getItem(name)])),
-    verifies: globalThis.__verifies,
     subtle: typeof globalThis.crypto?.subtle,
     secure: globalThis.isSecureContext,
-    hostname: location.hostname,
     userAgent: navigator.userAgent,
     rejections,
-  };
-}
-
-function spyOnVerify() {
-  globalThis.__verifies = [];
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return;
-  const verify = subtle.verify.bind(subtle);
-  subtle.verify = async (...args) => {
-    const valid = await verify(...args);
-    globalThis.__verifies.push(valid);
-    return valid;
   };
 }
 
@@ -195,7 +187,6 @@ async function open(mode, { host = "localhost", endpoint } = {}) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(spyOnVerify);
   await page.addInitScript((url) => {
     globalThis.__dalLicenseEndpoint = url;
   }, endpoint ?? `http://127.0.0.1:${licensePort}/${run}/${mode}/api/v1`);
@@ -203,13 +194,18 @@ async function open(mode, { host = "localhost", endpoint } = {}) {
   const visit = async (flush = true) => {
     served.length = 0;
     await page.goto(`${origin}/`);
-    const result = await page.evaluate(inPage, { kid: testKey.kid, key: testKey.publicKeyX963, apiKey: API_KEY, text: TEXT, flush });
+    const result = await page.evaluate(inPage, { apiKey: API_KEY, text: TEXT, flush });
     assert.deepEqual(errors, [], "the page threw");
     assert.deepEqual(result.rejections, [], "unhandled rejections in the page");
+    if (result.loadError) return result;
     assert.ok(served.includes("/dist/platform.browser.js"), "the page did not load the browser platform file");
     assert.ok(!served.includes("/dist/platform.node.js"), "the page loaded the Node platform file");
+    assert.ok(!served.some((one) => one.includes("platform-node") || one.includes("platforms/node")), "the page loaded a Node file of the core");
     assertSameDetection(result.detection, mode);
+    assertSameDetection(result.again, `${mode}, with the core up`);
     assert.ok(result.detectMs < 1000, `${mode}: the detection took ${result.detectMs} ms`);
+    assert.ok(result.fetchedAtDetection.includes("/dist/tongue_int8.bin"), "the model was not fetched before the detection");
+    assert.ok(result.fetchedAtDetection.includes(WASM), "the core was not fetched before the detection");
     return result;
   };
   const requests = () => seen[run] ?? [];
@@ -223,19 +219,18 @@ async function until(condition, what) {
   assert.ok(condition(), what);
 }
 
-const record = (storage) => JSON.parse(storage[`ai.desertant.tongue.license.${API_KEY}`]);
 const cases = [];
 const add = (name, body, engines = null) => cases.push({ name, body, engines });
 const notes = [];
 
-add("a load asks once across origins, verifies with WebCrypto and keeps the license in localStorage", async () => {
-  const tab = await open("grant");
+add("a load starts the core after the model, asks once across origins, and keeps the install id in localStorage", async () => {
+  const tab = await open("retry");
   try {
     const first = await tab.visit();
     assert.equal(first.secure, true);
-    assert.equal(first.subtle, "object");
     assert.equal(first.secretError, "TypeError: DesertAnt.configure: deviceIdSecret is for servers. A secret in a page or a worker is public.");
-    assert.equal(first.flushed, true);
+    assert.ok(served.indexOf(WASM) > served.indexOf("/dist/tongue_int8.bin"), `the core was fetched before the model: ${served.join(", ")}`);
+    assert.deepEqual(first.logged.filter((one) => one.source === "tongue"), []);
     assert.equal(tab.posts().length, 1);
     const [post] = tab.posts();
     assert.equal(post.path.split("/").slice(3).join("/"), "api/v1/license");
@@ -254,45 +249,25 @@ add("a load asks once across origins, verifies with WebCrypto and keeps the lice
       key: API_KEY,
     });
     assert.equal(first.storage["ai.desertant.usage.deviceId"], body.installId);
-    assert.equal(record(first.storage).token.split(".").length, 3);
-    assert.deepEqual(record(first.storage).activatedModels, ["tongue"]);
-    assert.ok(first.verifies.length > 0 && first.verifies.every((valid) => valid === true), JSON.stringify(first.verifies));
 
     const preflights = tab.requests().filter((request) => request.method === "OPTIONS");
     notes.push(`${preflights.length} CORS preflight (OPTIONS) before the POST, asking for "${preflights[0]?.headers["access-control-request-headers"] ?? ""}"`);
     notes.push(first.userAgent);
 
     const second = await tab.visit();
-    assert.equal(tab.posts().length, 1, "the reload asked again");
     assert.equal(second.storage["ai.desertant.usage.deviceId"], body.installId);
-    assert.deepEqual(record(second.storage), record(first.storage));
-    assert.ok(second.verifies.length > 0 && second.verifies.every((valid) => valid === true), JSON.stringify(second.verifies));
-  } finally {
-    await tab.close();
-  }
-});
-
-add("a token with a bad signature is not stored", async () => {
-  const tab = await open("tampered-token");
-  try {
-    const result = await tab.visit();
-    assert.equal(tab.posts().length, 1);
-    assert.deepEqual(result.verifies, [false]);
-    assert.equal(record(result.storage).token, undefined);
-    assert.deepEqual(Object.keys(record(result.storage).refusedAt), ["tongue"]);
-    await tab.visit();
-    assert.equal(tab.posts().length, 1, "the reload asked again within the day");
+    for (const post of tab.posts()) assert.equal(JSON.parse(post.body).installId, body.installId);
   } finally {
     await tab.close();
   }
 });
 
 add("with the license server unreachable, a detection still answers at once", async () => {
-  const tab = await open("grant", { endpoint: `http://127.0.0.1:${closedPort}/api/v1` });
+  const tab = await open("retry", { endpoint: `http://127.0.0.1:${closedPort}/api/v1` });
   try {
     const result = await tab.visit();
-    assert.equal(result.flushed, true);
-    assert.deepEqual(Object.keys(result.storage), ["ai.desertant.usage.deviceId"]);
+    assert.equal(typeof result.flushed, "boolean");
+    assert.ok(served.includes(WASM), "the core was not fetched");
   } finally {
     await tab.close();
   }
@@ -309,16 +284,27 @@ add("with a license server that never answers, a detection still answers at once
   }
 });
 
-add("on a plain http origin with no crypto.subtle the license is kept unverified", async () => {
-  const tab = await open("grant", { host: INSECURE_HOST });
+add("an app that does not serve the core gets a load error that names the file", async () => {
+  const tab = await open("retry");
+  missing.add(WASM);
+  try {
+    const result = await tab.visit();
+    assert.match(result.loadError ?? "", /TongueWeb\.wasm/);
+    assert.deepEqual(tab.posts(), []);
+  } finally {
+    missing.delete(WASM);
+    await tab.close();
+  }
+});
+
+add("on a plain http origin with no crypto.subtle the page still detects and asks for its license", async () => {
+  const tab = await open("retry", { host: INSECURE_HOST });
   try {
     const result = await tab.visit();
     assert.equal(result.secure, false);
     assert.equal(result.subtle, "undefined");
     assert.equal(tab.posts().length, 1);
     assert.deepEqual(JSON.parse(tab.posts()[0].body).app, { id: INSECURE_HOST });
-    assert.equal(record(result.storage).token.split(".").length, 3);
-    assert.deepEqual(result.verifies, []);
   } finally {
     await tab.close();
   }

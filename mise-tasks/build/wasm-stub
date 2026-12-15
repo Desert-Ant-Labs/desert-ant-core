@@ -7,5 +7,7 @@
 # toolchain: test:node asserts each package's default (browser) entry imports
 # cleanly in Node, which needs a dist/ with the right module shape but not a
 # working wasm binary. The stub is the same one the bundle matrix stages, and a
-# real dist is never overwritten.
+# real dist is never overwritten. A pure package (tongue) gets its stub in
+# dist/core, beside its own build: its suite then skips, because its model
+# runs in the core.
 node test/bundle/run.mjs --stage-stub-dist

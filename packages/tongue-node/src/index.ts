@@ -8,24 +8,70 @@
  * tongue.detect("kann ich das haben").language;   // "de"
  * ```
  *
- * One entry point for browser and Node: there is no wasm module and no inference
- * runtime to swap, because a detection is arithmetic (an int8 gather, a sum, one
- * 59x32 matmul and a masked softmax). The only platform differences are how the
- * 2 MB weights are read, which `load` handles, and the crypto behind the license check.
+ * One entry point for browser and Node. The model is the SDK's Swift core,
+ * compiled to WebAssembly (`dist/core/TongueWeb.wasm`), the same code the Swift
+ * and Kotlin SDKs run. It needs no inference runtime, so once `load` has
+ * resolved a detection is synchronous. The platforms differ in how the 2 MB
+ * weights are read and how the core starts.
  */
-import { normalize, MAX_CHARACTERS } from "./normalize.js";
-import { route, type Route, type Verdict } from "./router.js";
-import { Weights, type Metadata, type Prediction } from "./model.js";
+import { attachCore, flushCores } from "@desert-ant-labs/core/base";
 // Resolved per platform by the "browser" condition in package.json, so a
 // browser build contains no node: specifiers at all. See platform.browser.ts.
-import { readModel } from "./platform.js";
-import { flushLicenses, licenseOnLoad, licenseOnRun } from "./license.js";
+import { readModel, startCore } from "./platform.js";
 
-export { normalize, MAX_CHARACTERS, route };
-export type { Route, Verdict, Metadata, Prediction };
-export { fnv1a, buckets, NGRAM_ORDERS } from "./hashing.js";
-export { DesertAnt } from "./configure.js";
-export type { DesertAntSettings, LogLevel } from "./configure.js";
+// The SDK's one `DesertAnt`, so a key set through any Desert Ant package reaches this one.
+export { DesertAnt } from "@desert-ant-labs/core/base";
+export type { DesertAntSettings, LogLevel } from "@desert-ant-labs/core/base";
+
+/**
+ * What the core exports to this package.
+ *
+ * Declared here so `mise run check:types` can assert it is identical to what
+ * BridgeJS generates from `Sources/Tongue/Web/Bridge.swift`: a Swift signature
+ * that changed without this changing fails that check. Internal to the package,
+ * but exported because the check has to name it.
+ */
+export interface ModelCore {
+  create(metadataJSON: string, weights: Uint8Array): number;
+  detect(handle: number, text: string, topK: number, deviceId: string | null): string;
+  destroy(handle: number): void;
+  configure(apiKey: string): void;
+  configureDeviceIdSecret(secret: string | null): void;
+  flushLicenses(): Promise<boolean>;
+  setLogLevel(level: "debug" | "info" | "warning" | "error" | "off"): void;
+  LogLevel: {
+    readonly Debug: "debug";
+    readonly Info: "info";
+    readonly Warning: "warning";
+    readonly Error: "error";
+    readonly Off: "off";
+  };
+}
+
+/** The contents of `tongue_meta.json`. */
+export interface Metadata {
+  readonly labels: readonly string[];
+  readonly num_buckets: number;
+  readonly dim: number;
+  readonly ngram_orders: readonly number[];
+  readonly embed_scale: number;
+  readonly latin_labels?: readonly string[];
+}
+
+export interface Prediction {
+  /** ISO 639-1 or 639-3 code. */
+  readonly language: string;
+  readonly probability: number;
+}
+
+export type Verdict = "decisive" | "narrowing" | "ambiguous";
+
+/** What the script of the text says before the model runs. */
+export interface Route {
+  readonly verdict: Verdict;
+  readonly candidates: readonly string[];
+  readonly script: string | null;
+}
 
 /**
  * How much to trust an answer.
@@ -65,17 +111,46 @@ export interface DetectOptions {
   readonly deviceId?: string | (() => string);
 }
 
+// One core for every model in the process. A start that failed is tried again by the next load.
+let starting: Promise<ModelCore> | null = null;
+
+function core(): Promise<ModelCore> {
+  return (starting ??= startCore().then(
+    (exports) => {
+      attachCore(exports);
+      return exports;
+    },
+    (error: unknown) => {
+      starting = null;
+      // A browser's own message names neither the file nor the package.
+      throw new Error(
+        `tongue: the core (TongueWeb.wasm in this package's dist/core) did not start: ${String(error)}. ` +
+          `See "The core in a browser" in the package README.`,
+        { cause: error },
+      );
+    },
+  ));
+}
+
+// The core holds each model until `destroy`. A Tongue the app dropped without `dispose()` is released here when it is collected.
+const dropped =
+  typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry<{ core: ModelCore; handle: number }>(({ core, handle }) => core.destroy(handle))
+    : null;
+
 export class Tongue {
   private constructor(
-    private readonly metadata: Metadata,
-    private readonly weights: Weights,
-  ) {}
+    private readonly core: ModelCore,
+    private handle: number,
+  ) {
+    dropped?.register(this, { core, handle }, this);
+  }
 
-  /** Load from explicit bytes: the platform-free path. */
-  static fromBytes(metadata: Metadata, weightBytes: Uint8Array): Tongue {
-    const tongue = new Tongue(metadata, new Weights(weightBytes, metadata));
-    licenseOnLoad();
-    return tongue;
+  /** Load from explicit bytes: `tongue_meta.json`, parsed or as text, and `tongue_int8.bin`. */
+  static async fromBytes(metadata: Metadata | string, weightBytes: Uint8Array): Promise<Tongue> {
+    const exports = await core();
+    const json = typeof metadata === "string" ? metadata : JSON.stringify(metadata);
+    return new Tongue(exports, exports.create(json, weightBytes));
   }
 
   /**
@@ -97,65 +172,39 @@ export class Tongue {
    * ```
    */
   static async load(options: LoadOptions = {}): Promise<Tongue> {
-    const { metadata, bytes } = await readModel(options.from);
+    const [{ metadata, bytes }] = await Promise.all([readModel(options.from), core()]);
     return Tongue.fromBytes(metadata, bytes);
   }
 
   /** Identify the language of a short string. */
   detect(text: string, options: number | DetectOptions = 3): Detection {
     const call = typeof options === "object" && options !== null ? options : { topK: options };
-    const topK = call.topK ?? 3;
-    licenseOnRun(call.deviceId);
-    const normalized = normalize(text);
-    const routed = route(normalized);
-    const finish = (
-      candidates: readonly Prediction[],
-      reliability: Reliability,
-      evidence: readonly Prediction[] = candidates,
-    ): Detection => ({
-      normalized,
-      candidates,
-      reliability,
-      route: routed,
-      language: candidates[0]?.language ?? null,
-      isTooCloseToCall:
-        evidence.length > 1 &&
-        evidence[0]!.probability - evidence[1]!.probability < 0.12,
-    });
-
-    if (!normalized) return finish([], "empty");
-    // A script only one language uses needs no model, and no guessing is
-    // involved, so it is always reported confident.
-    if (routed.verdict === "decisive" && routed.candidates[0]) {
-      return finish([{ language: routed.candidates[0], probability: 1 }], "confident");
+    let device: unknown = null;
+    try {
+      device = typeof call.deviceId === "function" ? call.deviceId() : call.deviceId;
+    } catch {
+      // The app's own function failed. The call counts with no device id.
     }
-
-    const allowed =
-      routed.verdict === "narrowing"
-        ? this.metadata.labels.filter((label) => routed.candidates.includes(label))
-        : (this.metadata.latin_labels ?? this.metadata.labels);
-    if (allowed.length === 0) return finish([], "empty");
-
-    // Rank the runner-up even when one candidate was asked for: the margin
-    // between the top two is what reliability and the tie flag are made of.
-    const ranked = this.weights.rank(normalized, new Set(allowed), topK === 1 ? 2 : topK);
-    const candidates = topK === 1 ? ranked.slice(0, 1) : ranked;
-    return finish(candidates, this.reliability(normalized, ranked), ranked);
+    const detection = JSON.parse(
+      this.core.detect(this.handle, String(text), Math.trunc(call.topK ?? 3), typeof device === "string" ? device : null),
+    ) as Omit<Detection, "language" | "route"> & { route: Omit<Route, "script"> & { script?: string } };
+    return {
+      ...detection,
+      route: { ...detection.route, script: detection.route.script ?? null },
+      language: detection.candidates[0]?.language ?? null,
+    };
   }
 
   /** Wait for the license requests in flight, for every model loaded in the process. Resolves false when device licenses still wait. */
   flushLicenses(): Promise<boolean> {
-    return flushLicenses();
+    return flushCores();
   }
 
-  private reliability(text: string, ranked: readonly Prediction[]): Reliability {
-    const characters = [...text].length;
-    const margin =
-      ranked.length > 1
-        ? ranked[0]!.probability - ranked[1]!.probability
-        : (ranked[0]?.probability ?? 0);
-    if (characters >= 18 && margin >= 0.3) return "confident";
-    if (characters >= 12 && margin >= 0.2) return "likely";
-    return "tentative";
+  /** Release the model. A later `detect` throws. */
+  dispose(): void {
+    if (this.handle === 0) return;
+    dropped?.unregister(this);
+    this.core.destroy(this.handle);
+    this.handle = 0;
   }
 }

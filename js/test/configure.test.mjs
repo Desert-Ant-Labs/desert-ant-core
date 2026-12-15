@@ -121,6 +121,21 @@ test("a native core without dal_configure_device_id_secret still gets the key", 
 
 const sharedState = () => globalThis[Symbol.for("desert-ant-labs.configure")];
 
+test("a model's flush calls its own wasm core once", async () => {
+  const { attachCore } = await import("../base.js");
+  const { LoadedModel } = await import("../src/sdk.js");
+  let calls = 0;
+  const exports = { flushLicenses: async () => { calls += 1; return true; } };
+  const core = { destroy() {}, flushLicenses: () => exports.flushLicenses() };
+  attachCore(exports, core.flushLicenses);
+  try {
+    assert.equal(await new LoadedModel({ core, packageName: "@x/emo", handle: 1 }).flushLicenses(), true);
+    assert.equal(calls, 1);
+  } finally {
+    sharedState().flushes?.delete(core.flushLicenses);
+  }
+});
+
 test("a flush on one model flushes every core loaded in the process", async () => {
   const { registerFlush } = await import("../index.js");
   const { LoadedModel } = await import("../src/sdk.js");

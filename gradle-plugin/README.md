@@ -1,6 +1,6 @@
 # Desert Ant Android convention plugins
 
-Four plugins that carry the Android build/publish boilerplate every
+Three plugins that carry the Android build/publish boilerplate every
 `packages/<model>-kotlin` module and `kotlin/` (the core AAR) would otherwise
 copy:
 
@@ -12,17 +12,15 @@ copy:
   above, wires the Swift JNI cross-compile
   (`mise run build:android-natives <model>`), depends on `ai.desertant:core`, and
   applies the publishing convention below.
-- **`ai.desertant.jvm-model-sdk`** - a pure-Kotlin model (Tongue): a plain JVM
-  jar at the Kotlin floor, with no native code and no `ai.desertant:core`
-  dependency.
 - **`ai.desertant.publish`** - the Maven Central publishing convention on its
   own: Central portal upload, signing when a key is present, one release variant
   with sources and javadoc, and the shared source-available POM. Used by the core
   AAR, which is not a model.
 
 Each model AAR contains only its model-specific JNI library; the core dependency
-supplies LiteRT once to an app that imports one or several models. Model weights
-stay downloads, into the app cache or a directory the app provides.
+supplies the shared native code once to an app that imports one or several models. Model weights
+stay downloads, into the app cache or a directory the app provides. Tongue is the
+exception: its 2 MB of weights ship in its AAR.
 
 ## Using them
 

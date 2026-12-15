@@ -2,7 +2,7 @@
 // compiles against; the subprojects and the convention plugins apply them
 // without a version.
 //
-// The Kotlin plugin is here although only Tongue applies it: AGP 9 compiles
+// The Kotlin plugin is here although no module applies it: AGP 9 compiles
 // Kotlin itself, with whatever Kotlin Gradle plugin is on this classpath, and
 // on its own it brings an older one (2.2.10 for AGP 9.5). The subprojects
 // inherit this classpath, so without this line the model AARs would build on
