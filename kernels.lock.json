@@ -1,9 +1,9 @@
 {
   "artifacts": {
     "AntKernels.xcframework.zip": {
-      "bytes": 22645399,
-      "sha256": "447e68b5ebf313dfede990b764a398b01b7369d02b380e88f15548d02e9d74b4",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.0/AntKernels.xcframework.zip"
+      "bytes": 22647943,
+      "sha256": "29c57d2efab1d0e552439c6456dc932dd408690ec72bddae31cd76c5a9643a5d",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.1/AntKernels.xcframework.zip"
     },
     "antkernels-android-arm64-v8a.tar.gz": {
       "bytes": 4586680,

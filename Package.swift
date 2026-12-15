@@ -276,9 +276,10 @@ let tongueProducts: [Product] = [
     ? [.library(name: "TongueAndroid", type: .dynamic, targets: ["TongueNative"])]
     : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
-let antKernelsVersion = "v0.1.0"
+// v0.1.1 is v0.1.0's xcframework with the framework metadata App Store Connect and Xcode require.
+let antKernelsVersion = "v0.1.1"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "447e68b5ebf313dfede990b764a398b01b7369d02b380e88f15548d02e9d74b4"
+let antKernelsXCFrameworkChecksum = "29c57d2efab1d0e552439c6456dc932dd408690ec72bddae31cd76c5a9643a5d"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
