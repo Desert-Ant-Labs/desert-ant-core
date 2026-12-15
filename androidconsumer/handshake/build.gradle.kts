@@ -3,8 +3,6 @@ plugins {
 }
 
 val sdkVersion = rootDir.resolve("../VERSION").readText().trim()
-val legacyVersion = providers.gradleProperty("dalConsumerLegacyVersion").orNull
-val scenario = providers.gradleProperty("dalConsumerHandshake").orElse("matching").get()
 val handshakeAbi = providers.gradleProperty("dalConsumerHandshakeAbi").orNull
 
 android {
@@ -36,9 +34,4 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
-}
-
-if (scenario == "legacy-core") {
-    val forcedVersion = requireNotNull(legacyVersion)
-    configurations.configureEach { resolutionStrategy.force("ai.desertant:core:$forcedVersion") }
 }
