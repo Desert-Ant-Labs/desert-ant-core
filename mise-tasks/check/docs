@@ -13,13 +13,40 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 node --input-type=module <<'NODE'
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
-  renderAll, manifest, ships, docsPath, sidecarPath, brokenRelativeLinks, frontMatterKeys,
+  renderAll, manifest, allEntries, entrySlug, ships, docsPath, sidecarPath, brokenRelativeLinks, frontMatterKeys,
   MODEL_MARKERS, MODEL_INSTALL_MARKERS, MODEL_FOOTER_MARKERS, OWNED_FRONT_MATTER,
 } from "./Tools/manifest-docs.mjs";
 
 const problems = [];
 // The grammars desertant.com's build loads (website build/build.mjs), and their aliases.
 const SITE_CODE = ["swift", "kotlin", "typescript", "ts", "javascript", "js", "bash", "sh", "shell", "json", "xml", "text"];
+// Claim-integrity and house-voice checks mirroring audit_claims.py.
+const DASH_RE = new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`);
+const CLAIM_FORBIDDEN = [
+  [/\bPPL eval pending\b/i, "unresolved 'PPL eval pending'"],
+  [/\b9x[\u2013\-]45x\b/i, "unqualified '9x-45x' specialist range"],
+  [/\b4\.23x\b/i, "disallowed BF16-vs-sub-4-bit '4.23x' claim"],
+  [/zero vendor lock-in/i, "overstated 'zero vendor lock-in' claim"],
+  [/\b(Cactus|Mirai|\buzu\b|Llama 3\.2)\b/i, "disallowed competitor or excluded model name"],
+  [/moving off LiteRT|models off LiteRT/i, "defensive 'off LiteRT' phrasing"],
+  [/\bml-core\b|0x8000[0-9a-f]{4}|(?:\w+)-private\b/i, "internal repo, private slug, or hex family ID"],
+];
+const LLM_FORBIDDEN = [
+  [/\bAnt Kernels\b/i, "internal 'Ant Kernels' wording on public LLM card"],
+  [/\b(B200|H200)\b/i, "datacenter B200/H200 claim on on-device LLM card"],
+];
+const BLOCK_RULES = [
+  [
+    /matched\s+4-?bit/i,
+    /\b(Silver|NL2|NL3|2-bit routed|sub-4-bit|15\.3\s*GB|7\.0\s*GB)\b/i,
+    "precision trap: 'Matched 4-bit' paired with Silver / sub-4-bit / NL2 / NL3 in the same section",
+  ],
+  [
+    /fair\s+spec-?vs-?spec/i,
+    /\b(MLX|no public draft|plain|dspark drops)\b/i,
+    "spec parity trap: 'fair spec-vs-spec' paired with plain-only rival in the same section",
+  ],
+];
 let rendered;
 try {
   rendered = renderAll();
@@ -43,13 +70,30 @@ function written(page) {
   return out;
 }
 
-const { models } = manifest();
-for (const model of models.filter(ships)) {
+const entries = allEntries(manifest());
+for (const model of entries.filter(ships)) {
   const path = docsPath(model);
   const page = readFileSync(path, "utf8");
   const prose = written(page);
 
   for (const url of brokenRelativeLinks(page)) problems.push(`${path}: the relative link ${url} resolves to nothing`);
+
+  if (DASH_RE.test(page)) problems.push(`${path}: em or en dash found (use a hyphen, comma, parentheses, or separate sentences)`);
+  for (const [pat, label] of CLAIM_FORBIDDEN) {
+    const hit = page.match(pat);
+    if (hit) problems.push(`${path}: ${label} (${JSON.stringify(hit[0])})`);
+  }
+  if (model.origin === "converted") {
+    for (const [pat, label] of LLM_FORBIDDEN) {
+      const hit = page.match(pat);
+      if (hit) problems.push(`${path}: ${label} (${JSON.stringify(hit[0])})`);
+    }
+  }
+  for (const block of page.split(/(?=^#{1,3}\s+)/m)) {
+    for (const [patA, patB, msg] of BLOCK_RULES) {
+      if (patA.test(block) && patB.test(block)) problems.push(`${path}: ${msg}`);
+    }
+  }
 
   // Lifecycle is the manifest's, and the header states it. A sentence that says
   // "beta" stays behind when the manifest moves on, and nothing catches it.
@@ -79,7 +123,7 @@ for (const model of models.filter(ships)) {
 }
 
 // A sidecar without a page has nothing to attach to.
-const shipping = new Set(models.filter(ships).map((m) => m.id));
+const shipping = new Set(entries.filter(ships).map((m) => entrySlug(m)));
 for (const file of readdirSync("docs/models").filter((f) => f.endsWith(".hub.yml"))) {
   if (!shipping.has(file.replace(/\.hub\.yml$/, ""))) problems.push(`docs/models/${file}: no model page to attach it to`);
 }

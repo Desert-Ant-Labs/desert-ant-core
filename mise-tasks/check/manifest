@@ -29,7 +29,7 @@ const VISIBILITY = ["public", "internal"];
 const STATUS = ["live", "planned", "none"];
 const PLATFORMS = ["apple", "android", "linux", "windows", "web", "node"];
 const SOURCE = ["hub", "bundled", "none"];
-const RUNTIME = ["coreml", "coreai", "litert", "onnx", "mlx", "pure"];
+const RUNTIME = ["coreml", "coreai", "onnx", "antkernels", "pure"];
 const BASIS = ["derived", "declared", "inherited"];
 
 eq("manifest.json", manifest.schemaVersion, 1, "schemaVersion");
@@ -185,15 +185,121 @@ for (const id of built.filter((id) => here.has(id))) {
 
 // Tongue's coverage is not a claim: the head's labels plus the script-decisive
 // codes are exactly what it can return.
-const meta = JSON.parse(readFileSync("Sources/Tongue/Resources/tongue_meta.json", "utf8"));
+const meta = JSON.parse(readFileSync("Sources/Tongue/SDK/Resources/tongue_meta.json", "utf8"));
 const derived = [...new Set([...meta.labels, ...Object.values(meta.script_decisive)])].sort();
 const tongue = models.find((m) => m.id === "tongue").languages;
 if (String(tongue.codes) !== String(derived))
   fail("tongue", `languages.codes disagree with tongue_meta.json (${derived.length} derived, ${tongue.codes.length} listed)`);
 
+// External and curated LLMs: manifest.llms must agree field by field with Sources/LLM/LLMCatalog.swift.
+const LLM_FAMILIES = ["gemma4", "qwen35", "hybrid", "inkling", "dense", "gptoss", "diffusionGemma"];
+const LLM_ORIGINS = ["converted", "desertAnt"];
+const llms = manifest.llms ?? [];
+if (!Array.isArray(llms)) fail("manifest.json", "llms must be an array");
+const llmIds = llms.map((m) => m.id);
+if (new Set(llmIds).size !== llmIds.length) fail("manifest.json", "duplicate llm ids");
+if (String(llmIds) !== String([...llmIds].sort())) fail("manifest.json", "llms must be ordered by id, A-Z");
+
+const catalogSrc = existsSync("Sources/LLM/LLMCatalog.swift") ? readFileSync("Sources/LLM/LLMCatalog.swift", "utf8") : "";
+const catalogLLMs = new Map();
+for (const m of catalogSrc.matchAll(/LLMDescriptor\(([\s\S]*?)\n    \)/g)) {
+  const body = m[1];
+  const str = (k) => body.match(new RegExp(`${k}:\\s*"([^"]*)"`))?.[1];
+  const sym = (k) => body.match(new RegExp(`${k}:\\s*\\.([A-Za-z0-9_]+)`))?.[1];
+  const id = str("id");
+  if (!id) continue;
+  catalogLLMs.set(id, {
+    id,
+    family: sym("family"),
+    origin: sym("origin") ?? "converted",
+    upstreamModel: str("upstreamModel"),
+    upstreamLicense: str("upstreamLicense"),
+    repo: str("repo"),
+    revision: str("revision"),
+    file: str("file"),
+    sha256: str("sha256"),
+  });
+}
+
+for (const id of catalogLLMs.keys()) {
+  if (!llmIds.includes(id)) fail(`llms/${id}`, "declared in LLMCatalog.swift but missing from manifest.json");
+}
+
+for (const m of llms) {
+  const at = `llms/${m.id}`;
+  if (!m.id || m.id !== m.id.toLowerCase()) fail(at, "id must be lowercase and non-empty");
+  if (m.name?.[0] !== m.name?.[0]?.toUpperCase()) fail(at, "name must be capitalized");
+  if (!LLM_FAMILIES.includes(m.family)) fail(at, `family ${m.family}`);
+  if (!LLM_ORIGINS.includes(m.origin)) fail(at, `origin ${m.origin}`);
+  if (!LIFECYCLE.includes(m.lifecycle)) fail(at, `lifecycle ${m.lifecycle}`);
+  if (!VISIBILITY.includes(m.visibility)) fail(at, `visibility ${m.visibility}`);
+  if (!Array.isArray(m.runtime) || !m.runtime.every((r) => RUNTIME.includes(r))) fail(at, `runtime ${m.runtime}`);
+  if (!SOURCE.includes(m.weights?.source)) fail(at, `weights.source ${m.weights?.source}`);
+  if (m.weights?.repo && m.weights.url !== `https://huggingface.co/${m.weights.repo}`)
+    fail(at, "weights.url does not match weights.repo");
+  if (!m.weights?.file || !/^ant\/.+\.antk$/.test(m.weights.file))
+    fail(at, `weights.file must match ant/*.antk, got ${JSON.stringify(m.weights?.file)}`);
+  if (!m.weights?.sha256 || !/^[0-9a-f]{64}$/.test(m.weights.sha256))
+    fail(at, "weights.sha256 must be 64 lowercase hex characters");
+  if (m.origin === "converted") {
+    if (!m.upstream?.model) fail(at, "upstream.model is required for converted LLMs");
+    if (m.upstream?.url !== `https://huggingface.co/${m.upstream?.model}`)
+      fail(at, "upstream.url does not match upstream.model");
+    if (!m.upstream?.license) fail(at, "upstream.license is required for converted LLMs");
+    if (!m.upstream?.revision || !/^[0-9a-f]{40}$/.test(m.upstream.revision))
+      fail(at, "upstream.revision must be a 40-char commit SHA");
+  }
+  if (!m.summary?.endsWith(".")) fail(at, "summary must be one sentence ending in a period");
+  if (!m.tagline?.endsWith(".")) fail(at, "tagline must end in a period");
+  if (m.tagline && m.tagline.length > 60) fail(at, `tagline is ${m.tagline.length} characters (max 60)`);
+  if (m.tagline === m.summary) fail(at, "tagline must not restate the summary");
+  const llmTags = m.hub?.tags;
+  if (!Array.isArray(llmTags) || !llmTags.length) fail(at, "hub.tags must be a non-empty list");
+  else {
+    if (new Set(llmTags).size !== llmTags.length) fail(at, "duplicate hub.tags");
+    const badTags = llmTags.filter((t) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(t));
+    if (badTags.length) fail(at, `hub.tags must be lowercase kebab-case: ${badTags}`);
+  }
+  const llmPage = docsPath(m);
+  if (ships(m)) {
+    if (!existsSync(llmPage)) fail(at, `ships an SDK but ${llmPage} is missing`);
+    if (!Array.isArray(m.notices)) fail(at, "ships an SDK, so it needs a notices list");
+  }
+  for (const [i, n] of (m.notices ?? []).entries()) {
+    const where = `${at} notices[${i}]`;
+    if (!(n.kind in NOTICE_KINDS)) fail(where, `kind must be one of ${Object.keys(NOTICE_KINDS)}`);
+    if (n.kind === "model" && !n.note) fail(where, "a model needs a note saying how the weights derive from it");
+    checkNotice(n, where);
+  }
+  for (const [sdk, decl] of Object.entries(m.sdks ?? {})) {
+    if (!STATUS.includes(decl.status)) fail(`${at}/${sdk}`, `status ${decl.status}`);
+    if (decl.status === "none" && decl.package) fail(`${at}/${sdk}`, "status none but a package is named");
+    if (decl.status === "live" && !decl.package) fail(`${at}/${sdk}`, "status live but no package");
+    if (decl.platforms && !decl.platforms.every((p) => PLATFORMS.includes(p)))
+      fail(`${at}/${sdk}`, `platforms ${decl.platforms}`);
+  }
+  for (const v of m.variants ?? []) {
+    if (!v.file || !/^ant\/.+\.antk$/.test(v.file)) fail(`${at}/${v.id}`, `variant file must match ant/*.antk`);
+    if (!v.sha256 || !/^[0-9a-f]{64}$/.test(v.sha256)) fail(`${at}/${v.id}`, "variant sha256 must be 64 lowercase hex characters");
+  }
+  const cat = catalogLLMs.get(m.id);
+  if (!cat) {
+    fail(at, "listed in manifest.json but missing from Sources/LLM/LLMCatalog.swift");
+  } else {
+    eq(at, m.family, cat.family, "family");
+    eq(at, m.origin, cat.origin, "origin");
+    eq(at, m.upstream?.model, cat.upstreamModel, "upstream.model");
+    eq(at, m.upstream?.license, cat.upstreamLicense, "upstream.license");
+    eq(at, m.weights.repo, cat.repo, "weights.repo");
+    eq(at, m.weights.revision, cat.revision, "weights.revision");
+    eq(at, m.weights.file, cat.file, "weights.file");
+    eq(at, m.weights.sha256, cat.sha256, "weights.sha256");
+  }
+}
+
 if (bad) {
   console.error("error: manifest.json disagrees with the repo");
   process.exit(1);
 }
-console.log(`${models.length} models, ${here.size} built here`);
+console.log(`${models.length} models, ${here.size} built here, ${llms.length} LLMs`);
 NODE

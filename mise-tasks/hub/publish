@@ -3,6 +3,7 @@
 #MISE dir="{{config_root}}"
 #MISE tools={node="22"}
 #USAGE flag "--dry-run" help="Print what would change and upload nothing"
+#USAGE flag "--include-internal-private" help="Sync README.md only to private repos for internal LLMs (asserts private=true before and after, leaves public repos untouched)"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 
 # A model's Hub card is its page, docs/models/<id>.md, with the Hub's front
@@ -18,15 +19,17 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 # repo it reads is public.
 
 export DAL_DRY_RUN="${usage_dry_run:-false}"
+export DAL_INCLUDE_INTERNAL_PRIVATE="${usage_include_internal_private:-false}"
 
 node --input-type=module <<'NODE'
 import { mkdirSync, writeFileSync } from "node:fs";
-import { manifest, ships, renderHubFiles, renderTable, replaceBlock, MARKERS } from "./Tools/manifest-docs.mjs";
+import { manifest, allEntries, entrySlug, ships, renderHubFiles, renderTable, replaceBlock, MARKERS } from "./Tools/manifest-docs.mjs";
 
 const dryRun = process.env.DAL_DRY_RUN === "true";
+const includeInternalPrivate = process.env.DAL_INCLUDE_INTERNAL_PRIVATE === "true";
 const token = process.env.HF_TOKEN;
-if (!dryRun && !token) {
-  console.error("error: HF_TOKEN is not set. Run with --dry-run to preview instead.");
+if ((!dryRun || includeInternalPrivate) && !token) {
+  console.error("error: HF_TOKEN is not set. Run with --dry-run to preview public cards instead.");
   process.exit(1);
 }
 
@@ -120,6 +123,16 @@ async function writeCard(kind, repo, files, summary, description = "") {
   throw new Error(`${repo}: ${res.status} ${detail}`);
 }
 
+/// Safety guard: verify a private repo stays private before and after any write.
+async function assertPrivateRepo(repo) {
+  const res = await fetch(`${API}/models/${repo}`, { headers: auth });
+  if (!res.ok) throw new Error(`GET ${repo} info: ${res.status}`);
+  const info = await res.json();
+  if (info.private !== true) {
+    throw new Error(`SAFETY ABORT: ${repo} is NOT private (private=${info.private})`);
+  }
+}
+
 /// Fail on a bad token before touching anything, and say whose it is.
 async function checkToken() {
   const res = await fetch(`${API}/whoami-v2`, { headers: auth });
@@ -137,82 +150,104 @@ if (!dryRun) {
   }
 }
 
-const { models, org } = manifest();
+const data = manifest();
+const { models, org } = data;
+const entries = allEntries(data);
 const commit = process.env.GITHUB_SHA ? `${org.github}/desert-ant-core/commit/${process.env.GITHUB_SHA}` : "";
 const failures = [];
 let changed = 0;
 let skipped = 0;
 mkdirSync(".build/hub", { recursive: true });
 
-for (const model of models) {
-  if (model.visibility === "internal") {
-    console.log(`  ${model.id}: internal, left alone`);
+for (const model of entries) {
+  const slug = entrySlug(model);
+  const isInternalPrivate = model.visibility === "internal" && includeInternalPrivate && model.origin === "converted";
+  if (includeInternalPrivate && !isInternalPrivate) continue;
+  if (model.visibility === "internal" && !isInternalPrivate) {
+    console.log(`  ${slug}: internal, left alone`);
     continue;
   }
   // A model with no SDK has no page. Its card stays as it is until it ships.
   if (!ships(model)) {
-    console.log(`  ${model.id}: no SDK ships it, so it has no page and its card is left alone`);
+    console.log(`  ${slug}: no SDK ships it, so it has no page and its card is left alone`);
     continue;
   }
-  const repo = model.weights.repo;
+  const repo = isInternalPrivate ? `${model.weights.repo}-private` : model.weights.repo;
+  if (isInternalPrivate) {
+    try {
+      await assertPrivateRepo(repo);
+    } catch (error) {
+      console.error(`    ${error.message}`);
+      failures.push(slug);
+      continue;
+    }
+  }
   // A card only goes up beside the weights it describes. When main holds other
   // weights (published ahead of a release) or the pinned tag isn't public yet, the
   // card waits: the weights scripts put the right one up in the weights commit.
   if (!(await mainHasPinnedWeights(repo, model.weights.revision))) {
-    console.log(`  ${model.id}: main doesn't hold the ${model.weights.revision} weights this page describes, so the card is left alone`);
+    console.log(`  ${slug}: main doesn't hold the ${model.weights.revision} weights this page describes, so the card is left alone`);
     skipped++;
     continue;
   }
   const rendered = renderHubFiles(model);
   const next = rendered["README.md"];
-  const nextNotices = rendered["THIRD_PARTY_NOTICES.md"];
+  const nextNotices = isInternalPrivate ? undefined : rendered["THIRD_PARTY_NOTICES.md"];
   const current = await readCard("model", repo);
-  const currentNotices = await readCard("model", repo, "THIRD_PARTY_NOTICES.md");
-  writeFileSync(`.build/hub/${model.id}.md`, next);
-  writeFileSync(`.build/hub/${model.id}.live.md`, current);
-  writeFileSync(`.build/hub/${model.id}.notices.md`, nextNotices ?? "");
-  writeFileSync(`.build/hub/${model.id}.notices.live.md`, currentNotices);
+  const currentNotices = isInternalPrivate ? "" : await readCard("model", repo, "THIRD_PARTY_NOTICES.md");
+  writeFileSync(`.build/hub/${slug}.md`, next);
+  writeFileSync(`.build/hub/${slug}.live.md`, current);
+  if (!isInternalPrivate) {
+    writeFileSync(`.build/hub/${slug}.notices.md`, nextNotices ?? "");
+    writeFileSync(`.build/hub/${slug}.notices.live.md`, currentNotices);
+  }
   const files = {};
   if (next !== current) files["README.md"] = next;
   if (nextNotices !== undefined && nextNotices !== currentNotices) files["THIRD_PARTY_NOTICES.md"] = nextNotices;
   if (!Object.keys(files).length) {
+    if (isInternalPrivate) console.log(`  ${slug}: already current on ${repo} (private=true verified)`);
     skipped++;
     continue;
   }
 
   const last = await lastCardCommit(repo);
   const note = last && !fromThisRepo(last.title) ? ` (replaces a card last changed by "${last.title}")` : "";
-  console.log(`  ${model.id}: ${Object.keys(files).join(" and ")}${note}`);
+  console.log(`  ${slug}: ${Object.keys(files).join(" and ")} -> ${repo}${note}`);
   // One repo the token cannot reach must not strand the others. The publish is
   // idempotent, so a rerun picks up whatever failed here.
   try {
-    if (!dryRun) await writeCard("model", repo, files, `${SUMMARY}${model.id}.md`, commit);
+    if (!dryRun) {
+      await writeCard("model", repo, files, `${SUMMARY}${slug}.md`, commit);
+      if (isInternalPrivate) await assertPrivateRepo(repo);
+    }
     changed++;
   } catch (error) {
     console.error(`    ${error.message}`);
-    failures.push(model.id);
+    failures.push(slug);
   }
 }
 
 // The org card is a Space repo whose prose is hand-written; only the table is
-// ours, and the markers go in on the first sync.
-const orgRepo = `${org.hub.split("/").pop()}/README`;
-const currentOrg = await readCard("space", orgRepo);
-const marked = currentOrg.includes(MARKERS.start)
-  ? currentOrg
-  : currentOrg.replace(/^\| Model \|[\s\S]*?(?=\n\n)/m, `${MARKERS.start}\n${MARKERS.end}`);
-const nextOrg = replaceBlock(marked, renderTable(models, org));
-if (nextOrg !== currentOrg) {
-  console.log(`  org card: ${currentOrg.length} -> ${nextOrg.length} bytes`);
-  try {
-    if (!dryRun) await writeCard("space", orgRepo, { "README.md": nextOrg }, "Sync model table from manifest.json", commit);
-    changed++;
-  } catch (error) {
-    console.error(`    ${error.message}`);
-    failures.push("org card");
+// ours, and the markers go in on the first sync. Skipped in --include-internal-private mode.
+if (!includeInternalPrivate) {
+  const orgRepo = `${org.hub.split("/").pop()}/README`;
+  const currentOrg = await readCard("space", orgRepo);
+  const marked = currentOrg.includes(MARKERS.start)
+    ? currentOrg
+    : currentOrg.replace(/^\| Model \|[\s\S]*?(?=\n\n)/m, `${MARKERS.start}\n${MARKERS.end}`);
+  const nextOrg = replaceBlock(marked, renderTable(models, org));
+  if (nextOrg !== currentOrg) {
+    console.log(`  org card: ${currentOrg.length} -> ${nextOrg.length} bytes`);
+    try {
+      if (!dryRun) await writeCard("space", orgRepo, { "README.md": nextOrg }, "Sync model table from manifest.json", commit);
+      changed++;
+    } catch (error) {
+      console.error(`    ${error.message}`);
+      failures.push("org card");
+    }
+  } else {
+    skipped++;
   }
-} else {
-  skipped++;
 }
 
 console.log(`${changed} ${dryRun ? "would change" : "published"}, ${skipped} already current. Rendered cards are in .build/hub/.`);

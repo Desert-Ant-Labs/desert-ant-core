@@ -10,6 +10,12 @@ export function manifest(root = ".") {
   return JSON.parse(readFileSync(`${root}/manifest.json`, "utf8"));
 }
 
+/// Whether a model's browser build runs on @desert-ant-labs/ant-web: its package depends on it.
+function onAntWeb(id) {
+  const pkg = new URL(`../packages/${id}-node/package.json`, import.meta.url);
+  return existsSync(pkg) && JSON.parse(readFileSync(pkg, "utf8")).dependencies?.["@desert-ant-labs/ant-web"] !== undefined;
+}
+
 /// A model ships when at least one SDK is live. That one fact drives the split:
 /// the main table is what a reader can install today, everything else is the
 /// closed-beta list underneath it.
@@ -33,8 +39,16 @@ export function docsURL(model, org) {
   return `${org.github}/desert-ant-core/blob/main/${docsPath(model)}`;
 }
 
+export function entrySlug(model) {
+  return model.origin === "converted" && model.weights?.repo ? model.weights.repo.split("/")[1] : model.id;
+}
+
+export function allEntries(data) {
+  return [...(data.models ?? []), ...(data.llms ?? [])];
+}
+
 export function docsPath(model) {
-  return `docs/models/${model.id}.md`;
+  return `docs/models/${entrySlug(model)}.md`;
 }
 
 /// The tables every surface publishes: what you can install, then what is
@@ -76,15 +90,21 @@ export function renderTable(models, org) {
 
 /// The keys of a card's front matter that come from the manifest. A sidecar
 /// may not set them, so the Hub's search index cannot drift from the registry.
-export const OWNED_FRONT_MATTER = ["license", "license_name", "license_link", "language", "tags", "pipeline_tag", "library_name"];
+export const OWNED_FRONT_MATTER = ["license", "license_name", "license_link", "language", "tags", "pipeline_tag", "library_name", "base_model"];
 
 /// Front matter is the Hub's search index, not prose. Every owned key is the
-/// manifest's; the rest (model-index, base_model) comes from the model's
-/// sidecar, `docs/models/<id>.hub.yml`, verbatim.
+/// manifest's; the rest (model-index, base_model for non-converted models) comes
+/// from the model's sidecar, `docs/models/<id>.hub.yml`, verbatim.
 export function hubFrontMatter(model, license, sidecar = "") {
-  const owned = { license: "other" };
-  owned.license_name = model.weights.license;
-  owned.license_link = license.url;
+  const owned = {};
+  if (model.origin === "converted" && model.weights.license === "Apache-2.0") {
+    owned.license = "apache-2.0";
+    if (model.upstream?.model) owned.base_model = model.upstream.model;
+  } else {
+    owned.license = "other";
+    owned.license_name = model.weights.license;
+    owned.license_link = license.url;
+  }
   // A model with no languages gets no `language` key at all: a denoiser must
   // not claim `en`.
   const codes = model.languages?.codes;
@@ -115,7 +135,7 @@ function emit(key, value) {
 }
 
 export function sidecarPath(model) {
-  return `docs/models/${model.id}.hub.yml`;
+  return `docs/models/${entrySlug(model)}.hub.yml`;
 }
 
 /// The Hub card is the model page. It gets the Hub's front matter, and its
@@ -255,21 +275,14 @@ function install(model, version) {
   const { swift, kotlin, js } = model.sdks;
 
   if (swift?.status === "live") {
-    // MLX is behind a package trait, and a build that omits it compiles against
-    // a stub with no public initializer, so the coordinate alone is not enough.
-    const mlx = model.runtime.includes("mlx");
     out.push(
       "**Swift** ([requirements](../../README.md#swift))",
       "",
       "```swift",
-      mlx
-        ? `.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "${version}",
-        traits: ["MLX"])`
-        : `.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "${version}")`,
+      `.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "${version}")`,
       "```",
       "",
-      `Then add the \`${swift.package}\` product to your target.` +
-        (mlx ? " The `MLX` trait is required: without it the module compiles as a stub." : ""),
+      `Then add the \`${swift.package}\` product to your target.`,
       ""
     );
   }
@@ -285,24 +298,7 @@ function install(model, version) {
     );
   }
   if (js?.status === "live") {
-    // Which runtime the install line brings along is the model's, not a
-    // constant: a pure-JavaScript model brings none, an ONNX one brings
-    // onnxruntime-web (and has no native core to fall back to in Node), and
-    // everything else is LiteRT.js in the browser against a prebuilt native
-    // core on the server. A model with no browser build is one line whatever
-    // it runs on, because there is only one build to install.
-    const web = js.platforms?.includes("web") ?? true;
-    let lines;
-    if (model.runtime.includes("pure") || !web) {
-      lines = [`npm i ${js.package}`];
-    } else if (model.runtime.includes("onnx")) {
-      lines = [`npm i ${js.package} onnxruntime-web`];
-    } else {
-      lines = [
-        `npm i ${js.package} @litertjs/core   # browser`,
-        `npm i ${js.package}                  # Node, prebuilt native core`,
-      ];
-    }
+    const lines = [`npm i ${js.package}`];
     out.push(
       "**JavaScript** ([requirements](../../README.md#javascript-and-typescript))",
       "",
@@ -324,6 +320,9 @@ function weightsTreeURL(model) {
 /// what the model is for comes next, hand-written, then the install block.
 export function renderModelHeader(model, org) {
   const facts = [["Platforms", platforms(model)]];
+  if (model.origin === "converted" && model.upstream?.model) {
+    facts.push(["Upstream", `[${model.upstream.model}](${model.upstream.url}) (${model.upstream.license})`]);
+  }
   if (model.languages?.count) facts.push(["Languages", String(model.languages.count)]);
   facts.push([
     "Weights",
@@ -378,6 +377,21 @@ function sdkNotices(org) {
 }
 
 export function renderModelFooter(model, org, license) {
+  if (model.origin === "converted") {
+    const upstreamLic = model.weights.license;
+    const licName = LICENSE_NAMES[upstreamLic] ?? upstreamLic;
+    const licURL = upstreamLic === "Apache-2.0" ? "https://www.apache.org/licenses/LICENSE-2.0" : model.upstream?.url ?? license.url;
+    return [
+      "## License",
+      "",
+      `Converted weights keep their upstream [${licName}](${licURL}). The Desert Ant SDK and runtime ship under the [${org.name} Source-Available License](${license.url}). Full terms are at the link. Licensing: <licensing@desertant.com>.`,
+      ...weightsNotices(model).flatMap((line) => ["", line]),
+      "",
+      "---",
+      "",
+      `© 2026 ${org.name} · <${org.site}>`,
+    ].join("\n");
+  }
   const summary = model.summary.replace(/\.$/, "");
   return [
     renderLicense(org, license, weightsNotices(model)),
@@ -441,6 +455,7 @@ export const LICENSE_NAMES = {
   "LicenseRef-hunspell-nl": "Dutch Hunspell dictionary license",
   "LicenseRef-hunspell-ru": "Russian Hunspell dictionary license",
   "LicenseRef-hunspell-tr": "Turkish Hunspell dictionary license",
+  "LicenseRef-NVIDIA-CUDA-EULA": "NVIDIA CUDA Toolkit End User License Agreement",
   "MPL-2.0": "Mozilla Public License 2.0",
   "Unicode-3.0": "Unicode License v3",
 };
@@ -472,9 +487,16 @@ function renderNoticeSections(model, root, level) {
   return out;
 }
 
+/// Licenses whose full text ships beside the binary it covers rather than in
+/// THIRD_PARTY_NOTICES.md, which every npm package and AAR carries. Each one's
+/// notice says where the text is: LICENSES/<id>.txt, and the binary's package.
+export const LICENSE_TEXT_ELSEWHERE = {
+  "LicenseRef-NVIDIA-CUDA-EULA": true,
+};
+
 /// The full text of every license the given notices name, once each.
 function renderLicenseTexts(notices, root, level) {
-  const ids = [...new Set(notices.flatMap(noticeLicenses))].sort();
+  const ids = [...new Set(notices.flatMap(noticeLicenses))].filter((id) => !LICENSE_TEXT_ELSEWHERE[id]).sort();
   if (!ids.length) return [];
   const h = "#".repeat(level);
   const out = [`${h} License texts`, ""];
@@ -555,6 +577,16 @@ export function renderAll(root = ".") {
         LICENSE_MARKERS
       );
     }
+  }
+  for (const llm of (data.llms ?? []).filter(ships)) {
+    const path = docsPath(llm);
+    if (!existsSync(`${root}/${path}`)) {
+      throw new Error(`${llm.id} ships an SDK but ${path} does not exist`);
+    }
+    let page = readFileSync(`${root}/${path}`, "utf8");
+    page = replaceMarked(page, renderModelHeader(llm, org), MODEL_MARKERS);
+    page = replaceMarked(page, renderModelInstall(llm, sdkVersion), MODEL_INSTALL_MARKERS);
+    out[path] = replaceMarked(page, renderModelFooter(llm, org, license), MODEL_FOOTER_MARKERS);
   }
   out["js/README.md"] = replaceMarked(readFileSync(`${root}/js/README.md`, "utf8"), renderLicense(org, license, [sdkNotices(org)]), LICENSE_MARKERS);
   return out;

@@ -1,0 +1,784 @@
+#if canImport(AntKernels)
+import Foundation
+
+public struct LLMTokenizer: Sendable {
+    private struct CompiledRegex: @unchecked Sendable {
+        let regex: NSRegularExpression
+    }
+
+    private enum PreTokenStep: Sendable {
+        case splitRegex(CompiledRegex)
+        case splitLiteral(String)
+        case digits(individual: Bool)
+        case byteLevel(addPrefixSpace: Bool, useRegex: Bool)
+    }
+
+    private enum NormalizerStep: Sendable {
+        case nfc
+        case nfkc
+        case nfd
+        case nfkd
+        case lowercase
+        case prepend(String)
+        case replaceLiteral(String, String)
+        case replaceRegex(CompiledRegex, String)
+        case strip(left: Bool, right: Bool)
+    }
+
+    private struct AddedToken: Sendable {
+        let scalars: [Unicode.Scalar]
+        let id: Int
+        let singleWord: Bool
+        let lstrip: Bool
+        let rstrip: Bool
+    }
+
+    private enum Mode: Sendable {
+        case byteLevel(steps: [PreTokenStep])
+        case metaspace(addPrefixSpace: Bool)
+    }
+
+    private let mode: Mode
+    private let normalizerSteps: [NormalizerStep]
+    private let idToToken: [String]
+    private let tokenToID: [String: Int]
+    private let ranks: [UInt64: (rank: Int32, id: Int32)]
+    private let byteID: [Int32]
+    private let addedByFirst: [Unicode.Scalar: [AddedToken]]
+    private let specialIDs: Set<Int>
+
+    public var vocabSize: Int { idToToken.count }
+
+    public init(contentsOfFile path: String) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        try self.init(data: data)
+    }
+
+    public init(data: Data) throws {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let model = root["model"] as? [String: Any],
+              let vocab = model["vocab"] as? [String: Any] else {
+            throw LLMError.loadFailed("invalid tokenizer.json: missing model.vocab")
+        }
+
+        var maxID = -1
+        for (_, v) in vocab {
+            if let id = (v as? NSNumber)?.intValue, id > maxID { maxID = id }
+        }
+        let addedRaw = root["added_tokens"] as? [[String: Any]] ?? []
+        for entry in addedRaw {
+            if let id = (entry["id"] as? NSNumber)?.intValue, id > maxID { maxID = id }
+        }
+        guard maxID >= 0 else {
+            throw LLMError.loadFailed("invalid tokenizer.json: empty vocab")
+        }
+
+        var idToToken = [String](repeating: "", count: maxID + 1)
+        var tokenToID: [String: Int] = [:]
+        tokenToID.reserveCapacity(vocab.count + addedRaw.count)
+        for (tok, v) in vocab {
+            guard let id = (v as? NSNumber)?.intValue, id >= 0 else { continue }
+            idToToken[id] = tok
+            tokenToID[tok] = id
+        }
+
+        var addedByFirst: [Unicode.Scalar: [AddedToken]] = [:]
+        var specialIDs = Set<Int>()
+        for entry in addedRaw {
+            guard let content = entry["content"] as? String,
+                  let id = (entry["id"] as? NSNumber)?.intValue,
+                  id >= 0 && id < idToToken.count else { continue }
+            idToToken[id] = content
+            tokenToID[content] = id
+            if (entry["special"] as? Bool) == true { specialIDs.insert(id) }
+            let singleWord = (entry["single_word"] as? Bool) ?? false
+            let lstrip = (entry["lstrip"] as? Bool) ?? false
+            let rstrip = (entry["rstrip"] as? Bool) ?? false
+            let scalars = Array(content.unicodeScalars)
+            if let first = scalars.first {
+                addedByFirst[first, default: []].append(
+                    AddedToken(scalars: scalars, id: id, singleWord: singleWord, lstrip: lstrip, rstrip: rstrip)
+                )
+            }
+        }
+        for key in addedByFirst.keys {
+            addedByFirst[key]!.sort { $0.scalars.count > $1.scalars.count }
+        }
+
+        let detectedMode = try Self.detectMode(root: root, tokenToID: tokenToID)
+        let isMetaspace: Bool
+        if case .metaspace = detectedMode { isMetaspace = true } else { isMetaspace = false }
+        let normalizerSteps = try Self.parseNormalizer(root["normalizer"], isMetaspace: isMetaspace)
+
+        var ranks: [UInt64: (rank: Int32, id: Int32)] = [:]
+        if let merges = model["merges"] as? [Any] {
+            ranks.reserveCapacity(merges.count)
+            for (idx, item) in merges.enumerated() {
+                let left: String
+                let right: String
+                if let pair = item as? [String], pair.count == 2 {
+                    left = pair[0]; right = pair[1]
+                } else if let line = item as? String, let sp = line.firstIndex(of: " ") {
+                    left = String(line[..<sp])
+                    right = String(line[line.index(after: sp)...])
+                } else {
+                    continue
+                }
+                guard let lid = tokenToID[left], let rid = tokenToID[right],
+                      let mid = tokenToID[left + right] else { continue }
+                let key = (UInt64(UInt32(lid)) << 32) | UInt64(UInt32(rid))
+                if ranks[key] == nil {
+                    ranks[key] = (Int32(idx), Int32(mid))
+                }
+            }
+        }
+
+        var byteID = [Int32](repeating: -1, count: 256)
+        switch detectedMode {
+        case .byteLevel:
+            for b in 0..<256 {
+                let s = String(Self.gpt2ByteToScalar[b])
+                if let id = tokenToID[s] { byteID[b] = Int32(id) }
+            }
+        case .metaspace:
+            for b in 0..<256 {
+                let hex = String(format: "<0x%02X>", b)
+                if let id = tokenToID[hex] { byteID[b] = Int32(id) }
+            }
+        }
+
+        self.mode = detectedMode
+        self.normalizerSteps = normalizerSteps
+        self.idToToken = idToToken
+        self.tokenToID = tokenToID
+        self.ranks = ranks
+        self.byteID = byteID
+        self.addedByFirst = addedByFirst
+        self.specialIDs = specialIDs
+    }
+
+    public func tokenID(for token: String) -> Int? {
+        tokenToID[token]
+    }
+
+    private static func isWordScalar(_ sc: Unicode.Scalar) -> Bool {
+        sc == "_" || sc.properties.isAlphabetic || sc.properties.numericType != nil
+    }
+
+    public func encode(_ text: String) -> [Int] {
+        let scalars = Array(text.unicodeScalars)
+        var out: [Int] = []
+        var i = 0
+        var plainStart = 0
+        var isLeadingSegment = true
+
+        while i < scalars.count {
+            if let hit = addedByFirst[scalars[i]]?.first(where: { entry in
+                let end = i + entry.scalars.count
+                guard end <= scalars.count else { return false }
+                guard zip(entry.scalars, scalars[i..<end]).allSatisfy(==) else { return false }
+                if entry.singleWord {
+                    if i > 0 && Self.isWordScalar(scalars[i - 1]) { return false }
+                    if end < scalars.count && Self.isWordScalar(scalars[end]) { return false }
+                }
+                return true
+            }) {
+                var plainEnd = i
+                if hit.lstrip {
+                    while plainEnd > plainStart && scalars[plainEnd - 1].properties.isWhitespace {
+                        plainEnd -= 1
+                    }
+                }
+                if plainEnd > plainStart {
+                    encodePlain(scalars[plainStart..<plainEnd], leading: isLeadingSegment, into: &out)
+                }
+                out.append(hit.id)
+                i += hit.scalars.count
+                if hit.rstrip {
+                    while i < scalars.count && scalars[i].properties.isWhitespace {
+                        i += 1
+                    }
+                }
+                plainStart = i
+                isLeadingSegment = true
+            } else {
+                i += 1
+            }
+        }
+        if plainStart < scalars.count {
+            encodePlain(scalars[plainStart..<scalars.count], leading: isLeadingSegment, into: &out)
+        }
+        return out
+    }
+
+    public func decode(_ ids: [Int], skipSpecialTokens: Bool = true) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(ids.count * 4)
+        for id in ids {
+            appendBytes(for: id, skipSpecialTokens: skipSpecialTokens, into: &bytes)
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    public struct StreamDecoder: Sendable {
+        private let tokenizer: LLMTokenizer
+        private let skipSpecialTokens: Bool
+        private var pending: [UInt8] = []
+
+        public init(tokenizer: LLMTokenizer, skipSpecialTokens: Bool = true) {
+            self.tokenizer = tokenizer
+            self.skipSpecialTokens = skipSpecialTokens
+        }
+
+        public mutating func push(_ id: Int) -> String {
+            tokenizer.appendBytes(for: id, skipSpecialTokens: skipSpecialTokens, into: &pending)
+            let validEnd = Self.utf8CompletePrefixLength(pending)
+            guard validEnd > 0 else { return "" }
+            let text = String(decoding: pending[..<validEnd], as: UTF8.self)
+            pending.removeFirst(validEnd)
+            return text
+        }
+
+        public mutating func flush() -> String {
+            guard !pending.isEmpty else { return "" }
+            let text = String(decoding: pending, as: UTF8.self)
+            pending.removeAll(keepingCapacity: false)
+            return text
+        }
+
+        private static func utf8CompletePrefixLength(_ bytes: [UInt8]) -> Int {
+            let n = bytes.count
+            if n == 0 { return 0 }
+            var i = n - 1
+            let floor = max(0, n - 4)
+            while i >= floor && (bytes[i] & 0xC0) == 0x80 {
+                i -= 1
+            }
+            if i < floor { return n }
+            let lead = bytes[i]
+            let expected: Int
+            if lead < 0x80 { expected = 1 }
+            else if (lead & 0xE0) == 0xC0 { expected = 2 }
+            else if (lead & 0xF0) == 0xE0 { expected = 3 }
+            else if (lead & 0xF8) == 0xF0 { expected = 4 }
+            else { return n }
+            return (n - i >= expected) ? n : i
+        }
+    }
+
+    public func makeStreamDecoder(skipSpecialTokens: Bool = true) -> StreamDecoder {
+        StreamDecoder(tokenizer: self, skipSpecialTokens: skipSpecialTokens)
+    }
+
+    private func encodePlain(_ rawSlice: ArraySlice<Unicode.Scalar>, leading: Bool, into out: inout [Int]) {
+        guard !rawSlice.isEmpty else { return }
+        let slice: ArraySlice<Unicode.Scalar>
+        if normalizerSteps.isEmpty {
+            slice = rawSlice
+        } else {
+            let normalizedText = Self.applyNormalizerSteps(normalizerSteps, to: String(String.UnicodeScalarView(rawSlice)), leading: leading)
+            guard !normalizedText.isEmpty else { return }
+            let arr = Array(normalizedText.unicodeScalars)
+            slice = arr[...]
+        }
+        switch mode {
+        case .byteLevel(let steps):
+            let pieces = Self.applyByteLevelSteps(steps, to: slice, leading: leading)
+            for piece in pieces {
+                var ids: [Int32] = []
+                ids.reserveCapacity(piece.utf8.count)
+                for b in piece.utf8 {
+                    let id = byteID[Int(b)]
+                    if id >= 0 { ids.append(id) }
+                }
+                mergeBPE(&ids)
+                for id in ids { out.append(Int(id)) }
+            }
+        case .metaspace(let addPrefixSpace):
+            var normalized = ""
+            if addPrefixSpace && leading && slice.first != " " {
+                normalized.append("\u{2581}")
+            }
+            for sc in slice {
+                if sc == " " { normalized.append("\u{2581}") }
+                else { normalized.unicodeScalars.append(sc) }
+            }
+            var ids: [Int32] = []
+            ids.reserveCapacity(normalized.unicodeScalars.count)
+            for sc in normalized.unicodeScalars {
+                let s = String(sc)
+                if let id = tokenToID[s] {
+                    ids.append(Int32(id))
+                } else {
+                    for b in s.utf8 {
+                        let bid = byteID[Int(b)]
+                        if bid >= 0 { ids.append(bid) }
+                    }
+                }
+            }
+            mergeBPE(&ids)
+            for id in ids { out.append(Int(id)) }
+        }
+    }
+
+    private func mergeBPE(_ ids: inout [Int32]) {
+        while ids.count > 1 {
+            var bestRank = Int32.max
+            var bestAt = -1
+            var bestID: Int32 = -1
+            for k in 0..<(ids.count - 1) {
+                let key = (UInt64(UInt32(ids[k])) << 32) | UInt64(UInt32(ids[k + 1]))
+                if let hit = ranks[key], hit.rank < bestRank {
+                    bestRank = hit.rank
+                    bestAt = k
+                    bestID = hit.id
+                }
+            }
+            if bestAt < 0 { break }
+            ids[bestAt] = bestID
+            ids.remove(at: bestAt + 1)
+        }
+    }
+
+    private func appendBytes(for id: Int, skipSpecialTokens: Bool, into bytes: inout [UInt8]) {
+        guard id >= 0 && id < idToToken.count else { return }
+        if skipSpecialTokens && specialIDs.contains(id) { return }
+        let tok = idToToken[id]
+        if tok.isEmpty { return }
+        if specialIDs.contains(id) {
+            bytes.append(contentsOf: tok.utf8)
+            return
+        }
+        switch mode {
+        case .byteLevel:
+            for sc in tok.unicodeScalars {
+                if let b = Self.gpt2ScalarToByte[sc] {
+                    bytes.append(b)
+                } else {
+                    bytes.append(contentsOf: String(sc).utf8)
+                }
+            }
+        case .metaspace:
+            if tok.count == 6 && tok.hasPrefix("<0x") && tok.hasSuffix(">") {
+                let hex = tok.dropFirst(3).dropLast(1)
+                if let b = UInt8(hex, radix: 16) {
+                    bytes.append(b)
+                    return
+                }
+            }
+            for sc in tok.unicodeScalars {
+                if sc == "\u{2581}" {
+                    bytes.append(0x20)
+                } else {
+                    bytes.append(contentsOf: String(sc).utf8)
+                }
+            }
+        }
+    }
+
+    private static func hasType(_ obj: Any?, _ wanted: String) -> Bool {
+        guard let dict = obj as? [String: Any] else { return false }
+        if (dict["type"] as? String) == wanted { return true }
+        for key in ["decoders", "pretokenizers", "normalizers"] {
+            if let list = dict[key] as? [Any], list.contains(where: { hasType($0, wanted) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasBoolFlag(_ obj: Any?, key: String, expected: Bool) -> Bool {
+        guard let dict = obj as? [String: Any] else { return false }
+        if (dict[key] as? Bool) == expected { return true }
+        for listKey in ["decoders", "pretokenizers", "normalizers"] {
+            if let list = dict[listKey] as? [Any], list.contains(where: { hasBoolFlag($0, key: key, expected: expected) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasStringFlag(_ obj: Any?, key: String, expected: String) -> Bool {
+        guard let dict = obj as? [String: Any] else { return false }
+        if (dict[key] as? String) == expected { return true }
+        for listKey in ["decoders", "pretokenizers", "normalizers"] {
+            if let list = dict[listKey] as? [Any], list.contains(where: { hasStringFlag($0, key: key, expected: expected) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func parseNormalizer(_ obj: Any?, isMetaspace: Bool) throws -> [NormalizerStep] {
+        guard let obj, !(obj is NSNull) else { return [] }
+        guard let dict = obj as? [String: Any], let type = dict["type"] as? String else {
+            throw LLMError.loadFailed("invalid tokenizer.json: malformed normalizer")
+        }
+        switch type {
+        case "Sequence":
+            guard let list = dict["normalizers"] as? [Any] else {
+                throw LLMError.loadFailed("invalid tokenizer.json: Sequence normalizer missing normalizers")
+            }
+            var steps: [NormalizerStep] = []
+            for item in list {
+                steps.append(contentsOf: try parseNormalizer(item, isMetaspace: isMetaspace))
+            }
+            return steps
+        case "NFC":
+            return [.nfc]
+        case "NFKC":
+            return [.nfkc]
+        case "NFD":
+            return [.nfd]
+        case "NFKD":
+            return [.nfkd]
+        case "Lowercase":
+            return [.lowercase]
+        case "Prepend":
+            let prefix = (dict["prepend"] as? String) ?? ""
+            if prefix.isEmpty || (isMetaspace && prefix == "\u{2581}") {
+                return []
+            }
+            return [.prepend(prefix)]
+        case "Replace":
+            guard let pattern = dict["pattern"] as? [String: Any] else {
+                throw LLMError.loadFailed("invalid Replace normalizer: missing pattern")
+            }
+            let content = (dict["content"] as? String) ?? ""
+            if let lit = pattern["String"] as? String {
+                if isMetaspace && lit == " " && content == "\u{2581}" {
+                    return []
+                }
+                return lit.isEmpty ? [] : [.replaceLiteral(lit, content)]
+            }
+            if let regexStr = pattern["Regex"] as? String {
+                let rx: NSRegularExpression
+                do {
+                    rx = try NSRegularExpression(pattern: regexStr, options: [])
+                } catch {
+                    throw LLMError.loadFailed("unsupported Replace normalizer regex: \(error)")
+                }
+                return [.replaceRegex(CompiledRegex(regex: rx), content)]
+            }
+            throw LLMError.loadFailed("unsupported Replace normalizer pattern")
+        case "Strip":
+            let left = (dict["strip_left"] as? Bool) ?? true
+            let right = (dict["strip_right"] as? Bool) ?? true
+            return [.strip(left: left, right: right)]
+        default:
+            throw LLMError.loadFailed("unsupported normalizer type: \(type)")
+        }
+    }
+
+    private static func applyNormalizerSteps(_ steps: [NormalizerStep], to text: String, leading: Bool) -> String {
+        var current = text
+        for step in steps {
+            switch step {
+            case .nfc:
+                current = current.precomposedStringWithCanonicalMapping
+            case .nfkc:
+                current = current.precomposedStringWithCompatibilityMapping
+            case .nfd:
+                current = current.decomposedStringWithCanonicalMapping
+            case .nfkd:
+                current = current.decomposedStringWithCompatibilityMapping
+            case .lowercase:
+                current = current.lowercased()
+            case .prepend(let prefix):
+                if leading && !current.isEmpty {
+                    current = prefix + current
+                }
+            case .replaceLiteral(let target, let replacement):
+                current = current.replacingOccurrences(of: target, with: replacement)
+            case .replaceRegex(let compiled, let replacement):
+                let ns = current as NSString
+                let escaped = NSRegularExpression.escapedTemplate(for: replacement)
+                current = compiled.regex.stringByReplacingMatches(
+                    in: current,
+                    options: [],
+                    range: NSRange(location: 0, length: ns.length),
+                    withTemplate: escaped
+                )
+            case .strip(let left, let right):
+                var scalars = current.unicodeScalars[...]
+                if left {
+                    while let first = scalars.first, first.properties.isWhitespace {
+                        scalars = scalars.dropFirst()
+                    }
+                }
+                if right {
+                    while let last = scalars.last, last.properties.isWhitespace {
+                        scalars = scalars.dropLast()
+                    }
+                }
+                current = String(String.UnicodeScalarView(scalars))
+            }
+        }
+        return current
+    }
+
+    private static func parseByteLevelPreTokenizer(_ obj: Any?) throws -> [PreTokenStep] {
+        guard let obj, !(obj is NSNull) else {
+            return [.byteLevel(addPrefixSpace: false, useRegex: true)]
+        }
+        guard let dict = obj as? [String: Any], let type = dict["type"] as? String else {
+            throw LLMError.loadFailed("invalid tokenizer.json: malformed pre_tokenizer")
+        }
+        switch type {
+        case "Sequence":
+            guard let list = dict["pretokenizers"] as? [Any] else {
+                throw LLMError.loadFailed("invalid tokenizer.json: Sequence pre_tokenizer missing pretokenizers")
+            }
+            var steps: [PreTokenStep] = []
+            for item in list {
+                steps.append(contentsOf: try parseByteLevelPreTokenizer(item))
+            }
+            return steps
+        case "ByteLevel":
+            let addPrefixSpace = (dict["add_prefix_space"] as? Bool) ?? false
+            let useRegex = (dict["use_regex"] as? Bool) ?? true
+            return [.byteLevel(addPrefixSpace: addPrefixSpace, useRegex: useRegex)]
+        case "Split":
+            let behavior = (dict["behavior"] as? String) ?? "Isolated"
+            let invert = (dict["invert"] as? Bool) ?? false
+            guard behavior == "Isolated", !invert else {
+                throw LLMError.loadFailed("unsupported Split pre_tokenizer (behavior=\(behavior), invert=\(invert))")
+            }
+            guard let pattern = dict["pattern"] as? [String: Any] else {
+                throw LLMError.loadFailed("invalid Split pre_tokenizer: missing pattern")
+            }
+            if let regexStr = pattern["Regex"] as? String {
+                let rx: NSRegularExpression
+                do {
+                    rx = try NSRegularExpression(pattern: regexStr, options: [])
+                } catch {
+                    throw LLMError.loadFailed("unsupported Split pre_tokenizer regex: \(error)")
+                }
+                return [.splitRegex(CompiledRegex(regex: rx))]
+            }
+            if let lit = pattern["String"] as? String {
+                return lit.isEmpty ? [] : [.splitLiteral(lit)]
+            }
+            throw LLMError.loadFailed("unsupported Split pre_tokenizer pattern")
+        case "Digits":
+            let individual = (dict["individual_digits"] as? Bool) ?? false
+            return [.digits(individual: individual)]
+        default:
+            throw LLMError.loadFailed("unsupported ByteLevel pre_tokenizer type: \(type)")
+        }
+    }
+
+    private static func applyByteLevelSteps(
+        _ steps: [PreTokenStep],
+        to slice: ArraySlice<Unicode.Scalar>,
+        leading: Bool
+    ) -> [String] {
+        var pieces = [String(String.UnicodeScalarView(slice))]
+        for step in steps {
+            switch step {
+            case .splitRegex(let compiled):
+                var next: [String] = []
+                for piece in pieces where !piece.isEmpty {
+                    let ns = piece as NSString
+                    let matches = compiled.regex.matches(in: piece, options: [], range: NSRange(location: 0, length: ns.length))
+                    if matches.isEmpty {
+                        next.append(piece)
+                        continue
+                    }
+                    var cursor = 0
+                    for m in matches {
+                        let r = m.range
+                        if r.location > cursor {
+                            next.append(ns.substring(with: NSRange(location: cursor, length: r.location - cursor)))
+                        }
+                        if r.length > 0 {
+                            next.append(ns.substring(with: r))
+                        }
+                        cursor = r.location + r.length
+                    }
+                    if cursor < ns.length {
+                        next.append(ns.substring(from: cursor))
+                    }
+                }
+                pieces = next
+            case .splitLiteral(let lit):
+                var next: [String] = []
+                for piece in pieces where !piece.isEmpty {
+                    var idx = piece.startIndex
+                    while idx < piece.endIndex {
+                        if let found = piece.range(of: lit, range: idx..<piece.endIndex) {
+                            if found.lowerBound > idx {
+                                next.append(String(piece[idx..<found.lowerBound]))
+                            }
+                            next.append(lit)
+                            idx = found.upperBound
+                        } else {
+                            next.append(String(piece[idx...]))
+                            break
+                        }
+                    }
+                }
+                pieces = next
+            case .digits(let individual):
+                var next: [String] = []
+                for piece in pieces where !piece.isEmpty {
+                    let scalars = Array(piece.unicodeScalars)
+                    var i = 0
+                    while i < scalars.count {
+                        let isDigit = scalars[i].value >= 48 && scalars[i].value <= 57
+                        if isDigit {
+                            if individual {
+                                next.append(String(scalars[i]))
+                                i += 1
+                            } else {
+                                var j = i + 1
+                                while j < scalars.count && scalars[j].value >= 48 && scalars[j].value <= 57 { j += 1 }
+                                next.append(String(String.UnicodeScalarView(scalars[i..<j])))
+                                i = j
+                            }
+                        } else {
+                            var j = i + 1
+                            while j < scalars.count && !(scalars[j].value >= 48 && scalars[j].value <= 57) { j += 1 }
+                            next.append(String(String.UnicodeScalarView(scalars[i..<j])))
+                            i = j
+                        }
+                    }
+                }
+                pieces = next
+            case .byteLevel(let addPrefixSpace, let useRegex):
+                if addPrefixSpace && leading, let first = pieces.first, !first.hasPrefix(" ") {
+                    pieces[0] = " " + first
+                }
+                if useRegex {
+                    var next: [String] = []
+                    for piece in pieces where !piece.isEmpty {
+                        let scalars = Array(piece.unicodeScalars)
+                        for sub in Self.splitPreTokens(scalars[...]) {
+                            next.append(String(String.UnicodeScalarView(sub)))
+                        }
+                    }
+                    pieces = next
+                }
+            }
+        }
+        return pieces
+    }
+
+    private static func detectMode(root: [String: Any], tokenToID: [String: Int]) throws -> Mode {
+        let dec = root["decoder"]
+        if hasType(dec, "ByteLevel") {
+            let steps = try parseByteLevelPreTokenizer(root["pre_tokenizer"])
+            return .byteLevel(steps: steps)
+        }
+        if hasType(dec, "Metaspace") || hasType(dec, "ByteFallback") || hasType(root["normalizer"], "Replace") {
+            let norm = root["normalizer"]
+            let pre = root["pre_tokenizer"]
+            let addPrefix = hasType(norm, "Prepend")
+                || hasBoolFlag(pre, key: "add_prefix_space", expected: true)
+                || hasStringFlag(pre, key: "prepend_scheme", expected: "always")
+            return .metaspace(addPrefixSpace: addPrefix)
+        }
+        if tokenToID["\u{0120}"] != nil {
+            let steps = try parseByteLevelPreTokenizer(root["pre_tokenizer"])
+            return .byteLevel(steps: steps)
+        }
+        return .metaspace(addPrefixSpace: false)
+    }
+
+    private static func splitPreTokens(_ s: ArraySlice<Unicode.Scalar>) -> [ArraySlice<Unicode.Scalar>] {
+        let a = Array(s)
+        var out: [ArraySlice<Unicode.Scalar>] = []
+        var i = 0
+        let n = a.count
+
+        func isLetter(_ c: Unicode.Scalar) -> Bool { c.properties.isAlphabetic }
+        func isDigit(_ c: Unicode.Scalar) -> Bool { c.value >= 48 && c.value <= 57 }
+        func isNewline(_ c: Unicode.Scalar) -> Bool { c == "\n" || c == "\r" }
+        func isSpace(_ c: Unicode.Scalar) -> Bool { c.properties.isWhitespace }
+
+        while i < n {
+            let c = a[i]
+            if c == "'" && i + 1 < n {
+                let n1 = a[i + 1]
+                let l1 = Unicode.Scalar(n1.value | 0x20)
+                if l1 == "s" || l1 == "t" || l1 == "m" || l1 == "d" {
+                    out.append(a[i..<(i + 2)]); i += 2; continue
+                }
+                if i + 2 < n {
+                    let two = String(String.UnicodeScalarView([n1, a[i + 2]])).lowercased()
+                    if two == "re" || two == "ve" || two == "ll" {
+                        out.append(a[i..<(i + 3)]); i += 3; continue
+                    }
+                }
+            }
+            if isLetter(c) {
+                var j = i + 1
+                while j < n && isLetter(a[j]) { j += 1 }
+                out.append(a[i..<j]); i = j; continue
+            }
+            if isDigit(c) {
+                var j = i + 1
+                while j < n && j - i < 3 && isDigit(a[j]) { j += 1 }
+                out.append(a[i..<j]); i = j; continue
+            }
+            if isSpace(c) {
+                if isNewline(c) {
+                    var j = i + 1
+                    while j < n && isNewline(a[j]) { j += 1 }
+                    out.append(a[i..<j]); i = j; continue
+                }
+                if i + 1 < n && !isSpace(a[i + 1]) {
+                    let next = a[i + 1]
+                    if isLetter(next) {
+                        var j = i + 2
+                        while j < n && isLetter(a[j]) { j += 1 }
+                        out.append(a[i..<j]); i = j; continue
+                    }
+                    if !isDigit(next) {
+                        var j = i + 2
+                        while j < n && !isSpace(a[j]) && !isLetter(a[j]) && !isDigit(a[j]) { j += 1 }
+                        out.append(a[i..<j]); i = j; continue
+                    }
+                }
+                var j = i + 1
+                while j < n && isSpace(a[j]) && !isNewline(a[j]) { j += 1 }
+                if j < n && isNewline(a[j]) {
+                    while j < n && isNewline(a[j]) { j += 1 }
+                }
+                out.append(a[i..<j]); i = j; continue
+            }
+            var j = i + 1
+            while j < n && !isSpace(a[j]) && !isLetter(a[j]) && !isDigit(a[j]) { j += 1 }
+            out.append(a[i..<j]); i = j
+        }
+        return out
+    }
+
+    private static let gpt2ByteToScalar: [Unicode.Scalar] = {
+        var direct = Set<Int>()
+        for b in 33...126 { direct.insert(b) }
+        for b in 161...172 { direct.insert(b) }
+        for b in 174...255 { direct.insert(b) }
+        var table = [Unicode.Scalar](repeating: " ", count: 256)
+        var extra = 0
+        for b in 0..<256 {
+            if direct.contains(b) {
+                table[b] = Unicode.Scalar(b)!
+            } else {
+                table[b] = Unicode.Scalar(256 + extra)!
+                extra += 1
+            }
+        }
+        return table
+    }()
+
+    private static let gpt2ScalarToByte: [Unicode.Scalar: UInt8] = {
+        var map: [Unicode.Scalar: UInt8] = [:]
+        map.reserveCapacity(256)
+        for (b, sc) in gpt2ByteToScalar.enumerated() {
+            map[sc] = UInt8(b)
+        }
+        return map
+    }()
+}
+#endif
