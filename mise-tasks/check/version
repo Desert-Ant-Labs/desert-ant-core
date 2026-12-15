@@ -14,6 +14,7 @@ check() { # <found> <where>
 
 check "$(node -p 'require("./js/package.json").version')" "js/package.json"
 check "$(node -p 'require("./manifest.json").sdkVersion')" "manifest.json"
+check "$(node -p 'require("./packages/ant-web/package.json").version')" "packages/ant-web/package.json"
 
 for model in $(dal_models); do
     product=$(dal_product "$model")
@@ -25,22 +26,22 @@ for model in $(dal_models); do
     check "$(node -p "require('./$dir/package.json').version")" "$dir/package.json"
     pin=$(node -p "require('./$dir/package.json').dependencies?.['@desert-ant-labs/core'] ?? ''")
     [ -z "$pin" ] || check "${pin#^}" "$dir @desert-ant-labs/core dependency"
+    pin=$(node -p "require('./$dir/package.json').dependencies?.['@desert-ant-labs/ant-web'] ?? ''")
+    [ -z "$pin" ] || check "${pin#^}" "$dir @desert-ant-labs/ant-web dependency"
 done
 
 # The `sdk.version` every license grant sends.
 check "$(sed -n -E 's|^public let defaultSDKVersion = "([^"]*)".*|\1|p' Sources/Usage/Wire.swift)" \
     "Sources/Usage/Wire.swift defaultSDKVersion"
-check "$(sed -n -E 's|.*SDK_VERSION = "([^"]*)".*|\1|p' packages/tongue-node/src/version.ts)" \
-    "packages/tongue-node/src/version.ts"
-check "$(sed -n -E 's|.*const val SDK_VERSION = "([^"]*)".*|\1|p' packages/tongue-kotlin/src/main/kotlin/ai/desertant/tongue/license/Wire.kt)" \
-    "packages/tongue-kotlin Wire.kt SDK_VERSION"
 
-# The setup guide's install lines, which set-version rewrites; none found means they moved.
-pins=$(grep -o -E '(ai\.desertant:[a-z0-9-]+:|desert-ant-core\.git", from: "|@desert-ant-labs/[a-z0-9-]+@)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' docs/setup.md 2>/dev/null \
-    | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || true)
-[ -n "$pins" ] || { echo "  docs/setup.md: no install lines found" >&2; bad=1; }
-for found in $pins; do
-    check "$found" "docs/setup.md"
+# The README and guide install lines, which set-version rewrites; none found means they moved.
+for doc in README.md docs/getting-started.md docs/llm.md docs/diffusion.md; do
+    pins=$(grep -o -E '(ai\.desertant:[a-z0-9-]+:|desert-ant-core\.git", from: "|@desert-ant-labs/[a-z0-9-]+@)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?' "$doc" 2>/dev/null \
+        | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || true)
+    [ -n "$pins" ] || { echo "  $doc: no install lines found" >&2; bad=1; }
+    for found in $pins; do
+        check "$found" "$doc"
+    done
 done
 
 # The Gradle artifacts are not checked here because they cannot drift: every

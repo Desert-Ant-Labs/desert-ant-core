@@ -1,6 +1,6 @@
 # SDK setup
 
-Add a Desert Ant model to your app, with an API key from the console. The steps cover Swift, Kotlin, the web, and Node, with Emo as the example. For another model, use the package, class, and call from the model's page, such as [Redact](models/redact.md).
+Configure an API key from the console before releasing an app to production. To install the SDK and run your first model locally without a key, start with [Get started with the Desert Ant SDK](getting-started.md).
 
 ## API key
 
@@ -16,45 +16,9 @@ Create a key for each app and platform.
 
 An app that ships the models credits Desert Ant Labs. The [attribution guide](https://license.desertant.com/attribution) shows how.
 
-## Install
-
-**Swift**
-
-The Swift package requires iOS 18+ or macOS 15+, and Xcode 26. In Xcode, choose File > Add Package Dependencies, enter `https://github.com/Desert-Ant-Labs/desert-ant-core.git`, and add the `Emo` and `DesertAnt` products to your app target. In a `Package.swift`, add:
-
-```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
-```
-
-**Kotlin**
-
-The Android SDK requires API 24+ and Kotlin 2.3+. The packages are on Maven Central. Add the model's package to `app/build.gradle.kts`:
-
-```kotlin
-dependencies {
-    implementation("ai.desertant:emo:6.1.0")
-}
-```
-
-**Web**
-
-The browser build runs on WebAssembly with LiteRT.js:
-
-```bash
-npm i @desert-ant-labs/emo@6.1.0 @litertjs/core
-```
-
-**Node**
-
-The `/native` build ships prebuilt for linux-x64, linux-arm64, and darwin-arm64. Voz has no `/native` build: in Node, pass `onnxruntime-node` to Voz's `load()`. Tongue has no `/native` build either: import it as `@desert-ant-labs/tongue`.
-
-```bash
-npm i @desert-ant-labs/emo@6.1.0
-```
-
 ## Key setup
 
-Each platform reads the key from a file that stays out of git, so a fresh clone builds without a key. In Kotlin, an app that uses only Tongue imports `DesertAnt` from `ai.desertant.tongue`. An app with another model sets the key once, on `ai.desertant.core.DesertAnt`, and Tongue reads it.
+Each platform reads the key from a file that stays out of git, so a fresh clone builds without a key.
 
 **Swift**
 
@@ -196,45 +160,7 @@ On a server, one process runs models for many end-user devices, so you also set 
 
 [Run on a server](notes/server.md) explains the device id and the secret.
 
-## Usage
-
-**Swift**
-
-Create one `Emo` and reuse it. The SDK downloads the model on first use.
-
-```swift
-import Emo
-
-let emo = Emo()
-let suggestions = try await emo.suggestions(for: "Pay my bills")
-```
-
-**Kotlin**
-
-`suggestions` is a suspending function, and `use` closes the model when the block ends.
-
-```kotlin
-import ai.desertant.emo.Emo
-
-Emo(context).use { emo ->
-    val suggestions = emo.suggestions("Pay my bills")
-}
-```
-
-**Web**
-
-The SDK downloads the model on first use and caches it in the browser.
-
-```ts
-import { Emo } from "@desert-ant-labs/emo";
-
-const emo = await Emo.load();
-const suggestions = await emo.suggestions("Pay my bills");
-```
-
-**Node**
-
-Pass the id of the end user's device with each call. A device id is any text that stays the same for one device or browser, such as a random id your app makes once and sends with each request.
+To pass a device id on each server-side call:
 
 ```js
 import { Emo } from "@desert-ant-labs/emo/native";
@@ -242,3 +168,5 @@ import { Emo } from "@desert-ant-labs/emo/native";
 const emo = await Emo.load();
 const suggestions = await emo.suggestions("Pay my bills", { deviceId: request.deviceId });
 ```
+
+For full install and usage examples across Swift, Kotlin, Web, and Node, see [Get started with the Desert Ant SDK](getting-started.md).

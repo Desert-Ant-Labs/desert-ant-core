@@ -23,6 +23,8 @@ sed -i.bak -E 's|("sdkVersion": ")[0-9]+\.[0-9]+\.[0-9]+|\1'"$version"'|' \
 
 # npm keeps package.json and its lockfile in sync.
 ( cd js && npm version "$version" --no-git-tag-version --allow-same-version > /dev/null )
+# The Ant Kernels' browser runtime the model packages run on, released with them.
+( cd packages/ant-web && npm version "$version" --no-git-tag-version --allow-same-version > /dev/null )
 
 for model in $(dal_models); do
     product=$(dal_product "$model")
@@ -41,7 +43,9 @@ for model in $(dal_models); do
       const file = process.argv[1] + "/package.json";
       const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
       for (const field of ["dependencies", "peerDependencies", "devDependencies"]) {
-        if (pkg[field]?.["@desert-ant-labs/core"]) pkg[field]["@desert-ant-labs/core"] = "^" + process.argv[2];
+        for (const dep of ["@desert-ant-labs/core", "@desert-ant-labs/ant-web"]) {
+          if (pkg[field]?.[dep]) pkg[field][dep] = "^" + process.argv[2];
+        }
       }
       fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
     ' "$dir" "$version"
@@ -51,25 +55,16 @@ done
 # It said 0.1.0 through 3.4.0 because nothing rewrote it.
 sed -i.bak -E 's|(defaultSDKVersion = ")[0-9]+\.[0-9]+\.[0-9]+|\1'"$version"'|' \
     Sources/Usage/Wire.swift && rm -f Sources/Usage/Wire.swift.bak
-sed -i.bak -E 's|(SDK_VERSION = ")[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|' \
-    packages/tongue-node/src/version.ts && rm -f packages/tongue-node/src/version.ts.bak
-sed -i.bak -E 's|(const val SDK_VERSION = ")[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|' \
-    packages/tongue-kotlin/src/main/kotlin/ai/desertant/tongue/license/Wire.kt \
-    && rm -f packages/tongue-kotlin/src/main/kotlin/ai/desertant/tongue/license/Wire.kt.bak
 
-# The install snippets in the README (SwiftPM `from:` and every ai.desertant
-# Maven coordinate, models included).
-sed -i.bak -E \
-    -e 's|(ai\.desertant:[a-z0-9-]+:)[0-9]+\.[0-9]+\.[0-9]+|\1'"$version"'|g' \
-    -e 's|(desert-ant-core\.git", from: ")[0-9]+\.[0-9]+\.[0-9]+|\1'"$version"'|' \
-    README.md && rm -f README.md.bak
-
-# The same snippets in the setup guide, plus its npm installs.
-sed -i.bak -E \
-    -e 's|(ai\.desertant:[a-z0-9-]+:)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|g' \
-    -e 's|(desert-ant-core\.git", from: ")[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|' \
-    -e 's|(@desert-ant-labs/[a-z0-9-]+@)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|g' \
-    docs/setup.md && rm -f docs/setup.md.bak
+# The install snippets in the README and guides (SwiftPM `from:`, every
+# ai.desertant Maven coordinate, and versioned npm installs).
+for doc in README.md docs/getting-started.md docs/llm.md docs/diffusion.md; do
+    sed -i.bak -E \
+        -e 's|(ai\.desertant:[a-z0-9-]+:)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|g' \
+        -e 's|(desert-ant-core\.git", from: ")[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|g' \
+        -e 's|(@desert-ant-labs/[a-z0-9-]+@)[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?|\1'"$version"'|g' \
+        "$doc" && rm -f "$doc.bak"
+done
 
 # Everything generated from manifest.json, so a release cannot ship a stale
 # table because someone forgot the command.
