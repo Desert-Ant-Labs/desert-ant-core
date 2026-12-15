@@ -50,23 +50,31 @@ publish_package() { # <directory>
 
 # Before the first publish, so a missing core stops the release with nothing out.
 # A package with no core, or with the stub build:wasm-stub stages (an empty
-# .wasm), would publish and then fail in every app.
+# .wasm), would publish and then fail in every app. A model on the Ant Kernels
+# has its browser core in @desert-ant-labs/ant-web's builds instead, in both:
+# a browser without relaxed SIMD runs every model too. That is every model with
+# an Ant Kernels web entry, Clips and Title included, which ship no package of
+# their own.
+ant=()
+for model in $(dal_models); do
+    if dal_web_ant "$(dal_product "$model")"; then ant+=("$model"); fi
+done
 for model in $(dal_models_with node); do
+    dal_web_ant "$(dal_product "$model")" && continue
     core=$(dal_wasm_dist "$model")
     if [ -z "$(find "$core" -maxdepth 1 -name '*.wasm' -size +0 2> /dev/null)" ]; then
         echo "error: $core holds no built wasm core; run 'mise run build:wasm $model' first" >&2
         exit 1
     fi
 done
-
-publish_package js
-# Before the model packages that depend on it. Its builds come from build:wasm.
-# Every model in both builds: a browser without relaxed SIMD runs every model too.
-( cd packages/ant-web && node -e '
+( cd packages/ant-web && ANT_MODELS="${ant[*]}" node -e '
   import("./builds/cores.js").then(({ default: cores }) => {
-    for (const b of ["relaxed", "simd128"]) for (const m of ["voz", "moderator", "clips", "title"])
+    for (const b of ["relaxed", "simd128"]) for (const m of process.env.ANT_MODELS.split(" ").filter(Boolean))
       if (!cores[b]?.includes(m)) { console.error(`error: packages/ant-web/builds has no ${m} core in ${b}; run mise run build:wasm`); process.exit(1); }
   }, () => { console.error("error: packages/ant-web/builds is missing; run mise run build:wasm"); process.exit(1); });' )
+
+publish_package js
+# Before the model packages that depend on it.
 publish_package packages/ant-web
 for model in $(dal_models_with node); do
     publish_package "packages/$model-node"
