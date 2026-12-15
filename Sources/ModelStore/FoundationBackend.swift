@@ -6,7 +6,7 @@
 import PlatformSupport
 
 #if canImport(Foundation) && !os(Android) && !os(WASI)
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -17,16 +17,49 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// `body`, with a failure to reach the server (`URLError`: no network, a timeout, a TLS failure) thrown as
+/// `ModelStoreError.unreachable`, so a caller tells it apart from a version that isn't there.
+private func reaching<T>(_ url: String, _ body: () async throws -> T) async throws -> T {
+    do { return try await body() } catch let error as URLError {
+        throw ModelStoreError.unreachable("\(url): \(error.localizedDescription)")
+    }
+}
+
 /// `URLSession`-backed HTTP transport.
 public struct FoundationTransport: ModelTransport {
     public init() {}
 
     public func tree(_ url: String) async throws -> [RemoteEntry] {
+        try await tree(url, within: DownloadBudget())
+    }
+
+    /// The listing's request is idle-timed by the stall window, as `hubRequest` sets it, and the watchdog that
+    /// holds a download to the deadline holds the listing to it too.
+    public func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
         guard let u = URL(string: url) else { throw ModelStoreError.io("bad url: \(url)") }
-        let (data, resp) = try await URLSession.shared.data(for: hubRequest(u))
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw ModelStoreError.io("tree \(url): HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)")
+        guard budget.remainingSeconds > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: nil)) }
+        let watch = DownloadWatch(url: url, size: nil, budget: budget, watchesStall: false)
+        let dog = Task.detached { await watch.guardDownload() }
+        defer { dog.cancel() }
+        let (data, resp) = try await withTaskCancellationHandler {
+            try await reaching(url) { try await withCheckedThrowingContinuation { (c: CheckedContinuation<(Data, URLResponse?), Error>) in
+                var request = hubRequest(u)
+                if budget.stallSeconds.isFinite { request.timeoutInterval = budget.stallSeconds }
+                let task = URLSession.shared.dataTask(with: request) { data, response, error in
+                    if let why = watch.reason { c.resume(throwing: ModelStoreError.unreachable(why)) }
+                    else if let error { c.resume(throwing: error) }
+                    else { c.resume(returning: (data ?? Data(), response)) }
+                }
+                watch.follow(task)
+                task.resume()
+            } }
+        } onCancel: {
+            watch.stop("GET \(url): cancelled")
         }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        // 404: the repo has nothing at this revision. Anything else is a server we couldn't use.
+        if status == 404 { throw ModelStoreError.notInRepo(url) }
+        guard (200..<300).contains(status) else { throw ModelStoreError.unreachable("tree \(url): HTTP \(status)") }
         let items = try JSONDecoder().decode([TreeItem].self, from: data)
         return items.compactMap { $0.type == "file" ? RemoteEntry(path: $0.path, size: $0.size, sha256: $0.lfs?.oid) : nil }
     }
@@ -51,22 +84,42 @@ public struct FoundationTransport: ModelTransport {
     )
 
     public func download(_ url: String, to destinationPath: String, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await download(url, to: destinationPath, expecting: nil, within: DownloadBudget(), onBytes: onBytes)
+    }
+
+    /// A watchdog holds the limits rather than URLSession's own timeouts: the session is shared, so its resource
+    /// timeout can't be one model's deadline, and a request's `timeoutInterval` is an idle timeout only where
+    /// Foundation implements it as one. The watchdog cancels the task, and the store removes its `.part`.
+    public func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                         onBytes: @escaping @Sendable (Int64) -> Void) async throws {
         guard let u = URL(string: url) else { throw ModelStoreError.io("bad url: \(url)") }
-        let http = try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPURLResponse?, Error>) in
-            let task = FoundationTransport.downloadSession.downloadTask(with: hubRequest(u))
-            // Registered before `resume()`: the first callback can land as
-            // soon as the task starts running.
-            FoundationTransport.downloadDelegate.begin(
-                task,
-                url: url,
-                destination: URL(fileURLWithPath: destinationPath),
-                onBytes: onBytes,
-                continuation: c
-            )
-            task.resume()
+        guard budget.remainingSeconds > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: size)) }
+        let watch = DownloadWatch(url: url, size: size, budget: budget)
+        let dog = Task.detached { await watch.guardDownload() }
+        defer { dog.cancel() }
+        let http = try await withTaskCancellationHandler {
+            try await reaching(url) { try await withCheckedThrowingContinuation { (c: CheckedContinuation<HTTPURLResponse?, Error>) in
+                var request = hubRequest(u)
+                if budget.stallSeconds.isFinite { request.timeoutInterval = budget.stallSeconds + 5 }
+                let task = FoundationTransport.downloadSession.dataTask(with: request)
+                // Registered before `resume()`: the first callback can land as
+                // soon as the task starts running.
+                FoundationTransport.downloadDelegate.begin(
+                    task,
+                    url: url,
+                    destination: destinationPath,
+                    watch: watch,
+                    onBytes: onBytes,
+                    continuation: c
+                )
+                task.resume()
+            } }
+        } onCancel: {
+            watch.stop("GET \(url): cancelled")
         }
         if let http, !(200..<300).contains(http.statusCode) {
-            throw ModelStoreError.io("GET \(url): HTTP \(http.statusCode)")
+            if http.statusCode == 404 { throw ModelStoreError.notInRepo(url) }
+            throw ModelStoreError.unreachable("GET \(url): HTTP \(http.statusCode)")
         }
     }
 
@@ -85,6 +138,8 @@ public struct FoundationTransport: ModelTransport {
 
     private func hubRequest(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url)
+        let stall = DownloadLimits.stallSeconds
+        if stall.isFinite { request.timeoutInterval = stall }
         if let authorization = hubAuthorization(for: url.absoluteString) {
             request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
@@ -104,10 +159,18 @@ public struct FoundationTransport: ModelTransport {
     /// `didCompleteWithError` -- or, for a download that never gets that far,
     /// where it is abandoned (`willPerformHTTPRedirection`).
     ///
+    /// Data tasks, not download tasks: on corelibs-foundation (Linux and
+    /// Windows) a download task writes its temporary file with
+    /// `FileHandle.write(_:)`, which is `try!` inside Foundation, so a full disk
+    /// aborts the process. Writing each chunk here with
+    /// `write(contentsOf:)` turns a full disk into a download error. The file
+    /// is also written straight to its destination instead of the system temp
+    /// directory and then copied.
+    ///
     /// One instance serves the shared session (see `downloadSession`), so the
     /// per-download state lives in a table keyed by `taskIdentifier` rather
     /// than in stored properties, and each callback looks its download up.
-    private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private final class DownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         /// What one in-flight download needs to finish and report itself.
         ///
         /// It outlives the task it started on: a redirect carries the same
@@ -115,10 +178,16 @@ public struct FoundationTransport: ModelTransport {
         /// `willPerformHTTPRedirection`).
         private struct Pending {
             let url: String
-            let destination: URL
+            let destination: String
+            let watch: DownloadWatch
             let onBytes: @Sendable (Int64) -> Void
             let continuation: CheckedContinuation<HTTPURLResponse?, Error>
-            var moveError: Error?
+            /// Open from a 2xx response to the end of the task. An error
+            /// response's body is never written.
+            var file: FileHandle?
+            var writeError: Error?
+            var bytesWritten: Int64 = 0
+            var expectedBytes: Int64 = -1
             var lastReportedBytes: Int64 = 0
             var redirects: Int = 0
         }
@@ -134,14 +203,15 @@ public struct FoundationTransport: ModelTransport {
         private var pending: [Int: Pending] = [:]
 
         /// Registers a download. Call before `resume()`.
-        func begin(_ task: URLSessionTask, url: String, destination: URL,
+        func begin(_ task: URLSessionTask, url: String, destination: String, watch: DownloadWatch,
                    onBytes: @escaping @Sendable (Int64) -> Void,
                    continuation: CheckedContinuation<HTTPURLResponse?, Error>) {
             lock.lock()
             pending[task.taskIdentifier] = Pending(
-                url: url, destination: destination, onBytes: onBytes, continuation: continuation
+                url: url, destination: destination, watch: watch, onBytes: onBytes, continuation: continuation
             )
             lock.unlock()
+            watch.follow(task)
         }
 
         /// Follows a redirect on a new task instead of letting URLSession
@@ -191,54 +261,97 @@ public struct FoundationTransport: ModelTransport {
                 request.setValue(nil, forHTTPHeaderField: "Authorization")
             }
             // Registered before `resume()`, for the reason `begin` gives.
-            let next = session.downloadTask(with: request)
+            let next = session.dataTask(with: request)
             pending[next.taskIdentifier] = entry
             lock.unlock()
             completionHandler(nil)
+            entry.watch.follow(next)
             next.resume()
         }
 
-        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                        totalBytesExpectedToWrite: Int64) {
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard var entry = pending[dataTask.taskIdentifier],
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
+            else {
+                // The caller reads the status from the finished task and throws.
+                completionHandler(.allow)
+                return
+            }
+            do {
+                entry.file = try Self.open(entry.destination)
+                entry.expectedBytes = response.expectedContentLength
+            } catch {
+                entry.writeError = error
+            }
+            pending[dataTask.taskIdentifier] = entry
+            completionHandler(entry.writeError == nil ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            guard let entry = pending[dataTask.taskIdentifier], entry.writeError == nil, let file = entry.file else {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            // Outside the lock: a write can block, and `begin` takes the lock
+            // from whichever thread starts a download.
+            var failure: Error?
+            do { try file.write(contentsOf: data) } catch { failure = error }
+
+            lock.lock()
+            guard var current = pending[dataTask.taskIdentifier] else { lock.unlock(); return }
+            if let failure {
+                current.writeError = ModelStoreError.io("writing \(current.destination): \(failure.localizedDescription)")
+                pending[dataTask.taskIdentifier] = current
+                lock.unlock()
+                dataTask.cancel()
+                return
+            }
+            current.bytesWritten += Int64(data.count)
+            current.watch.arrived(current.bytesWritten)
             // URLSession reports every received chunk (tens of thousands for a
             // large weight file), and each report fans out through an actor hop
             // downstream (`LazyLoader` spawns a Task per callback), which floods
             // the actor badly enough that observers see only 0% and 100%.
             // 512 KB steps keep progress sub-percent-smooth for anything over
-            // ~50 MB at a few hundred callbacks per file. The final bytes of a
-            // file always report (completion also reports via the store's
-            // per-file accounting), so nothing is lost for small files.
-            lock.lock()
-            guard var entry = pending[downloadTask.taskIdentifier],
-                  totalBytesWritten - entry.lastReportedBytes >= 512 * 1024
-                    || totalBytesWritten == totalBytesExpectedToWrite
-            else { lock.unlock(); return }
-            entry.lastReportedBytes = totalBytesWritten
-            pending[downloadTask.taskIdentifier] = entry
-            let onBytes = entry.onBytes
+            // ~50 MB at a few hundred callbacks per file. The last bytes report
+            // in `didCompleteWithError`, so nothing is lost for small files.
+            let total = current.bytesWritten
+            let report = total - current.lastReportedBytes >= 512 * 1024 || total == current.expectedBytes
+            if report { current.lastReportedBytes = total }
+            pending[dataTask.taskIdentifier] = current
+            let onBytes = current.onBytes
             lock.unlock()
             // Outside the lock: this fans out through an actor hop downstream,
             // and no delegate callback should wait on that.
-            onBytes(totalBytesWritten)
+            if report { onBytes(total) }
         }
 
-        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                        didFinishDownloadingTo location: URL) {
-            lock.lock()
-            let destination = pending[downloadTask.taskIdentifier]?.destination
-            lock.unlock()
-            guard let destination else { return }
-            // The move happens here, not in didCompleteWithError: URLSession
-            // deletes the temporary file as soon as this returns.
-            do {
-                try? FileManager.default.removeItem(at: destination)
-                try FileManager.default.moveItem(at: location, to: destination)
-            } catch {
-                lock.lock()
-                pending[downloadTask.taskIdentifier]?.moveError = error
-                lock.unlock()
+        /// The destination, created empty or emptied. Opened for writing
+        /// rather than replaced, so a path that is not a regular file is
+        /// written as it is.
+        private static func open(_ path: String) throws -> FileHandle {
+            if !FileManager.default.fileExists(atPath: path),
+               !FileManager.default.createFile(atPath: path, contents: nil) {
+                throw ModelStoreError.io("cannot create \(path)")
             }
+            guard let file = FileHandle(forWritingAtPath: path) else {
+                throw ModelStoreError.io("cannot open \(path) for writing")
+            }
+            try? file.truncate(atOffset: 0)
+            return file
+        }
+
+        /// What a failed download wrote, so it leaves nothing behind. Only a
+        /// regular file: a device such as /dev/full is not ours to remove.
+        private static func removePartial(_ path: String) {
+            guard (try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeRegular
+            else { return }
+            try? FileManager.default.removeItem(atPath: path)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -248,9 +361,80 @@ public struct FoundationTransport: ModelTransport {
             // Removed, so the continuation is resumed exactly once even if the
             // session reports a task twice.
             guard let entry else { return }
-            if let error { entry.continuation.resume(throwing: error) }
-            else if let moveError = entry.moveError { entry.continuation.resume(throwing: moveError) }
-            else { entry.continuation.resume(returning: task.response as? HTTPURLResponse) }
+            var closeError: Error?
+            do { try entry.file?.close() } catch { closeError = error }
+            let failed = entry.writeError != nil || entry.watch.reason != nil || error != nil || closeError != nil
+            if failed, entry.file != nil { Self.removePartial(entry.destination) }
+            // The write error first: it is what cancelled the task. Then the watchdog's reason, not URLSession's
+            // "cancelled"; URLSession's own idle timeout reads as a stall.
+            if let writeError = entry.writeError { entry.continuation.resume(throwing: writeError) }
+            else if let why = entry.watch.reason { entry.continuation.resume(throwing: ModelStoreError.unreachable(why)) }
+            else if let error = error as? URLError, error.code == .timedOut {
+                entry.continuation.resume(throwing: ModelStoreError.unreachable(entry.watch.stalled()))
+            }
+            else if let error { entry.continuation.resume(throwing: error) }
+            else if let closeError {
+                entry.continuation.resume(throwing: ModelStoreError.io(
+                    "writing \(entry.destination): \(closeError.localizedDescription)"))
+            } else {
+                if entry.bytesWritten > entry.lastReportedBytes { entry.onBytes(entry.bytesWritten) }
+                entry.continuation.resume(returning: task.response as? HTTPURLResponse)
+            }
+        }
+    }
+}
+
+/// One download's limits, watched: the bytes as they arrive, and the task to cancel when a limit passes. A redirect
+/// hands the download to a new task, which `follow` points the watch at.
+final class DownloadWatch: @unchecked Sendable {
+    private let url: String
+    private let size: Int64?
+    private let budget: DownloadBudget
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var bytes: Int64 = 0
+    private var last = ContinuousClock.now
+    private var why: String?
+
+    /// Whether the watch also ends a download quiet for the stall window. A listing's data task reports no bytes as
+    /// they arrive, so its stall is URLSession's idle timeout and the watch holds it only to the deadline.
+    private let watchesStall: Bool
+
+    init(url: String, size: Int64?, budget: DownloadBudget, watchesStall: Bool = true) {
+        self.url = url; self.size = size; self.budget = budget; self.watchesStall = watchesStall
+    }
+
+    var reason: String? { lock.withLock { why } }
+
+    func follow(_ task: URLSessionTask) {
+        let cancel = lock.withLock { () -> Bool in self.task = task; return why != nil }
+        if cancel { task.cancel() }
+    }
+
+    func arrived(_ total: Int64) { lock.withLock { bytes = total; last = .now } }
+
+    func stalled() -> String { budget.stalled(url, at: lock.withLock { bytes }, of: size) }
+
+    /// Stop the download with `reason`, once.
+    func stop(_ reason: String) {
+        let task = lock.withLock { () -> URLSessionTask? in
+            guard why == nil else { return nil }
+            why = reason
+            return self.task
+        }
+        task?.cancel()
+    }
+
+    /// Check the limits a few times a stall window until the download ends (the caller cancels this task).
+    func guardDownload() async {
+        let step = min(1.0, max(0.05, budget.stallSeconds / 4))
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(step * 1e9))
+            if Task.isCancelled { return }
+            let (quiet, got) = lock.withLock { (ContinuousClock.now - last, bytes) }
+            let quietSeconds = Double(quiet.components.seconds) + Double(quiet.components.attoseconds) / 1e18
+            if watchesStall, quietSeconds >= budget.stallSeconds { return stop(budget.stalled(url, at: got, of: size)) }
+            if budget.remainingSeconds <= 0 { return stop(budget.tooLong(url, at: got, of: size)) }
         }
     }
 }
@@ -266,6 +450,22 @@ func withReleasePool<T>(_ body: () throws -> T) rethrows -> T {
     #else
     return try body()
     #endif
+}
+
+extension FoundationFileSystem: CacheDisk {
+    func isDirectory(_ path: String) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeDirectory
+    }
+
+    func unlinkFile(_ path: String) {
+        if (try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeRegular {
+            remove(path)
+        }
+    }
+
+    func removeEmptyDirectory(_ path: String) {
+        if (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty == true { remove(path) }
+    }
 }
 
 /// `FileManager`-backed filesystem.
@@ -285,6 +485,13 @@ public struct FoundationFileSystem: FileSystem {
         if let n = attrs[.size] as? NSNumber { return n.int64Value }
         if let i = attrs[.size] as? Int { return Int64(i) }
         return nil
+    }
+
+    public func stamp(_ path: String) -> FileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path), let size = size(path),
+              let modified = attrs[.modificationDate] as? Date else { return nil }
+        let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? (attrs[.systemFileNumber] as? Int).map(UInt64.init) ?? 0
+        return FileStamp(size: size, modified: Int64((modified.timeIntervalSince1970 * 1e9).rounded()), inode: inode)
     }
 
     public func read(_ path: String) throws -> [UInt8] {
