@@ -1,15 +1,14 @@
 # @desert-ant-labs/toxic
 
-On-device hate-speech triage for JavaScript that runs in the browser and in Node. Toxic scores a text for hate, abuse and threats, and says which group a hateful text targets. Text stays local.
+On-device hate-speech triage for JavaScript, in the browser and in Node. Toxic scores a text for hate, abuse and threats, and says which group a hateful text targets. Text stays local.
 
-Two entries share one `Toxic` API:
+The package has two entries with the same `Toxic` API:
 
-- **`@desert-ant-labs/toxic`** (default): a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference, for the **browser**. Safe to import during server-side rendering; `Toxic.load()` runs inference only in a browser or Web Worker.
-- **`@desert-ant-labs/toxic/native`**: a prebuilt native core, Core ML on macOS and LiteRT on Linux, for **server-side inference** in Node. Import it from server-only code.
+- `@desert-ant-labs/toxic`, the default entry, runs Toxic in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Toxic.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/toxic/native` runs Toxic in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-npm i @desert-ant-labs/toxic @litertjs/core   # browser
-npm i @desert-ant-labs/toxic                  # Node, prebuilt native core
+npm i @desert-ant-labs/toxic
 ```
 
 ```js
@@ -23,6 +22,12 @@ result.targets              // ["NATIONAL_ETHNIC_ORIGIN"]
 result.scores.HATEFUL       // 0..1
 
 toxic.dispose();
+```
+
+On a server, import from `/native` instead:
+
+```js
+import { Toxic } from "@desert-ant-labs/toxic/native";
 ```
 
 The text goes in as written: no lower-casing, no stripping. A text longer than the model's window (128 tokens, about 80 words) is read in overlapping windows, and each head keeps its highest score.
@@ -39,7 +44,7 @@ The text goes in as written: no lower-casing, no stripping. A text longer than t
 
 ## Loading the model
 
-`Toxic.load()` downloads the model from Hugging Face ([`desert-ant-labs/toxic`](https://huggingface.co/desert-ant-labs/toxic)) at the SDK's pinned tag, verifies it, and caches it. Pass `directory` (Node) or `modelBaseUrl` (browser) to use files you host yourself, and `onProgress` for download progress. The browser build also takes `litert`, `litertWasmDir`, and `accelerator` (`"wasm"`, `"webgpu"`, or `"webnn"`).
+`Toxic.load()` downloads the model from Hugging Face ([`desert-ant-labs/toxic`](https://huggingface.co/desert-ant-labs/toxic)) at the SDK's pinned tag, verifies it, and caches it. All platforms download `ant/toxic.antk`. On macOS, the SDK builds the Core ML program in the model folder. In the browser, the files stay in the origin's private storage. To use files you host yourself, pass `modelBaseUrl` in the browser or a writable `directory` in Node. Pass `onProgress` for download progress.
 
 <!-- license:start -->
 ## License

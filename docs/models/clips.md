@@ -8,12 +8,12 @@ Short clips and highlights from talking video and audio: podcasts, interviews, m
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
-| **Weights** | [v0.1.0](https://huggingface.co/desert-ant-labs/clips/tree/v0.1.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/clips/tree/v0.2.1) |
 <!-- model:end -->
 
 Pass Clips a transcript and get the moments worth cutting into short videos, ranked best first and never overlapping. Clips works on podcasts, interviews and meetings, and nothing is uploaded, so clipping a back catalog costs the same as clipping one video.
 
-The model is 284MB as a single int8 Core ML package on Apple platforms, or two 283MB LiteRT files on Linux and Windows.
+Clips stores both functions in one 297MB Ant Kernels file. On Apple platforms the Swift SDK builds a Core ML package from that file.
 
 Clips carry no title. To write one for each clip, pair Clips with [Title](title.md).
 
@@ -23,7 +23,7 @@ Clips carry no title. To write one for each clip, pair Clips with [Title](title.
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Clips` product to your target.
@@ -87,25 +87,13 @@ We measured on iPhone at batch 16, with Core ML pinned to `.cpuAndNeuralEngine`.
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `clips.mlmodelc/` | Compiled Core ML, int8 per-channel | 284MB | Multifunction package. Function `select`: `ids`, `mask`, `disc` to `saliency`, `start_p`, `end_p`. Function `score`: `ids`, `mask` to `score` |
-| `clips-selector.tflite` | LiteRT, int8 weight-only | 283MB | The selector, for Android, Linux and Windows |
-| `clips-scorer.tflite` | LiteRT, int8 weight-only | 283MB | The scorer, for Android, Linux and Windows |
+| `ant/clips.antk` | Ant Kernels, int8 | 297MB | Both functions with shared weights for Apple platforms, Linux and x86_64 Windows |
 | `clip_tokenizer.bin` | Unigram tokenizer | 4MB | Tokenizer pieces and scores, in the compact binary the runtimes read |
-| `clips_meta.json` | JSON | tiny | Graph widths, input roles and feature order a runtime needs |
 
-On Apple platforms both graphs live in one Core ML package with the shared weights stored once.
-LiteRT has no equivalent packaging, so the other platforms ship two files.
+On Apple platforms, the SDK builds one Core ML program with two functions that share weights. The `select` function takes `ids`, `mask` and `disc` and returns `saliency`, `start_p` and `end_p`. The `score` function takes `ids` and `mask` and returns `score`.
 
 The selector graph is 128 tokens wide, the scorer 256, both at a fixed batch of 16 sentences. A
 sentence longer than 64 tokens is truncated before it reaches the selector.
-
-### Reaching a function in the Core ML package
-
-On Apple platforms, a file path names the package, and the package holds both graphs. To load one graph, set `MLModelConfiguration.functionName` to `select` or `score`. Without the setting, Core ML loads the package's default function without an error, and both halves of the pipeline run the selector.
-
-### LiteRT inputs
-
-The LiteRT graphs take int64 `ids` and `mask` and name their inputs positionally, `args_0` upward. `clips_meta.json` carries the mapping, and the SDK binds the names for you on Linux and Windows. If you drive LiteRT directly, feed `ids` and `mask` in the right order: swapped, the graph still returns finite, plausibly scaled numbers, and the pipeline quietly builds the wrong pool.
 
 ## Thresholds
 
@@ -137,7 +125,7 @@ An absolute cut at 0.65 returns nothing on 21% of videos, and at 0.75 on half of
 
 ## Requirements
 
-On Apple platforms, the Core ML package is specification version 9, so it requires iOS 18, macOS 15, tvOS 18, visionOS 2 or watchOS 11. On Linux and Windows, the SDK runs the two LiteRT files. There is no Android SDK yet: see Limitations.
+On Apple platforms, the Core ML package is specification version 9, so it requires iOS 18, macOS 15, tvOS 18, visionOS 2 or watchOS 11. On Linux and x86_64 Windows, the SDK runs the Ant Kernels file, with nothing standing in for it: a device the Ant Kernels can't run on gets `ClipError.unsupported`. Clips doesn't run on arm64 Windows. There is no Android SDK yet: see Limitations.
 
 <!-- model-footer:start -->
 ## License

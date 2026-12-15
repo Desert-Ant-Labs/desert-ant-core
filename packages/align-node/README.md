@@ -1,25 +1,22 @@
 # @desert-ant-labs/align
 
-On-device word-timestamp refinement for JavaScript, server-side in Node. Give Align the audio and the words your recognizer already produced, in any of nine languages, and it returns the same words with their start and end times corrected against the waveform. The audio stays local.
+On-device word-timestamp refinement for JavaScript, in the browser and in Node. Give Align the audio and the words your recognizer already produced, in any of nine languages, and it returns the same words with their start and end times corrected against the waveform. The audio stays local.
 
 Align refines what you already have, so it replaces nothing: keep Whisper, Parakeet, SpeechAnalyzer or whatever else you run, and hand its output here when the word times are not tight enough to caption, to cut on, or to build a karaoke view from.
 
-## Node-only, and why
-
-This package is **Node-only**, and that is a property of the model rather than a gap. The refiner is a cascade of two graphs, a coarse stage that finds each boundary and a fine stage that sharpens it, and the WebAssembly host compiles one model per module. Two graphs do not fit in one module, so there is no browser build to ship.
-
-The default entry still exists, and it is the reason the package is safe to depend on from isomorphic code: it imports cleanly everywhere, including the Client-Component SSR pass that Next.js, Remix, SvelteKit and Nuxt render in Node, and `Align.load()` outside `/native` throws an actionable error that points back here. Lifting the restriction is a change to the host contract, not a patch to this package.
-
 ## Install
+
+The package has two entries with the same `Align` API:
+
+- `@desert-ant-labs/align`, the default entry, runs Align in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Align.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/align/native` runs Align in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action, a queue worker or a script.
 
 ```bash
 npm i @desert-ant-labs/align
 ```
 
-The native core is prebuilt, Core ML on macOS and LiteRT on Linux, with no build tools and no flags. Import it from server-only code: an API route, a server action, a queue worker, a plain Node script.
-
 ```js
-import { Align } from "@desert-ant-labs/align/native"; // server only
+import { Align } from "@desert-ant-labs/align"; // or "@desert-ant-labs/align/native" on a server
 
 const align = await Align.load();
 
@@ -52,9 +49,9 @@ The same three members are also on a loaded instance, so code holding an `align`
 
 ## Loading the model
 
-`Align.load()` downloads the model files from Hugging Face ([`desert-ant-labs/align`](https://huggingface.co/desert-ant-labs/align)) at the SDK's pinned revision on first use, verifies them, and caches them under the OS cache directory. Nothing model-sized ships in the npm tarball.
+`Align.load()` downloads the model files from Hugging Face ([`desert-ant-labs/align`](https://huggingface.co/desert-ant-labs/align)) at the SDK's pinned revision on first use, verifies them, and caches them. In the browser, the files stay in the origin's private storage. In Node, they go under the OS cache directory. Nothing model-sized ships in the npm tarball.
 
-On a server you will usually pre-place the files instead:
+On a server, you can place the files in a directory ahead of time:
 
 ```js
 const align = await Align.load({ directory: "/opt/models/align" });
@@ -76,9 +73,9 @@ await align.flushLicenses();
 
 `refine` takes `deviceId`, the end-user device the call serves: licensing counts one license a month for each. See [Run on a server](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/notes/server.md). `group` has no effect, and `withCallGroup` still runs its body.
 
-## Platforms
+## Node platforms
 
-The native core ships for `darwin-arm64`, `linux-x64` and `linux-arm64`. All three were verified by hand from the packed tarball in a clean project, refining real audio: `darwin-arm64` on macOS on the Core ML backend, and both Linux targets on LiteRT in a `node:22` container, the `linux-x64` run under emulation. CI covers `linux-x64` on every change: it installs the packed tarball on Ubuntu 20.04, checks that `load()` throws without libcurl, then downloads the model and refines. The other two remain point-in-time checks. `linux-x64` needs glibc 2.28 or newer, so it loads on Ubuntu 20.04+, Debian 11+ and AWS Lambda's managed Node runtimes. `linux-arm64` needs glibc 2.34, which the LiteRT runtime it links sets, so Ubuntu 22.04+, Debian 12+ and Lambda. Linux also needs the system libcurl, for downloads and licensing: `apt install libcurl4` where it is missing. Without it `load()` throws an error saying so. On Lambda's arm64 runtime the CPU backend also needs `/sys/devices/system/cpu`, which Lambda does not mount, so preload the `libdalcpushim.so` that ships in `native/linux-arm64` first. x86_64 needs none of that. Any other Node platform throws a clear error at `load()`, naming the targets that exist. Use the Swift package there instead.
+The native core ships for `darwin-arm64`, `linux-x64` and `linux-arm64`, on Core ML on macOS and the Ant Kernels on Linux. CI installs the packed tarball on Ubuntu 20.04 on `linux-x64` for every change, checks that `load()` throws without libcurl, then downloads the model and refines. `linux-x64` needs glibc 2.28 or newer, so it loads on Ubuntu 20.04+, Debian 11+ and AWS Lambda's managed Node runtimes. `linux-arm64` needs glibc 2.34, so Ubuntu 22.04+, Debian 12+ and Lambda. Linux also needs the system libcurl, for downloads and licensing: `apt install libcurl4` where it is missing. Without libcurl, `load()` throws an error saying so. On Lambda's arm64 runtime the CPU backend also needs `/sys/devices/system/cpu`, which Lambda does not mount, so preload the `libdalcpushim.so` that ships in `native/linux-arm64` first. x86_64 needs none of that. Any other Node platform throws an error at `load()` that names the targets that exist. Use the Swift package there instead.
 
 If you import this package from a framework that bundles server code, mark it external so the bundler leaves the native binary alone. In Next.js:
 

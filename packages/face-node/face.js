@@ -109,8 +109,8 @@ export function makeFace(sdk) {
     /**
      * Load the model. By default Face downloads the model from Hugging Face at the
      * pinned revision, then verifies and caches the files. Pass `directory` (Node)
-     * or `modelBaseUrl` (browser) to use files you host yourself: `face_detect.tflite`
-     * and `face.tflite`.
+     * or `modelBaseUrl` (browser) to use files you host yourself:
+     * `ant/face_detect.antk` and `ant/face.antk`.
      */
     static async load(options = {}) {
       return new Face(await sdk.open(options));
@@ -160,7 +160,7 @@ export function makeFaceDetector(sdk) {
     #model;
     constructor(model) { this.#model = model; }
 
-    /** Load the detector, as `Face.load` loads the model. A `modelBaseUrl` serves `face_detect.tflite`. */
+    /** Load the detector, as `Face.load` loads the model. A `modelBaseUrl` serves `ant/face_detect.antk`. */
     static async load(options = {}) {
       return new FaceDetector(await sdk.open(options, {
         variant: "detector", files: { artifact: "face_detect.tflite", sidecars: [] },

@@ -5,9 +5,11 @@ import JavaScriptKit
 
 /// WebAssembly inference backend, behind the shared ``InferenceSession`` API.
 ///
-/// The JS host owns the LiteRT.js session; this drives it through the typed
-/// contract in `JSHost` (`Sources/JSHost/Host.swift`), whose TypeScript type the
-/// host must satisfy. Tensor bytes cross the wasm boundary raw, so neither side
+/// The JS host owns the session; this drives it through the typed contract in
+/// `JSHost` (`Sources/JSHost/Host.swift`), whose TypeScript type the host must
+/// satisfy. No shipping host implements it: ant-web's worker answers every
+/// `JSHost` import with an error, because an Ant Kernels core opens its sessions
+/// in wasm. Tensor bytes cross the wasm boundary raw, so neither side
 /// marshals per element. `model` names which of the host's compiled models to
 /// run: the loaded instance's namespace, then the artifact's cached path, or for
 /// files the page fetched itself, the file name (empty for the artifact); with a `signature`, the

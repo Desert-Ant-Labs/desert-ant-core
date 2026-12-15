@@ -7,16 +7,16 @@ Word-timestamp refinement for any transcript, on device.
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Node |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 9 |
-| **Weights** | [v1.1.0](https://huggingface.co/desert-ant-labs/align/tree/v1.1.0) |
+| **Weights** | [v1.2.0](https://huggingface.co/desert-ant-labs/align/tree/v1.2.0) |
 <!-- model:end -->
 
 Align corrects the word timestamps of any transcript against its audio, so captions, highlights and cuts land on the word. Pass it the words a speech recognizer gave you, from Apple's `SpeechAnalyzer`, Whisper or anything else, and the audio they came from. You get the same words back with tighter start and end times.
 
 > Before: `"world"` 2.61-3.04s  ➜  Align: `"world"` 2.57-2.98s
 
-The models are tiny, 560KB of compiled Core ML, and refine a typical result in a few milliseconds on device. On Apple platforms, Align also attaches to `SpeechAnalyzer` (iOS 26 and later) through `StreamingRefiner`.
+Both stages fit in a 970KB download and refine a typical result in a few milliseconds on device. On Apple platforms, Align also attaches to `SpeechAnalyzer` (iOS 26 and later) through `StreamingRefiner`.
 
 <!-- model-install:start -->
 ## Install
@@ -24,7 +24,7 @@ The models are tiny, 560KB of compiled Core ML, and refine a typical result in a
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Align` product to your target.
@@ -32,7 +32,7 @@ Then add the `Align` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:align")
 ```
 
@@ -98,10 +98,11 @@ align.close()
 
 ### JavaScript
 
-The `/native` subpath runs inference in plain Node. The subpath ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
-import { Align } from "@desert-ant-labs/align/native";
+import { Align } from "@desert-ant-labs/align";         // browser
+// import { Align } from "@desert-ant-labs/align/native"; // server-side Node
 
 const align = await Align.load();
 const fixed = await align.refine(samples, 16000, words, { language: "en" });
@@ -139,15 +140,12 @@ let offline = Align(directory: myModelDirectory)   // uses the files as they are
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `align-coarse.mlmodelc` | Compiled Core ML (FP16) | 0.3MB | Coarse stage |
-| `align-fine.mlmodelc` | Compiled Core ML (FP16) | 0.3MB | Fine stage |
-| `align-coarse.tflite` | LiteRT (FP32) | 0.5MB | Coarse stage |
-| `align-fine.tflite` | LiteRT (FP32) | 0.5MB | Fine stage |
+| `ant/align.antk` | Ant Kernels (FP32) | 0.97MB | Both stages |
 | `mel_filters.bin` | Float32 filter bank | 40KB | Log-mel filter bank the runtime frontend needs |
 | `calibrator.bin` | Gradient-boosted trees | 70KB | Correction calibrator |
 | `refiner_config.json` | JSON | tiny | Runtime config |
 
-On Apple platforms, the Swift SDK downloads the compiled `.mlmodelc` stages, `mel_filters.bin`, `calibrator.bin` and `refiner_config.json`. On Android, Linux, Windows and Node, the `.tflite` pair replaces the two `.mlmodelc` directories.
+The SDK downloads `ant/align.antk`, `mel_filters.bin`, `calibrator.bin` and `refiner_config.json`. On Apple platforms the Swift SDK builds both Core ML stages from `ant/align.antk`. On Android, Linux, Windows and in the browser, the SDK runs both stages on the Ant Kernels. In Node, the native core runs Core ML on macOS and the Ant Kernels on Linux.
 
 ## Inputs and outputs
 
@@ -158,7 +156,7 @@ On Apple platforms, the Swift SDK downloads the compiled `.mlmodelc` stages, `me
 
 On clean audio, averaged over the nine languages, Align cuts the timing error of the input timestamps by two-thirds. Per language, the cut ranges from a third to over three quarters. The cut is smaller on noisy audio.
 
-We score both runtimes on `gold-en-us`, a set of 258 boundaries corrected by hand against the waveform. On Apple platforms, the Core ML runtime's mean boundary error on that set is 44.8ms (darwin-arm64, 2026-09-21). The training-time reference scores 45.0ms. The input timestamps, before Align, score 100.8ms. The LiteRT runtime matches the training-time reference to five significant figures. These are averages over one English set, and a single boundary can be further off.
+We score Align on `gold-en-us`, a set of 258 boundaries corrected by hand against the waveform. On Apple platforms, the Core ML runtime's mean boundary error on that set is 44.8ms (darwin-arm64, 2026-09-21). The training-time reference scores 45.0ms. The input timestamps, before Align, score 100.8ms. These are averages over one English set, and a single boundary can be further off.
 
 The clean, noisy, and per-language figures come from the training-time reference, not from an on-device runtime.
 
@@ -192,8 +190,7 @@ English, Spanish, French, Italian, Portuguese, German, Japanese, Korean, and Chi
 - Align doesn't improve every boundary. The structural fallback keeps the original timestamp when a correction looks unsafe. The fallback can't catch every plausible-looking error.
 - Japanese, Korean, and Chinese are the weakest languages. Align improves their input timestamps by 33%, 55%, and 51%.
 - Numbers are the weakest case. On a small sample, refinement moved digit boundaries further from the reference than leaving them alone. Treat spoken numbers as unimproved until a larger sample settles the question.
-- The Core ML and LiteRT runtimes can disagree by 10ms on the same audio. We test both runtimes against Core ML's recorded output on synthetic audio. Core ML on the CPU matches that output (0.0ms, against a 25ms tolerance). LiteRT drifts 10.4ms (linux-arm64, 2026-09-17). Don't expect the two runtimes to agree to below a millisecond.
-- Align has no browser build. Align runs two models in sequence, and our WebAssembly build loads only one model.
+- The Core ML and Ant Kernels runtimes don't return identical times for the same audio. We test both runtimes against Core ML's recorded output on synthetic audio, Core ML on the CPU within 25ms and the Ant Kernels within 15ms. Don't expect the two runtimes to agree to below a millisecond.
 
 <!-- model-footer:start -->
 ## License

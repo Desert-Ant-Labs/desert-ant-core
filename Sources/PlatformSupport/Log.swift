@@ -1,6 +1,6 @@
 // Every message the SDK writes, and every message a runtime it drives writes,
-// goes through here: the SDK's own notes, LiteRT's setup lines on Linux and
-// Windows, ONNX Runtime's messages on Windows, the HTTP client's traces. One
+// goes through here: the SDK's own notes, the Ant Kernels' lines, the HTTP
+// client's traces. One
 // level gates them all and one handler receives them all, so a host decides
 // once where SDK output goes and how much of it there is, on every platform
 // and for every runtime.
@@ -77,8 +77,8 @@ public enum LogLevel: Int, Comparable, Sendable {
 }
 
 /// What a host installs to receive every message instead of the platform's
-/// log. `source` names what wrote it: `core`, `http`, `litert`, `onnxruntime`,
-/// or a model's id. Called on whatever thread logged, which may be a runtime's
+/// log. `source` names what wrote it: `core`, `http`, `ant`, or a model's
+/// id. Called on whatever thread logged, which may be a runtime's
 /// worker.
 public typealias LogHandler = @Sendable (_ level: LogLevel, _ source: String, _ message: String) -> Void
 

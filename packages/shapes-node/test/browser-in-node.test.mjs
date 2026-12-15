@@ -1,7 +1,7 @@
 // Proves the default entry (browser.js, the browser WebAssembly build) fails
-// loudly and helpfully when someone calls Shapes.load() in plain Node. LiteRT.js
-// can only initialize in a browser or Web Worker, so server-side inference must
-// go through the native build. We import the default entry in a child Node
+// loudly and helpfully when someone calls Shapes.load() in plain Node. The Ant
+// Kernels' browser build runs only in a browser or Web Worker, so server-side
+// inference must go through the native build. We import the default entry in a child Node
 // process (no DOM), call Shapes.load, and assert it rejects with guidance pointing
 // at `@desert-ant-labs/shapes/native`. This is the Node-observable contract.
 import { test } from "node:test";
@@ -20,7 +20,7 @@ try {
   await Shapes.load({});
   console.log("NO_ERROR");
 } catch (e) {
-  console.log("ERR:" + e.message);
+  console.log("ERR:" + e.name + ":" + e.code + ":" + e.message);
 }`;
 
 test("default entry redirects to /native when Shapes.load() runs in Node", () => {
@@ -30,6 +30,7 @@ test("default entry redirects to /native when Shapes.load() runs in Node", () =>
   assert.ok(out.includes("ERR:"), `expected a thrown error, got:\n${out}`);
   assert.ok(/@desert-ant-labs\/shapes\/native/.test(out),
     `expected a redirect to the native build, got:\n${out}`);
+  assert.ok(out.includes("ERR:UnsupportedError:unsupported:"), `expected a typed UnsupportedError, got:\n${out}`);
 });
 
 test("default entry imports cleanly in Node (SSR-safe)", () => {

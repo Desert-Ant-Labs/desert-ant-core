@@ -21,15 +21,15 @@ public enum InferenceError: Error, Sendable {
 /// tensors back (in the order asked). The backends behind it:
 ///
 /// - Apple platforms: ``CoreMLSession`` (Core ML).
-/// - Android / Linux: ``LiteRTSession``.
-/// - WebAssembly: ``JSInferenceSession`` (the JS host owns the LiteRT session).
+/// - Android / Linux / Windows: ``AntSession`` (Ant Kernels).
+/// - WebAssembly: ``JSInferenceSession``.
 ///
 /// Sessions are expensive to create and cheap to run: create one per model and
 /// reuse it. Autoregressive models feed outputs back as the next step's
 /// inputs. `run` is async because the JS backend awaits a Promise; the native
 /// backends satisfy it synchronously. Sessions are `Sendable`: their state is
-/// set once at init; Core ML is reentrant, LiteRT runs are serialized around
-/// its fixed buffers, and wasm is single-threaded.
+/// set once at init; Core ML is reentrant, an Ant Kernels runner serializes
+/// runs around its shared buffers, and wasm is single-threaded.
 public protocol InferenceSession: Sendable {
     /// Run the model. `deviceId` names the end-user device for multi-tenant
     /// hosts (e.g. a server serving many users); `nil` uses the default device.
@@ -48,9 +48,9 @@ public protocol InferenceSession: Sendable {
     /// Whether two runs on this session overlap, or queue.
     ///
     /// Core ML takes several requests in flight and spreads them over the
-    /// hardware itself; LiteRT holds a mutex for the length of a run, so a
-    /// second caller waits and the only way to use another core is another
-    /// session. `ParallelRuns` reads this to decide which it is doing.
+    /// hardware itself; an Ant Kernels runner holds a lock for the length of a
+    /// run, so a second caller waits and the only way to run two calls at once
+    /// is another session. `ParallelRuns` reads this to decide which it is doing.
     var runsConcurrently: Bool { get }
 }
 
