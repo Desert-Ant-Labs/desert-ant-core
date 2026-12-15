@@ -41,10 +41,11 @@ extension AudioIO {
             let inFormat = file.processingFormat
             let inChannels = Int(inFormat.channelCount)
             // nil means "whatever the file has". The converter is only trusted
-            // to change channel count for mono/stereo material: beyond stereo
-            // AVAudioConverter has no downmix matrix and silently keeps channel
-            // 0 (a 14-channel field recording decoded to just its first mic),
-            // so a many-channel mixdown converts at the source layout and
+            // to change channel count for mono/stereo material, and only with
+            // `downmix` on (off, stereo to mono keeps the left channel): beyond
+            // stereo AVAudioConverter has no downmix matrix and silently keeps
+            // channel 0 (a 14-channel field recording decoded to just its first
+            // mic), so a many-channel mixdown converts at the source layout and
             // averages below, the same mixdown the portable path uses.
             let outChannels = requested ?? inChannels
             let mixdownAfter = outChannels == 1 && inChannels > 2
@@ -70,6 +71,7 @@ extension AudioIO {
                 let outFormat,
                 let converter = AVAudioConverter(from: inFormat, to: outFormat)
             else { throw AudioIOError.decodeFailed("cannot build converter") }
+            converter.downmix = true
 
             // Chunked, not whole-file: converting a multi-GB file in one call
             // needs input, intermediate and output buffers sized to the whole

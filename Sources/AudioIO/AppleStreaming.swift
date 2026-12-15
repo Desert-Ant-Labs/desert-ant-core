@@ -65,6 +65,8 @@ public extension AudioIO {
                     throw AudioIOError.decodeFailed(
                         "cannot convert \(source) to \(channelCount)ch \(sampleRate) Hz")
                 }
+                // Off, stereo to mono keeps the left channel.
+                c.downmix = true
                 converter = c
             }
         }
