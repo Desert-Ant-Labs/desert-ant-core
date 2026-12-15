@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Voz accuracy run</title>
+<pre id="log"></pre>
+<script type="importmap">
+{"imports": {"@desert-ant-labs/ant-web/voz": "./node_modules/@desert-ant-labs/ant-web/voz.js"}}
+</script>
+<script type="module">
+// Voz over a list of 16kHz PCM16 wav files, one load, every item in order: ?list=<url of "key<TAB>url" lines>
+// &label=<name> [&gpu=1|f32 &mix=... &threads=n &batch=n &from=i &to=j]. Posts {key: text} to /result in parts of
+// `part` items (label.p<k>), then {done, seconds} as label.
+import { Voz } from "@desert-ant-labs/ant-web/voz";
+const q = new URLSearchParams(location.search), label = q.get("label") ?? "gate";
+const log = (s) => { document.getElementById("log").textContent += s + "\n"; console.log(s); };
+const post = (name, body) => fetch(`/result?label=${encodeURIComponent(name)}`, { method: "POST", body: JSON.stringify(body) });
+
+function samples(buf) {
+  const v = new DataView(buf);
+  let o = 12;
+  while (o + 8 <= v.byteLength) {
+    const id = String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3)), n = v.getUint32(o + 4, true);
+    if (id === "data") {
+      const s = new Int16Array(buf.slice(o + 8, o + 8 + Math.min(n, v.byteLength - o - 8) & ~1));
+      const f = new Float32Array(s.length);
+      for (let i = 0; i < s.length; i++) f[i] = s[i] / 32768;
+      return f;
+    }
+    o += 8 + n + (n & 1);
+  }
+  throw new Error("no data chunk");
+}
+
+const out = { label, started: new Date().toISOString(), error: null };
+try {
+  const items = (await (await fetch(q.get("list"))).text()).split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const from = +(q.get("from") ?? 0), to = Math.min(items.length, +(q.get("to") ?? items.length)), part = +(q.get("part") ?? 500);
+  const gpu = q.get("gpu") === "f16" ? "f16" : q.get("gpu") === "force" ? "force" : q.has("mix") ? { mix: q.get("mix") } : q.has("exact") ? { exact: q.get("exact") } : q.get("gpu") === "1" || q.get("gpu") === "f32";
+  const voz = await Voz.load({ modelBaseUrl: q.get("models") ?? "models/voz/", threads: q.has("threads") ? +q.get("threads") : undefined, gpu, batch: +(q.get("batch") ?? 1), mel: q.get("mel") ?? undefined, split: q.has("split") ? +q.get("split") || 3 : undefined, gpuSlots: q.has("slots") ? +q.get("slots") : undefined, cpuThreads: q.has("cput") ? +q.get("cput") : undefined, gpuSub: q.get("gpusub") === "0" ? false : undefined, fma: q.get("fma") ?? undefined, lowMemory: q.has("lowmem") ? q.get("lowmem") === "1" : undefined });
+  out.gpu = { on: voz.info.gpu, reason: voz.info.gpuReason, adapter: voz.info.gpuAdapter, product: voz.info.gpuProduct, softFma: voz.info.softFma, probe: voz.info.gpuProbe, split: voz.info.split };
+  out.threads = voz.info.threads;
+  log(JSON.stringify(out.gpu));
+  let hyps = {}, audio = 0, seconds = 0, k = Math.floor(from / part);
+  for (let i = from; i < to; i++) {
+    const [key, url] = items[i];
+    const s = samples(await (await fetch(url)).arrayBuffer());
+    const t0 = performance.now();
+    const r = await voz.transcribe(s);
+    seconds += (performance.now() - t0) / 1000; audio += s.length / 16000;
+    hyps[key] = q.get("trace") === "1" ? { text: r.text, trace: r.trace } : r.text;
+    if (r.gpuLost) out.gpuLost = r.gpuLost;
+    if ((i + 1) % part === 0 || i + 1 === to) { await post(`${label}.p${k++}`, hyps); hyps = {}; log(`${i + 1}/${to} ${(audio / seconds).toFixed(1)}x`); }
+  }
+  Object.assign(out, { done: to - from, audio, seconds });
+} catch (e) { out.error = String(e?.stack ?? e); log(out.error); }
+await post(label, out);
+</script>
