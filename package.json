@@ -4,6 +4,7 @@
   "description": "npm workspace root. Not published: it exists so `npm install` links the local @desert-ant-labs/core into every packages/<model>-node, which is what the model test suites and the bundle matrix must run against. Publishing happens per package (mise run publish:npm).",
   "workspaces": [
     "js",
+    "packages/ant-web",
     "packages/*-node"
   ],
   "devDependencies": {

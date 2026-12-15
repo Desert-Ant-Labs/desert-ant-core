@@ -5,11 +5,15 @@
 // everywhere else; `-D WHO_PORTABLE_DSP` picks the loops on a Mac, so their
 // parity with the goldens can be checked without a Linux box.
 
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
+#if os(Android)
 import Android
+#else
+import WASILibc
+#endif
 #else
 import Foundation
 #endif

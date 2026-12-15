@@ -8,7 +8,7 @@ On-device shape recognition for pen, touch and mouse input.
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v2.2.0](https://huggingface.co/desert-ant-labs/shapes/tree/v2.2.0) |
+| **Weights** | [v2.3.0](https://huggingface.co/desert-ant-labs/shapes/tree/v2.3.0) |
 | **Demo** | https://desertant.com/models/shapes/ |
 <!-- model:end -->
 
@@ -22,7 +22,7 @@ Shapes also recognizes six marks: a check, a cross, a plus, a bracket, a zigzag 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Shapes` product to your target.
@@ -30,15 +30,14 @@ Then add the `Shapes` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:shapes")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/shapes @litertjs/core   # browser
-npm i @desert-ant-labs/shapes                  # Node, prebuilt native core
+npm i @desert-ant-labs/shapes
 ```
 <!-- model-install:end -->
 
@@ -105,9 +104,11 @@ Shapes(context).use { shapes ->
 
 ### JavaScript
 
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+
 ```ts
-import { Shapes, arrowheads } from "@desert-ant-labs/shapes";       // browser
-// import { Shapes } from "@desert-ant-labs/shapes/native";           // server-side Node
+import { Shapes, arrowheads } from "@desert-ant-labs/shapes";         // browser
+// import { Shapes, arrowheads } from "@desert-ant-labs/shapes/native"; // server-side Node
 
 const shapes = await Shapes.load();
 const shape = await shapes.recognize([{ points: across }, { points: down }], { rotation: "upright" });
@@ -150,9 +151,8 @@ Every SDK downloads the weights from Hugging Face on first use and caches them. 
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `coreml-palette4/shapes.mlmodelc` | Compiled Core ML, 4-bit palettized weights | 860KB | The model on Apple platforms (Swift SDK) |
-| `litert-int8/shapes.tflite` | LiteRT, 8-bit weights | 1.8MB | The same model on Android, Linux, Windows, Node and the web (Kotlin, JavaScript, and Swift off Apple platforms) |
-| `coreml-palette4/shapes_meta.json`, `litert-int8/shapes_meta.json` | JSON | 9KB | The kinds in output order, how the SDK prepares a drawing, where each kind's numbers sit in the outputs, and the limits of the checks after the model |
+| `ant/shapes.antk` | Ant Kernels, 4-bit palettized weights | 763KB | The Swift SDK builds the Core ML model from this file. The other platforms run it on the Ant Kernels |
+| `shapes_meta.json` | JSON | 9KB | The kinds in output order, how the SDK prepares a drawing, where each kind's numbers sit in the outputs, and the limits of the checks after the model |
 
 ## Inputs and outputs
 
@@ -162,7 +162,7 @@ The SDK prepares a drawing of up to 32 strokes as 256 points spread along its in
 
 On flowcharts people drew by hand, Shapes recognizes the right kind for 98.4% of boxes, ovals, diamonds and arrows. On quick doodles from a drawing game, Shapes gets 85.7% right, and the gemstones in the diamond class pull that figure down.
 
-We tested Shapes on two public sets of drawings that the model never trained on, through the Swift SDK on the Core ML files. Each figure is the share of drawings where the model's most likely kind is the kind drawn, before the SDK checks the fit.
+We tested Shapes on two public sets of drawings that the model never trained on, through the Swift SDK on Core ML. Each figure is the share of drawings where the model's most likely kind is the kind drawn, before the SDK checks the fit.
 
 | Set | Kind | Drawings | Accuracy |
 |---|---|---:|---:|
@@ -186,7 +186,7 @@ Quick, Draw! is Google's set of doodles people drew in under 20 seconds in a bro
 
 DIDI is Google's set of flowcharts people drew by hand, copying a diagram shown on screen. We cut every clean box, oval, diamond and arrow out of its 7,330 test drawings, matching each drawing to the diagram it copied.
 
-On Android, Linux, Windows and the web, the LiteRT file scores within 0.6 points of the Core ML file on both sets.
+The LiteRT reference build scores within 0.6 points of Core ML on both sets. Outside Apple platforms, the SDK runs `ant/shapes.antk` instead.
 
 No public set of drawings holds checks, crosses, pluses, brackets, scribbles, pentagons or hearts, so the table leaves those kinds out.
 
@@ -203,6 +203,8 @@ Shapes recognizes a stroke in 0.56ms on a MacBook Pro M5 Pro and in 1.4ms on Lin
 | Mac mini, M1 | Core ML | 3.0ms |
 | Windows, AMD Ryzen AI 300 | LiteRT, CPU | 3.4ms |
 | Windows, Intel Core Ultra 200V | LiteRT, CPU | 7.8ms |
+
+The LiteRT rows measure the previous export. On those devices, the SDK runs `ant/shapes.antk` instead.
 
 ## Limitations
 

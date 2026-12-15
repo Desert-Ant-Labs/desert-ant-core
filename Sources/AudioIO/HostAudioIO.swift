@@ -8,7 +8,12 @@ import FFIBuffer
 // links no audio codec; it just reads the buffer with FFIReader.
 
 extension AudioIO {
+    /// What a decode without the app's bridge throws: a plain binary on Android has no Java side to decode with.
+    static let noHostDecoder = "decoding audio on Android needs the app's audio bridge, which a plain binary doesn't have; "
+        + "pass the samples instead"
+
     static func hostDecode(path: String?, bytes: [UInt8]?, sampleRate: Double) throws -> [Float] {
+        guard host_has_audio_decode() != 0 else { throw AudioIOError.decodeFailed(noHostDecoder) }
         let ptr: UnsafeMutablePointer<CChar>? = {
             if let path {
                 return path.withCString { host_audio_decode($0, nil, 0, sampleRate) }
@@ -19,7 +24,7 @@ extension AudioIO {
             }
             return nil
         }()
-        guard let ptr else { throw AudioIOError.decodeFailed("host_audio_decode returned null") }
+        guard let ptr else { throw AudioIOError.decodeFailed("the app's audio bridge couldn't decode \(path ?? "the bytes")") }
         defer { host_free(ptr) }
 
         let base = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)

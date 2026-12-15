@@ -1,4 +1,4 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -18,8 +18,9 @@ import CoreML
 /// lossless.
 ///
 /// float32 on x86_64: Swift has no Float16 on an Intel Mac, and a universal
-/// archive compiles that slice.
-#if arch(x86_64)
+/// archive compiles that slice. Float32 also in the DAL_ANT_MAC build (WEB PROTOTYPE), whose VozAntRun runs the browser's
+/// engine natively and never the Core ML models.
+#if arch(x86_64) || DAL_ANT_NATIVE
 typealias Element = Float
 #else
 typealias Element = Float16
@@ -38,11 +39,7 @@ typealias Element = Float16
 /// ~0.56 s, because wasm has no hardware float16 and every Element operation on
 /// this side - staging audio, the splice, the timing - converts around itself.
 ///
-/// The ONNX exports on Windows declare float32 edges too, with float16 weights
-/// inside, because that is what `torch.onnx.export` writes. Binding float32
-/// buffers to them means a dispatch converts nothing; the cost is twice the
-/// bytes, which on a discrete-memory path would matter and on an integrated
-/// GPU does not.
+/// The Ant Kernels on Android, Linux and Windows take and give float32 too.
 typealias Element = Float
 #endif
 
@@ -74,9 +71,9 @@ final class Buffer {
         ptr.update(repeating: 0, count: count)
     }
     #else
-    /// Plain owned storage off Apple. The ONNX shim binds a base pointer and a
-    /// byte count per tensor, and the wasm path copies through `bytes`, so
-    /// neither needs a runtime type to wrap it in.
+    /// Plain owned storage off Apple. The Ant Kernels read and write through the
+    /// base pointer, and the wasm path copies through `bytes`, so neither needs
+    /// a runtime type to wrap it in.
     init(_ shape: [Int]) throws {
         count = shape.reduce(1, *)
         self.shape = shape

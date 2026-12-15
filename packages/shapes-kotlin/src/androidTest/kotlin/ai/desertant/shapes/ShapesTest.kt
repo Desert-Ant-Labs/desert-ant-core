@@ -21,7 +21,7 @@ import kotlin.math.sin
 
 /**
  * Instrumented tests for the Android binding, exercising the real on-device path
- * via JNI: platform JSON via CHostBridge, LiteRT inference, and the
+ * via JNI: platform JSON via CHostBridge, Ant Kernels inference, and the
  * static-stdlib runtime. No model ships with the AAR, so the model is downloaded
  * into the instrumentation app's cache on the first run and reused afterward.
  */
@@ -136,7 +136,7 @@ class ShapesTest {
                 val points = List(stroke.length()) { stroke.getJSONArray(it) }
                 Stroke(points.map { Point(it.getDouble(0), it.getDouble(1)) }, points.map { it.getDouble(2) })
             }
-            val logits = drawing.getJSONObject("litert_cpu").getJSONArray("kind_logits")
+            val logits = drawing.getJSONObject("torch").getJSONArray("kind_logits") // the .antk holds the checkpoint's weights exactly
             val top = (0 until logits.length()).maxBy { logits.getDouble(it) }
             val expectedKind = Shape.Kind.valueOf(kinds.getString(top).uppercase())
             val options = Options(rotation = Rotation.FREE)

@@ -1,7 +1,7 @@
 import DesertAnt
 #if canImport(Dispatch) && !os(WASI)
 import Dispatch
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -56,6 +56,11 @@ package enum Pillow {
             out.replaceSubrange(dst..<(dst + n), with: image.bytes[src..<(src + n)])
         }
         return Plane(width: width, height: height, channels: ch, bytes: out)
+    }
+
+    /// `(1, H, W, C)` float32 in `0...255`: an Ant Kernels file's input.
+    package static func pixels(_ image: Plane) -> Tensor {
+        Tensor(float32: image.bytes.map(Float.init), shape: [1, image.height, image.width, image.channels])
     }
 
     /// `(1, C, H, W)` float32 in `0...1`.

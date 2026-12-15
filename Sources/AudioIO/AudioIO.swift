@@ -104,6 +104,7 @@ public enum AudioIO {
     /// resampling to `sampleRate`. The portable-path implementation, exposed so
     /// a caller can force the WAV codec regardless of platform.
     static func portableDecode(bytes: [UInt8], sampleRate: Double) throws -> [Float] {
+        guard !bytes.isEmpty else { throw AudioIOError.decodeFailed("empty input: no bytes to decode") }
         do {
             let pcm = try WAV.decode(bytes)
             return Resample.toMono(pcm, sampleRate: sampleRate)
@@ -113,6 +114,7 @@ public enum AudioIO {
     }
 
     static func portableDecodeChannels(bytes: [UInt8], sampleRate: Double) throws -> [[Float]] {
+        guard !bytes.isEmpty else { throw AudioIOError.decodeFailed("empty input: no bytes to decode") }
         do {
             return Resample.toChannels(try WAV.decode(bytes), sampleRate: sampleRate)
         } catch {

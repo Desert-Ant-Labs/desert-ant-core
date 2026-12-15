@@ -5,13 +5,13 @@ import Testing
 /// The voice path's arithmetic: the windows the voice graph reads, a lane's column mask, the clustering,
 /// and the stitching of a speaker's touching turns.
 struct VoicesTests {
-    @Test func aShortRecordingIsOnePaddedWindow() {
-        let windows = Voices.windows(melFrames: 800, width: 3256, margin: 128, perColumn: 8)
+    @Test func aShortRecordingIsOnePaddedWindow() throws {
+        let windows = try Voices.windows(melFrames: 800, width: 3256, margin: 128, perColumn: 8)
         #expect(windows == [VoiceWindow(start: 0, keepLow: 0, keepHigh: 100, placeLow: 0)])
     }
 
-    @Test func windowsOverlapByTheMarginAndCoverTheRecordingOnce() {
-        let windows = Voices.windows(melFrames: 9000, width: 3256, margin: 128, perColumn: 8)
+    @Test func windowsOverlapByTheMarginAndCoverTheRecordingOnce() throws {
+        let windows = try Voices.windows(melFrames: 9000, width: 3256, margin: 128, perColumn: 8)
         #expect(windows.first?.start == 0 && windows.first?.keepLow == 0)
         #expect(windows.last!.start + 3256 == 9000, "the last window ends at the recording's end")
         var placed = 0
@@ -21,6 +21,14 @@ struct VoicesTests {
         }
         #expect(placed == 9000 / 8)
         for (a, b) in zip(windows, windows.dropFirst()) { #expect(b.start == a.start + 3256 - 256 || b.start == 9000 - 3256) }
+    }
+
+    /// A window all margin (a 0 s voice window: 256 frames, 128 a side) or with margins past its width never
+    /// moves on; laying it once took a test process to 148 GB, so it is refused with a typed error.
+    @Test(arguments: [(256, 128), (256, 160), (3256, 1628), (3256, 1625), (0, 0), (3256, -8)])
+    func windowsThatNeverMoveOnAreRefused(width: Int, margin: Int) {
+        #expect(throws: WhoError.self) { try Voices.windows(melFrames: 10_000, width: width, margin: margin, perColumn: 8) }
+        #expect(throws: WhoError.self) { try Voices.step(width: width, margin: margin, perColumn: 8) }
     }
 
     @Test func aLaneWithoutAVoiceFoldsIntoTheVoicedLaneNearestItInTime() {

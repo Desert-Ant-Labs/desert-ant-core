@@ -60,14 +60,16 @@ struct SmokeTests {
         }
     }
 
-    /// The shipped package serves `select` at 128 and `score` at 256 (see
+    /// The Core ML program serves `select` at 128 and `score` at 256 (see
     /// `ClipModel.stem`). A runtime that cannot report the width falls back to
-    /// 128 and truncates every candidate.
+    /// 128 and truncates every candidate. The Ant Kernels' file is one session
+    /// for both functions, and its `ids` width is the wider one's.
     @Test func readsEachGraphsWidthFromTheGraph() async throws {
-        let files = try await ModelFixture.files(ClipModel.self)
+        let files = try await ModelFixture.preparedFiles(ClipModel.self)
         let assets = try await ModelAssets.clip(files: files, computeUnits: .cpuOnly)
-        #expect(assets.selector.inputWidth(ClipModel.selector.inputs[0]) == 128)
-        #expect(assets.scorer.inputWidth(ClipModel.scorer.inputs[0]) == 256)
+        let ant = assets.select == ClipModel.antSelector
+        #expect(assets.selector.inputWidth(assets.select.inputs[0]) == (ant ? 256 : 128))
+        #expect(assets.scorer.inputWidth(assets.score.inputs[0]) == 256)
     }
 }
 #endif

@@ -1,6 +1,6 @@
 // Turns on the recording's clock, labelled, and the vector arithmetic the join shares.
 
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials

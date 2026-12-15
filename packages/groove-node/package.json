@@ -1,7 +1,7 @@
 {
   "name": "@desert-ant-labs/groove",
-  "version": "6.1.0",
-  "description": "Find the beats, bars, tempo, drum hits, sections and energy of a song, in the browser (WebAssembly and LiteRT.js) or in Node (native).",
+  "version": "7.0.0",
+  "description": "Find the beats, bars, tempo, drum hits, sections and energy of a song, in the browser (Ant Kernels) or in Node (native).",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
   "homepage": "https://desertant.com/models/groove/",
@@ -20,8 +20,8 @@
     "audio",
     "on-device",
     "wasm",
-    "litert",
-    "isomorphic"
+    "isomorphic",
+    "ant-kernels"
   ],
   "publishConfig": {
     "access": "public"
@@ -44,8 +44,7 @@
     "./browser": {
       "types": "./index.d.ts",
       "default": "./browser.js"
-    },
-    "./wasm": "./dist/GrooveWeb.wasm"
+    }
   },
   "imports": {
     "#platform": {
@@ -61,28 +60,16 @@
     "platform-browser.js",
     "platform-node.js",
     "index.d.ts",
-    "dist",
     "native",
     "LICENSE.md",
     "THIRD_PARTY_NOTICES.md",
     "README.md"
   ],
   "dependencies": {
-    "@bjorn3/browser_wasi_shim": "^0.3.0",
-    "@desert-ant-labs/core": "^6.1.0"
+    "@desert-ant-labs/ant-web": "^7.0.0",
+    "@desert-ant-labs/core": "^7.0.0"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"
-  },
-  "peerDependencies": {
-    "@litertjs/core": "2.6.0"
-  },
-  "peerDependenciesMeta": {
-    "@litertjs/core": {
-      "optional": true
-    }
-  },
-  "devDependencies": {
-    "@litertjs/core": "2.6.0"
   }
 }

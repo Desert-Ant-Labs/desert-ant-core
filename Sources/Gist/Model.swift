@@ -9,7 +9,8 @@ final class Model: @unchecked Sendable {
     let threshold: Double
 
     private let tokenizer: Tokenizer
-    private let embedding: Embedding
+    /// The table and pool in Swift, for Core ML's head; nil on the Ant Kernels, whose file holds both.
+    private let embedding: Embedding?
     private let session: any InferenceSession
     private let ngramDim: Int
 
@@ -18,7 +19,7 @@ final class Model: @unchecked Sendable {
     init(assets: ModelAssets) throws {
         guard let tok = Tokenizer(bytes: assets.tokenizer) else { throw GistError.modelNotFound }
         tokenizer = tok
-        embedding = try Embedding(rows: assets.embedding, metaJSON: assets.embeddingMetaJSON)
+        embedding = assets.antKernels ? nil : try Embedding(rows: assets.embedding, metaJSON: assets.embeddingMetaJSON)
         let cfg = try JSONDecoder().decode(Config.self, from: assets.configJSON)
         slugs = cfg.slugs
         ngramDim = cfg.ngram_dim
@@ -39,12 +40,20 @@ final class Model: @unchecked Sendable {
     /// Full 36-topic probability distribution for `text`.
     func scores(_ text: String) async throws -> [String: Double] {
         let ids = tokenizer.encode(text)
-        var feats = embedding.pool(ids: ids)
-        feats.append(contentsOf: NGrams.features(text, dim: ngramDim))
-
-        let out = try await session.run(
-            inputs: ["features": Tensor(float32: feats, shape: [1, feats.count])],
-            outputs: ["topic_probs"])[0]
+        let ngrams = NGrams.features(text, dim: ngramDim)
+        let inputs: [String: Tensor]
+        if let embedding {
+            inputs = ["features": Tensor(float32: embedding.pool(ids: ids) + ngrams, shape: [1, embedding.dim + ngrams.count])]
+        } else {
+            // The file pools every token, however many. A text with none still passes one id, masked, so the tensors
+            // are never empty; the pool of no kept token is zeros, as the Swift pool's.
+            let kept = ids.map { Int32($0) }
+            let row = kept.isEmpty ? [0] : kept
+            inputs = ["ids": Tensor(int32: row, shape: [1, row.count]),
+                      "mask": Tensor(int32: [Int32](repeating: kept.isEmpty ? 0 : 1, count: row.count), shape: [1, row.count]),
+                      "ngrams": Tensor(float32: ngrams, shape: [1, ngrams.count])]
+        }
+        let out = try await session.run(inputs: inputs, outputs: ["topic_probs"])[0]
         guard let probs = out.float32Values, probs.count >= slugs.count else {
             throw GistError.predictionFailed
         }

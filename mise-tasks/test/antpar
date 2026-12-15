@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Run the web kernel threads (antpar.wasm) under Node: starts, failures and the job hammer"
+#MISE dir="{{config_root}}"
+#MISE tools={swift="{{ vars.swift }}", node="22"}
+set -euo pipefail
+
+# The kernel module the browser's Ant Kernels run their threads on, built as build-web.sh builds it (the Swift
+# toolchain's clang, wasi-sdk's sysroot for libc), then packages/ant-web/test/threads.mjs (every thread count starts and
+# gives one thread's bytes; a thread that fails or never answers falls back) and hammer.mjs (short jobs of alternating
+# sizes back to back on 24 threads, the pattern that once left the main thread spinning forever).
+source "$MISE_PROJECT_ROOT/Tools/dal.sh"
+dal_antpar || exit 0
+dir=.build-antpar
+
+cd packages/ant-web
+for build in relaxed simd128; do
+    echo "== antpar-$build =="
+    node test/threads.mjs "../../$dir/out/antpar-$build.wasm" 1
+    node test/hammer.mjs "../../$dir/out/antpar-$build.wasm" 500000 24
+done

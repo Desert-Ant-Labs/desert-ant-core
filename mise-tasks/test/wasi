@@ -2,9 +2,9 @@
 #MISE description="Run the Swift test suite on wasm32-unknown-wasi under Node"
 #MISE dir="{{config_root}}"
 #MISE tools={swift="{{ vars.swift }}", node="22"}
-# Not at the same time as test:swift: both build Tools/EchoServer.swift and bind
-# 127.0.0.1:8199 (HTTPClientTests connects to that exact port), so run in
-# parallel whichever started second dies with "bind() failed on port 8199".
+# After test:swift. They once shared the echo server's port 8199; each now takes
+# a free one, so that reason is gone, but the order stays until both are proven
+# side by side.
 #MISE wait_for=["test:swift"]
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 dal_require_swift_packages
@@ -17,6 +17,13 @@ dal_require_swift_packages
 # A pinned swift.org toolchain, because the wasm build needs its clang and a
 # matching cross-compilation SDK, which only exists for released versions.
 export DAL_WASM_BUILD=1
+# With the Ant Kernels built for wasm (relaxed SIMD, as browsers that have it run them), so the suites run the
+# kernels and every model's Ant Kernels path as the web package does, one thread through the prelude below.
+export DAL_WASM_SIMD="${DAL_WASM_SIMD:-relaxed}"
+# And with the kernels reading files the runner's WASI file system holds (the fixtures Tools/wasi-test-prelude.mjs
+# puts there), which a shipped core never does.
+export DAL_WASI_TEST_FILES=1
+dal_vendor_antkernels wasm32
 
 # Same wall build:wasm hits: SwiftPM checks JavaScriptKit out with libgit2 and
 # that tree carries symlinks, which Windows only hands to a privileged process.
@@ -35,20 +42,21 @@ dal_default_scratch .build-wasi
 dal_drop_stale_archives .build-wasi
 
 # Native host binary; the wasm run's fetch reaches it over localhost.
-# Own port: the umbrella `test` runs this and test:swift in parallel, and both
-# start an echo server. The suites read DAL_ECHO_PORT (8199 when unset).
-# DAL_WASI_ECHO_PORT moves it off a port something else on the host holds.
-export DAL_ECHO_PORT="${DAL_WASI_ECHO_PORT:-8198}"
-dal_start_echo_server "$DAL_ECHO_PORT"
+# Own port: the echo server takes a free one and exports it as DAL_ECHO_PORT,
+# so this, test:swift and any other run on the host never collide.
+# DAL_WASI_ECHO_PORT pins a port instead.
+dal_start_echo_server "${DAL_WASI_ECHO_PORT:-0}"
 
 #   --disable-sandbox: the js plugin's test harness runs `npm install` to fetch
 #     the WASI shim, and SwiftPM's plugin sandbox (macOS) blocks its network.
 #   --allow-writing-to-package-directory: the plugin writes under .build/.
 # Default scratch path on purpose: the js plugin mislocates products under a
 # custom --scratch-path. test:swift builds into .build-host for the same reason.
+#   --prelude: the kernel-thread imports a core built with the Ant Kernels needs
+#     (Tools/wasi-test-prelude.mjs), answering one thread.
 #   -Xnode --stack-size: Swift on wasm has no tail calls yet, so every await
 #     in a loop nests the stack (swiftwasm/swift#5568). Voz's decode loop
 #     overflows Node's default ~1 MB with a dozen tests interleaving; 4 MB
 #     clears it and stays well inside the main thread's 8 MB.
 swift package --swift-sdk "$sdk" --disable-sandbox --allow-writing-to-package-directory \
-    js test --environment node -Xnode --stack-size=4096
+    js test --environment node --prelude "$MISE_PROJECT_ROOT/Tools/wasi-test-prelude.mjs" -Xnode --stack-size=4096

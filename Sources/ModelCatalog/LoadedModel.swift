@@ -18,7 +18,7 @@
 //         }
 //     }
 
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -28,6 +28,9 @@ import Foundation
 #endif
 import ModelStore
 import PlatformSupport
+#if canImport(AntCompile) && canImport(CoreML)
+import AntCompile
+#endif
 
 /// Which stage a model load is in. `downloading` runs to completion before
 /// `preparing` starts, and the fraction resets at the transition.
@@ -58,7 +61,9 @@ public struct ModelLoadProgress: Sendable, Equatable {
 /// sharing that single load with every concurrent caller. A failed load is not
 /// cached, so a later call retries.
 public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
-    private let loader: LazyLoader<Runtime>
+    // Released through ModelLifetime, whose deinit trims the heap once the runtime is gone.
+    private let lifetime: ModelLifetime<LazyLoader<Runtime>>
+    private var loader: LazyLoader<Runtime> { lifetime.value }
     private let availability: @Sendable () -> Bool
 
     /// Load from the model's own files.
@@ -79,7 +84,9 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
         cacheRoot: String? = nil,
         build: @escaping @Sendable (StoredModel) async throws -> Runtime
     ) {
-        self.init(Declaration.distribution, directory: directory, cacheRoot: cacheRoot, build: build)
+        self.init(Declaration.distribution, directory: directory, cacheRoot: cacheRoot, refusal: Declaration.refusal) { files, _ in
+            try await build(files)
+        }
     }
 
     /// Load from an explicit distribution, for a model that publishes more than
@@ -99,18 +106,26 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
 
     /// Like the init above, but `build` also gets the distribution the files came from. After a
     /// fallback that is the platform default, so ask it, not the one passed in, which runtime to open.
+    ///
+    /// `refusal` turns a pinned file whose SHA-256 differs (``ModelStoreError/pinMismatch(_:)``) into the model's own
+    /// error, as ``ModelDeclaration/refusal(_:)`` does for a catalog entry.
     public init(
         _ distribution: ModelDistribution,
         directory: String? = nil,
         cacheRoot: String? = nil,
+        refusal: (@Sendable (String) -> any Error)? = nil,
         build: @escaping @Sendable (StoredModel, ModelDistribution) async throws -> Runtime
     ) {
         // The loader's Double carries both phases: [0, 0.5) is the download
         // fraction (halved), [0.5, 1] is preparing/build. `decode` splits them back.
-        loader = LazyLoader { progress in
-            try await Self.load(distribution, directory: directory, cacheRoot: cacheRoot,
-                                progress: progress, build: build)
-        }
+        lifetime = ModelLifetime(LazyLoader { progress in
+            do {
+                return try await Self.load(distribution, directory: directory, cacheRoot: cacheRoot,
+                                           progress: progress, build: build)
+            } catch ModelStoreError.pinMismatch(let reason) where refusal != nil {
+                throw refusal!(reason)
+            }
+        })
         availability = { distribution.isAvailable(cacheDirectory: directory, cacheRoot: cacheRoot) }
     }
 
@@ -126,7 +141,7 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
         cacheRoot: String? = nil,
         build: @escaping @Sendable ([StoredModel]) async throws -> Runtime
     ) {
-        loader = LazyLoader { progress in
+        lifetime = ModelLifetime(LazyLoader { progress in
             // Files you placed in `directory` beside ones a distribution downloads there: recorded first, because a
             // download makes the folder download-managed, where only recorded files count as present.
             if let directory {
@@ -138,13 +153,14 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
             var files: [StoredModel] = []
             let share = 0.5 / Double(max(distributions.count, 1))
             for (i, distribution) in distributions.enumerated() {
-                files.append(try await distribution.resolve(cacheDirectory: directory, cacheRoot: cacheRoot) {
+                let resolved = try await distribution.resolve(cacheDirectory: directory, cacheRoot: cacheRoot) {
                     progress((Double(i) + $0.fraction) * share)
-                })
+                }
+                files.append(try await distribution.prepare(resolved))
             }
             progress(0.5)
             return try await build(files)
-        }
+        })
         availability = {
             distributions.allSatisfy { $0.isAvailable(cacheDirectory: directory, cacheRoot: cacheRoot) }
         }
@@ -154,24 +170,31 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
     /// ranged ``RevisionRequirement``, where the concrete revision comes from
     /// the Hub's tags at load time). `resolve` runs once, at the front of the
     /// shared load; `isAvailable` must answer offline-availability without it
-    /// (typically: any cached revision satisfies the requirement).
+    /// (typically: any cached revision satisfies the requirement). `refusal`
+    /// works as in the init above.
     public init(
         resolve: @escaping @Sendable () async throws -> ModelDistribution,
         isAvailable: @escaping @Sendable () -> Bool,
         directory: String? = nil,
         cacheRoot: String? = nil,
+        refusal: (@Sendable (String) -> any Error)? = nil,
         build: @escaping @Sendable (StoredModel, ModelDistribution) async throws -> Runtime
     ) {
-        loader = LazyLoader { progress in
-            try await Self.load(try await resolve(), directory: directory, cacheRoot: cacheRoot,
-                                progress: progress, build: build)
-        }
+        lifetime = ModelLifetime(LazyLoader { progress in
+            do {
+                return try await Self.load(try await resolve(), directory: directory, cacheRoot: cacheRoot,
+                                           progress: progress, build: build)
+            } catch ModelStoreError.pinMismatch(let reason) where refusal != nil {
+                throw refusal!(reason)
+            }
+        })
         availability = isAvailable
     }
 
     /// Resolve and build, on the platform default runtime when the alternate one is not on the
-    /// Hub at this revision, not in `directory`, or fails to load. A failure is remembered for
-    /// the process, so the next load goes straight to the default.
+    /// Hub at this revision, not in `directory`, or fails to load (``ModelDistribution/fallsBack(after:)``).
+    /// A failure is remembered for the process, so the next load goes straight to the default. A
+    /// cancellation or a Hub that didn't answer is thrown, and the alternate is tried again next time.
     private static func load(
         _ distribution: ModelDistribution, directory: String?, cacheRoot: String?,
         progress: @Sendable @escaping (Double) -> Void,
@@ -186,8 +209,8 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
                     let files = try await distribution.resolve(
                         cacheDirectory: directory, cacheRoot: cacheRoot) { progress($0.fraction * 0.5) }
                     progress(0.5)
-                    return try await build(files, distribution)
-                } catch {
+                    return try await build(try await distribution.prepare(files), distribution)
+                } catch where ModelDistribution.fallsBack(after: error) {
                     RuntimeFallbacks.shared.record(distribution, directory: directory)
                     chosen = distribution.platformDefault
                 }
@@ -196,14 +219,14 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
         let files = try await chosen.resolve(
             cacheDirectory: directory, cacheRoot: cacheRoot) { progress($0.fraction * 0.5) }
         progress(0.5)
-        return try await build(files, chosen)
+        return try await build(try await chosen.prepare(files), chosen)
     }
 
     /// Wrap a runtime the caller already has the inputs for, such as preloaded
     /// assets or the wasm host's self-hosted files. Still built lazily and once, so a failure surfaces from
     /// the same calls as the downloading path.
     public init(_ build: @escaping @Sendable () throws -> Runtime) {
-        loader = LazyLoader { _ in try build() }
+        lifetime = ModelLifetime(LazyLoader { _ in try build() })
         availability = { true }
     }
 
@@ -234,10 +257,34 @@ public final class LoadedModel<Runtime: Sendable>: @unchecked Sendable {
     public func value() async throws -> Runtime { try await loader.value() }
 }
 
+extension ModelDistribution {
+    /// An Apple download holds the same weights the native kernels open elsewhere.
+    /// Keep generated files separate so they never count as a verified download.
+    package func prepare(_ stored: StoredModel) async throws -> StoredModel {
+        #if canImport(AntCompile) && canImport(CoreML)
+        guard runtime(of: stored) == .coreML, let inputs = files[.apple],
+              inputs.contains(where: { $0.hasSuffix(".antk") }) else { return stored }
+        guard #available(macOS 15, iOS 18, tvOS 18, visionOS 2, watchOS 11, *) else {
+            throw ModelStoreError.unsupportedPlatform("Core ML builds before iOS 18, macOS 15, tvOS 18 or visionOS 2")
+        }
+        let id = String(repo.split(separator: "/").last ?? "").replacingOccurrences(of: "-private", with: "")
+        var hashes: [String: String] = [:]
+        for input in inputs where input.hasSuffix(".antk") {
+            hashes[input] = stored.recordedSHA256(input) ?? sha256[input]?.lowercased()
+        }
+        let built = try await AntCompiler.materializeAll(model: id, in: URL(fileURLWithPath: stored.rootPath),
+                                                         files: inputs, sha256: hashes)
+        return try StoredModel.platformLocal(rootPath: built.path)
+        #else
+        return stored
+        #endif
+    }
+}
+
 /// Alternate-runtime loads that failed in this process, keyed by repo, revision, and directory.
 private final class RuntimeFallbacks: @unchecked Sendable {
     static let shared = RuntimeFallbacks()
-#if os(Android)
+#if os(Android) || os(WASI)
     private let keys = Mutex<Set<String>>([])
 #else
     private let lock = NSLock()
@@ -249,7 +296,7 @@ private final class RuntimeFallbacks: @unchecked Sendable {
     }
 
     func failed(_ distribution: ModelDistribution, directory: String?) -> Bool {
-#if os(Android)
+#if os(Android) || os(WASI)
         keys.withLock { $0.contains(key(distribution, directory: directory)) }
 #else
         lock.withLock { keys.contains(key(distribution, directory: directory)) }
@@ -257,7 +304,7 @@ private final class RuntimeFallbacks: @unchecked Sendable {
     }
 
     func record(_ distribution: ModelDistribution, directory: String?) {
-#if os(Android)
+#if os(Android) || os(WASI)
         keys.withLock { _ = $0.insert(key(distribution, directory: directory)) }
 #else
         lock.withLock { _ = keys.insert(key(distribution, directory: directory)) }

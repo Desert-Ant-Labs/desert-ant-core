@@ -1,6 +1,4 @@
 // Type declarations for the node-only entry of @desert-ant-labs/core/node.
-// The `#platform` seam (nodeSetup and friends) lives in ./platform-node.d.ts so
-// the SSR graph never reaches koffi.
 import { FfiReader, FfiWriter } from "./index.js";
 export { FfiReader, FfiWriter };
 
@@ -33,8 +31,7 @@ export function loadNative(options: {
 }): NativeCore;
 
 /** The native (server-side Node) half of a model package: bind the prebuilt
- *  Swift core with koffi and return a bound SDK with the same shape as
- *  `createWasmSdk`, so a package's public class is written once. */
+ *  Swift core with koffi and return a bound SDK. */
 export function createNativeSdk(options: {
   here: string;
   packageName: string;

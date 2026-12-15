@@ -1,6 +1,6 @@
 import AudioIO
 import DesertAnt
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -27,7 +27,7 @@ final class Model: @unchecked Sendable {
             let log_floor: Float
         }
         struct Frames: Decodable { let step_s: Double; let first_centre_s: Double; let downsample: Int }
-        /// One graph: its file, the signature within it when the file holds several (the LiteRT file), its tensor names.
+        /// One graph: its file, the signature within it when the file holds several, its tensor names.
         struct Graph: Decodable { let compiled: String; let signature: String?; let inputs: [String]; let outputs: [String] }
         /// One window length, with the pair of graphs traced for it.
         struct WindowInfo: Decodable {
@@ -103,6 +103,7 @@ final class Model: @unchecked Sendable {
         }
         guard !meta.windows.isEmpty else { throw WhoError.invalidModel("the sidecar traces no window") }
         for window in meta.windows {
+            guard window.frames > 0 else { throw WhoError.invalidModel("the \(window.seconds) s window holds no frames") }
             guard window.frames == window.low * meta.frames.downsample else {
                 throw WhoError.invalidModel("the \(window.seconds) s window is not a whole number of \(meta.frames.downsample)-frame steps")
             }
@@ -124,6 +125,7 @@ final class Model: @unchecked Sendable {
             guard voice.mel_frames % voice.mel_frames_per_column == 0, voice.margin_mel_frames % voice.mel_frames_per_column == 0 else {
                 throw WhoError.invalidModel("the voice window is not whole columns")
             }
+            try Voices.step(width: voice.mel_frames, margin: voice.margin_mel_frames, perColumn: voice.mel_frames_per_column)
             guard assets.sessions[Model.key(voice.compiled, voice.signature)] != nil else { throw WhoError.invalidModel("no session for \(voice.compiled)") }
             voiceFrontend = try Frontend(geometry: Model.geometry(voice.frontend, rate: meta.audio.sample_rate), banksTable: assets.voiceBanks)
             let layer = try Embedding(sidecar: assets.embedding)
@@ -139,7 +141,7 @@ final class Model: @unchecked Sendable {
     }
 
     /// The session a graph runs on: named by its signature when its file holds several graphs, else by its file.
-    private static func key(_ compiled: String, _ signature: String?) -> String {
+    static func key(_ compiled: String, _ signature: String?) -> String {
         signature ?? (String(compiled.split(separator: "/").last ?? "").components(separatedBy: ".").first ?? compiled)
     }
 
@@ -158,7 +160,7 @@ final class Model: @unchecked Sendable {
         let seconds = Double(audio.count) / Double(frontend.geometry.sampleRate)
         let melFrames = frontend.frames(for: audio.count)
         guard melFrames > 0 else { throw WhoError.invalidAudio("shorter than one frame") }
-        let pieces = Pieces.cut(frames: melFrames, window: windows.last!.frames)
+        let pieces = try Pieces.cut(frames: melFrames, window: windows.last!.frames)
         let joins = pieces.count > 1 && voiceFrontend != nil && embedding != nil && meta.voice != nil && meta.join != nil
         let (means, voiceMeans) = await self.means(audio, voice: joins)
 
@@ -252,7 +254,7 @@ final class Model: @unchecked Sendable {
         var pools = masks.map { $0 == nil ? nil : Embedding.Pool(columns: embedding.columns) }
         let width = voice.mel_frames
         // A window whose kept columns hold no lane's solo column adds to no pool, so it is not run.
-        let needed = Voices.windows(melFrames: used, width: width, margin: voice.margin_mel_frames, perColumn: perColumn).filter { window in
+        let needed = try Voices.windows(melFrames: used, width: width, margin: voice.margin_mel_frames, perColumn: perColumn).filter { window in
             let placed = window.placeLow..<(window.placeLow + window.keepHigh - window.keepLow)
             return masks.contains { $0?[placed].contains(true) ?? false }
         }

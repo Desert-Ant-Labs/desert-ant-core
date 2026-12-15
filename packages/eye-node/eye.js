@@ -5,8 +5,9 @@ import { decodeAnalysis, encodeInput, encodeOptions, toPixels } from "./codec.js
 
 /**
  * Build the `Eye` class over a bound SDK (`createWasmSdk` / `createNativeSdk`).
+ * With `unsupported`, every `load()` throws it before the SDK opens anything.
  */
-export function makeEye(sdk) {
+export function makeEye(sdk, { unsupported } = {}) {
   /**
    * On-device photo understanding. Create one with `await Eye.load()` and reuse
    * it, mirroring the Swift SDK.
@@ -28,13 +29,12 @@ export function makeEye(sdk) {
      * Faces are found with Face's detector, downloaded from Face's repo, so an
      * app that also uses `@desert-ant-labs/face` downloads it once. With
      * `faceprints: true`, every face also gets its `Faceprint`, which downloads
-     * Face's embedder too. Pass `directory` (Node) or `modelBaseUrl` (browser) to
-     * use files you host yourself: a `modelBaseUrl` serves `eye.tflite`,
-     * `eye_meta.json` and `face_detect.tflite`, and `face.tflite` for faceprints.
+     * Face's embedder too. Pass `directory` (Node) to use files you placed
+     * there.
      */
     static async load({ faceprints = false, ...options } = {}) {
-      const files = { artifact: "eye.tflite", sidecars: ["eye_meta.json", "face_detect.tflite", "face.tflite"] };
-      return new Eye(await sdk.open(options, faceprints ? { variant: "faceprints", files } : {}));
+      if (unsupported) throw new Error(unsupported);
+      return new Eye(await sdk.open(options, faceprints ? { variant: "faceprints" } : {}));
     }
 
     /**

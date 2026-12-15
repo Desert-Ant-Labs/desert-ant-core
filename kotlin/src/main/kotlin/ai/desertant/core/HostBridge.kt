@@ -17,6 +17,7 @@ import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
@@ -68,6 +69,21 @@ object HostBridge {
         Normalizer.normalize(textUtf8.toString(Charsets.UTF_8), Normalizer.Form.NFC)
             .toByteArray(Charsets.UTF_8)
 
+    // The models' patterns are constants, and a model runs the same few on every call.
+    // Compiling one costs more than matching a short text with it.
+    private val patterns = ConcurrentHashMap<Pair<String, Boolean>, Pattern>()
+    private const val MAX_KEPT_PATTERNS = 256
+
+    private fun compiled(pattern: String, caseInsensitive: Boolean): Pattern {
+        val key = pattern to caseInsensitive
+        patterns[key]?.let { return it }
+        val flags = if (caseInsensitive) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0
+        val made = Pattern.compile(pattern, flags)
+        // A cap, so a model that builds patterns from its input cannot grow this without end.
+        if (patterns.size < MAX_KEPT_PATTERNS) patterns[key] = made
+        return made
+    }
+
     /**
      * Run [patternUtf8] over [textUtf8] with java.util.regex and return the
      * matches as newline-separated rows, each `g0s,g0e;g1s,g1e;...` of UTF-16
@@ -81,9 +97,8 @@ object HostBridge {
         textUtf8: ByteArray,
         firstOnly: Boolean,
     ): ByteArray {
-        val flags = if (caseInsensitive) Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE else 0
-        val pattern = Pattern.compile(patternUtf8.toString(Charsets.UTF_8), flags)
-        val matcher = pattern.matcher(textUtf8.toString(Charsets.UTF_8))
+        val matcher = compiled(patternUtf8.toString(Charsets.UTF_8), caseInsensitive)
+            .matcher(textUtf8.toString(Charsets.UTF_8))
         val out = StringBuilder()
         while (matcher.find()) {
             if (out.isNotEmpty()) out.append('\n')
@@ -98,15 +113,31 @@ object HostBridge {
 
     /// GET the Hugging Face tree API and return its files as one
     /// `path\tsize\tsha256` line each (empty sha256 for non-LFS files), so the
-    /// Swift ModelStore can expand folders and verify. Empty result on failure.
+    /// Swift ModelStore can expand folders and verify. A 404 returns no files:
+    /// the repo has nothing at that revision. Any other failure (no network, a
+    /// TLS error, another HTTP status) returns null, which the ModelStore
+    /// reports as a server it couldn't reach rather than a missing version.
+    /// The listing is held to the same limits as [httpDownload]: [stallMs]
+    /// without a byte and [remainingMs] in all (-1: no limit), since its time
+    /// counts against the model's.
     @JvmStatic
-    fun httpTree(urlUtf8: ByteArray): ByteArray {
+    fun httpTree(urlUtf8: ByteArray, stallMs: Long = stallMillis(), remainingMs: Long = -1): ByteArray? {
+        val limits = DownloadLimits(stallMs, remainingMs)
+        var conn: HttpURLConnection? = null
+        val deadline = limits.deadline { conn?.disconnect() }
         return try {
-            val conn = URL(urlUtf8.toString(Charsets.UTF_8)).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            hubAuthorization(conn.url.toString())?.let { conn.setRequestProperty("Authorization", it) }
-            val json = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val c = URL(urlUtf8.toString(Charsets.UTF_8)).openConnection() as HttpURLConnection
+            conn = c
+            c.instanceFollowRedirects = true
+            c.connectTimeout = limits.timeoutMs
+            c.readTimeout = limits.timeoutMs
+            hubAuthorization(c.url.toString())?.let { c.setRequestProperty("Authorization", it) }
+            if (c.responseCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                logHttpFailure("model file list failed", urlUtf8, java.io.FileNotFoundException("HTTP 404"))
+                return ByteArray(0)
+            }
+            val json = c.inputStream.bufferedReader().use { it.readText() }
+            if (limits.passed()) throw java.io.IOException("deadline")
             val sb = StringBuilder()
             for (item in Json.parseToJsonElement(json).jsonArray) {
                 val o = item.jsonObject
@@ -118,30 +149,104 @@ object HostBridge {
             }
             sb.toString().toByteArray(Charsets.UTF_8)
         } catch (e: Exception) {
-            logHttpFailure("model file list failed", urlUtf8, e)
-            ByteArray(0)
+            val url = urlUtf8.toString(Charsets.UTF_8)
+            val why = when {
+                limits.passed() -> limits.tooLong(url, 0, null)
+                e is java.net.SocketTimeoutException -> limits.stalled(url, 0, null)
+                else -> null
+            }
+            logHttpFailure("model file list failed", urlUtf8, if (why != null) java.io.IOException(why) else e)
+            null
+        } finally {
+            deadline?.cancel(false)
+            conn?.disconnect()
         }
     }
+
+    private fun stallMillis(): Long =
+        DesertAnt.stallSeconds.let { if (it.isInfinite()) -1 else (it * 1000).toLong().coerceAtLeast(1) }
 
     private fun hubAuthorization(url: String): String? =
         System.getenv("HF_TOKEN")?.takeIf { it.isNotEmpty() && url.startsWith("https://huggingface.co/") }?.let { "Bearer $it" }
 
-    /// Download a URL to a file path (following redirects to the LFS CDN).
-    /// Returns 0 on success, -1 on failure.
+    /// Download a URL to a file path (following redirects to the LFS CDN), within
+    /// the limits: [stallMs] without a byte (the connect and every read, so
+    /// headers count) and [remainingMs] in all (-1: no limit). Returns an empty
+    /// array when the file arrived, else why it did not; a failed download
+    /// leaves nothing at the path.
     @JvmStatic
-    fun httpDownload(urlUtf8: ByteArray, destUtf8: ByteArray): Int {
+    fun httpDownload(urlUtf8: ByteArray, destUtf8: ByteArray, stallMs: Long, remainingMs: Long): ByteArray {
+        val url = urlUtf8.toString(Charsets.UTF_8)
+        val dest = File(destUtf8.toString(Charsets.UTF_8))
+        val limits = DownloadLimits(stallMs, remainingMs)
+        var conn: HttpURLConnection? = null
+        var got = 0L
+        var size: Long? = null
+        // A deadline the reads can't see: the connection closes under them, and the read that waits fails.
+        val deadline = limits.deadline { conn?.disconnect() }
         return try {
-            val dest = File(destUtf8.toString(Charsets.UTF_8))
             dest.parentFile?.mkdirs()
-            val conn = URL(urlUtf8.toString(Charsets.UTF_8)).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            hubAuthorization(conn.url.toString())?.let { conn.setRequestProperty("Authorization", it) }
-            conn.inputStream.use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
-            conn.disconnect()
-            0
+            val c = URL(url).openConnection() as HttpURLConnection
+            conn = c
+            c.instanceFollowRedirects = true
+            c.connectTimeout = limits.timeoutMs
+            c.readTimeout = limits.timeoutMs
+            hubAuthorization(c.url.toString())?.let { c.setRequestProperty("Authorization", it) }
+            val status = c.responseCode
+            if (status !in 200..299) throw java.io.IOException("HTTP $status")
+            size = c.contentLengthLong.takeIf { it >= 0 }
+            c.inputStream.use { input ->
+                dest.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        got += n
+                        if (limits.passed()) throw java.io.IOException("deadline")
+                    }
+                }
+            }
+            ByteArray(0)
         } catch (e: Exception) {
-            logHttpFailure("model download failed", urlUtf8, e)
-            -1
+            dest.delete()
+            val why = when {
+                limits.passed() -> limits.tooLong(url, got, size)
+                e is java.net.SocketTimeoutException -> limits.stalled(url, got, size)
+                else -> null
+            }
+            logHttpFailure("model download failed", urlUtf8, if (why != null) java.io.IOException(why) else e)
+            (why ?: "$url didn't download: $e").toByteArray(Charsets.UTF_8)
+        } finally {
+            deadline?.cancel(false)
+            conn?.disconnect()
+        }
+    }
+
+    /// One download's limits, in the words every platform fails with.
+    internal class DownloadLimits(private val stallMs: Long, private val remainingMs: Long) {
+        private val until = if (remainingMs < 0) Long.MAX_VALUE else System.nanoTime() + remainingMs * 1_000_000
+        /// java.net's timeouts: 0 waits for ever, so an unlimited stall is 0 and a limited one at least 1ms.
+        val timeoutMs: Int = if (stallMs < 0) 0 else stallMs.coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+
+        fun passed(): Boolean = remainingMs >= 0 && System.nanoTime() >= until
+
+        fun deadline(close: () -> Unit): java.util.concurrent.ScheduledFuture<*>? =
+            if (remainingMs < 0) null else timer.schedule(close, remainingMs, TimeUnit.MILLISECONDS)
+
+        fun stalled(url: String, got: Long, size: Long?) =
+            "fetching $url stalled at $got of ${size ?: "?"} bytes for ${seconds(stallMs)}s"
+
+        fun tooLong(url: String, got: Long, size: Long?) =
+            "fetching $url took over the ${seconds(remainingMs)}s left for the model's files (${got} of ${size ?: "?"} bytes)"
+
+        private fun seconds(ms: Long) = if (ms % 1000 == 0L) "${ms / 1000}" else "${ms / 1000.0}"
+
+        private companion object {
+            val timer: java.util.concurrent.ScheduledExecutorService =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+                    Thread(r, "desert-ant-download-deadline").apply { isDaemon = true }
+                }
         }
     }
 
@@ -212,13 +317,12 @@ object HostBridge {
      * Fill in the app identity and the license store from [context], so a
      * license names the real package and the install id survives the process.
      * Every [LoadedModel] built from a Context calls this before creating its
-     * native handle, so a host app does not have to.
+     * native handle, and Tongue calls it when it loads, so a host app does not
+     * have to.
      *
      * Only unset values are filled: a host that assigned [applicationId] or
      * [preferences] itself keeps them. The store is the "desert-ant"
-     * SharedPreferences file, the same one ai.desertant:tongue uses, so an app
-     * embedding both and giving them the same kind of Context keeps one install
-     * id.
+     * SharedPreferences file for every model, so an app keeps one install id.
      *
      * The store comes from [context] as passed, not its application context, so
      * a direct-boot-aware app that passes a device-protected Context keeps its

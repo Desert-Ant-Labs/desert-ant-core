@@ -1,8 +1,6 @@
 import DesertAnt
 
-/// A published variant of the clear model. Its `rawValue` is the artifact stem
-/// on the Hub (`clear-studio.mlmodelc`, `clear-studio.tflite`, ...), so a
-/// persisted selection names the artifact directly.
+/// The variant's name is also the stem of its Ant Kernels file.
 public enum ModelVariant: String, Sendable, Equatable, CaseIterable, Identifiable {
     /// Studio: the more aggressive denoise/dereverb. The SDK default.
     case clearStudio = "clear-studio"
@@ -21,46 +19,41 @@ public enum ModelVariant: String, Sendable, Equatable, CaseIterable, Identifiabl
         }
     }
 
-    /// Core ML export (a directory on the Hub): Apple.
+    /// The Core ML program the SDK builds on Apple platforms.
     public var coreML: String { "\(rawValue).mlmodelc" }
-    /// LiteRT export: Android/Linux/Windows, and LiteRT.js on the web.
-    public var tflite: String { "\(rawValue).tflite" }
-    /// Core AI export (a directory on the Hub): iOS 27 and macOS 27.
+    /// The weights for this variant on every platform.
+    public var antKernels: String { "ant/\(rawValue).antk" }
+    /// The conventional name of a Core AI asset supplied by the app.
     public var coreAI: String { "\(rawValue).aimodel" }
 
-    /// The runnable artifact for `platform`.
+    /// The runnable artifact for `platform`: Core ML on Apple, the Ant Kernels' file everywhere else.
     public func artifact(for platform: ModelPlatform) -> String {
-        platform == .apple ? coreML : tflite
+        platform == .apple ? coreML : antKernels
     }
 
-    /// The runnable artifact for `runtime`.
     public func artifact(for runtime: ModelRuntime) -> String {
         switch runtime {
         case .coreML: coreML
         case .coreAI: coreAI
-        case .liteRT: tflite
+        case .antKernels: antKernels
         }
     }
 
-    /// Repo-relative entries for the Core AI runtime, preferred on iOS 27 and
-    /// macOS 27; `files` stands in below that or when the asset is absent.
-    public var runtimeFiles: [ModelRuntime: [String]] { [.coreAI: [coreAI + "/"]] }
+    public var runtimeFiles: [ModelRuntime: [String]] { [.antKernels: [antKernels]] }
+
+    /// Where Clear runs natively on the Ant Kernels (browser runs through `@desert-ant-labs/ant-web`).
+    public static let antKernelsTargets: AntKernelsTargets = [.linuxAndAndroid, .windowsX86_64, .windowsArm64]
+
+    /// The Ant Kernels files' SHA-256, checked after download and before every load.
+    public static let sha256: [String: String] = [
+        "ant/clear-studio.antk": "14dc205f5c1c1b82d278f6c63aafe76db1ce2676cc80302db9078a5ce1e8cdab",
+        "ant/clear-natural.antk": "6284cd9ffc4037ac34e9bb364ded9bfa3e2bcf95d2de8076f2b59f5e9b785405",
+    ]
 
     /// The artifact for the platform being built for.
     public var artifact: String { artifact(for: ModelPlatform.current) }
 
-    /// Repo-relative entries each platform needs for this variant. Clear has no
-    /// sidecars (the DSP front end carries what would be a metadata file), so a
-    /// platform ships exactly one artifact.
-    public var files: [ModelPlatform: [String]] {
-        [
-            .apple: [coreML + "/"],
-            .android: [tflite],
-            .linux: [tflite],
-            .windows: [tflite],
-            .web: [tflite],
-        ]
-    }
+    public var files: [ModelPlatform: [String]] { [.apple: [antKernels]] }
 
     /// This variant's slice of the model repo: the same repo and pinned
     /// revision as the catalog entry, but only this variant's files, so
@@ -70,7 +63,9 @@ public enum ModelVariant: String, Sendable, Equatable, CaseIterable, Identifiabl
     /// The same slice pinned to an explicit repo `revision` (a tag like
     /// `v0.2.0`, a branch, or a commit hash). Each revision caches separately.
     public func distribution(revision: String) -> ModelDistribution {
-        ModelDistribution(repo: ClearModel.repo, revision: revision, files: files, runtimeFiles: runtimeFiles)
+        let pins = revision == ClearModel.revision ? Self.sha256.filter { $0.key == antKernels } : [:]
+        return ModelDistribution(repo: ClearModel.repo, revision: revision, files: files, runtimeFiles: runtimeFiles,
+                                 antKernelsTargets: Self.antKernelsTargets, sha256: pins)
     }
 
     /// The variant an artifact path belongs to, by its file name

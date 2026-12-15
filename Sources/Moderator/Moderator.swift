@@ -22,8 +22,11 @@ public struct ImagePixels: Sendable {
     }
 
     init(width: Int, height: Int, channels: Int, bytes: [UInt8]) throws {
-        guard width > 0, height > 0, channels == 3 || channels == 4,
-              bytes.count == width * height * channels else { throw ModeratorError.invalidImage }
+        // Checked products: a width and height whose byte count overflows Int is an invalid image, not a trap.
+        let (pixels, wide) = width.multipliedReportingOverflow(by: height)
+        let (count, long) = pixels.multipliedReportingOverflow(by: channels)
+        guard width > 0, height > 0, channels == 3 || channels == 4, !wide, !long,
+              bytes.count == count else { throw ModeratorError.invalidImage }
         self.width = width
         self.height = height
         self.channels = channels
@@ -118,19 +121,26 @@ public struct Moderation: Sendable, Hashable {
 }
 
 /// Errors thrown while loading or running the model.
-public enum ModeratorError: MessageError, Sendable {
+public enum ModeratorError: MessageError, Equatable, Sendable {
     /// The model could not be found.
     case resourceMissing
     /// The image could not be decoded, or its pixel buffer does not match its size.
     case invalidImage
     /// On-device inference failed or returned an unexpected output.
     case predictionFailed
+    /// The model file needs a newer Desert Ant SDK than the app has; the message says which file and versions.
+    case needsNewerSDK(String)
+    /// Moderator's runtime can't run on this device: on Android, Linux and Windows that's the Ant Kernels, whose
+    /// self-test failed here, whose file didn't load, or which computed a score that isn't finite.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .resourceMissing: "A Moderator model resource was not found."
         case .invalidImage: "Moderator could not read the image."
         case .predictionFailed: "On-device NSFW detection failed."
+        case .needsNewerSDK(let message): message
+        case .unsupported(let m): "Moderator can't run on this device: \(m)"
         }
     }
 }
@@ -139,7 +149,8 @@ public enum ModeratorError: MessageError, Sendable {
 ///
 /// Scores an image from `0` to `1` for nudity or sexual activity, tuned to pass
 /// swimwear and lingerie while flagging nude and sexual content. Runs on Core ML
-/// on Apple platforms and LiteRT everywhere else. Create one and reuse it.
+/// on Apple platforms, and the Ant Kernels on Android, Linux, Windows and the web. Create one and reuse
+/// it.
 ///
 /// ```swift
 /// let moderator = Moderator()
@@ -152,18 +163,23 @@ public final class Moderator: @unchecked Sendable {
     /// Creates a moderator. Construction does no work; the model loads on the
     /// first ``analyze(_:options:)`` or ``download(progress:)``.
     ///
-    /// `directory` is where the model lives. If it already holds the model it is
-    /// used offline; otherwise the model is downloaded into it. With no
-    /// `directory`, a managed cache location is used.
-    public convenience init(directory: String? = nil) {
-        self.init(directory: directory, cacheRoot: nil)
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
+    ///
+    /// On Apple platforms, `.cpuAndGPU` and `.cpuAndNPU` try the preferred processor
+    /// first. If the program fails to open, Moderator tries Core ML's `.all`, then
+    /// the CPU alone. `.cpuOnly` limits Core ML to the CPU. On Linux, Android and
+    /// Windows the Ant Kernels run on the CPU regardless of ``ComputeUnits``.
+    public convenience init(directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root.
     @_spi(ModeratorBindings)
-    public init(directory: String?, cacheRoot: String?) {
-        model = LoadedModel(ModeratorModel.self, directory: directory, cacheRoot: cacheRoot) { files in
-            Model(assets: try await .moderator(files: files))
+    public init(directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
+        model = LoadedModel(ModeratorModel.distribution, directory: directory, cacheRoot: cacheRoot) { files in
+            Model(assets: try await .moderator(files: files, computeUnits: computeUnits))
         }
     }
 

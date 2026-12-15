@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Build each model's WebAssembly core into packages/<model>-node/dist"
+#MISE description="Build each model's WebAssembly core into its npm package's dist"
 #MISE dir="{{config_root}}"
 #MISE tools={swift="{{ vars.swift }}", "aqua:WebAssembly/binaryen"="130", node="22"}
 #USAGE arg "<model>" help="Model to build, or 'all'" default="all"
@@ -60,6 +60,15 @@ inputs_hash=$(
         "${hash_cmd[@]}" < Tools/dal.sh
     } | "${hash_cmd[@]}" | cut -c1-16
 )
+# A core on the Ant Kernels also links targets outside Sources (WasmAntBindings and the rest of Tools/web-gpu that
+# DAL_WASM_SIMD's graph takes), so its stamp covers those too.
+ant_hash=$(
+    {
+        echo "$inputs_hash"
+        "${hash_cmd[@]}" < kernels.lock.json
+        find Tools/web-gpu/WasmAntBindings -type f -print0 | sort -z | xargs -0 "${hash_cmd[@]}"
+    } | "${hash_cmd[@]}" | cut -c1-16
+)
 
 # Every model with a Web entry, not just the ones with an npm package: a *Web
 # product that stops compiling should fail here rather than the first time
@@ -80,14 +89,46 @@ inputs_hash=$(
 # With one configuration in the scratch path, the first plugin run builds
 # the shared graph once and the rest are incremental.
 built=""
+ant_built=""
 for model in $(dal_select "${usage_model:-all}"); do
     product=$(dal_product "$model")
     [ -d "Sources/$product/Web" ] || { echo "== $product has no wasm entry, skipping =="; continue; }
+
+    # A core on the Ant Kernels (dal_web_ant) is built once per instruction set,
+    # each with DAL_WASM_SIMD set and in its own scratch: the define changes the
+    # shared modules' flags, and in the one scratch it would rebuild the graph
+    # for this core and back for the next. The other cores keep the graph
+    # without the kernels, so their size and their imports don't change.
+    # The outputs go to .build-wasm-cores/<Product>Web-<build>, and the end of
+    # this task stages them into packages/ant-web/builds (scripts/builds.mjs).
+    if dal_web_ant "$product"; then
+        dal_vendor_antkernels wasm32
+        # Its package ships no core of its own: a dist/ there is an older build's
+        # (a persistent runner, another branch), and check:types would hold its
+        # ABI against this tree's types.
+        rm -rf "packages/$model-node/dist"
+        for b in $(dal_wasm_ant_builds); do
+            out=.build-wasm-cores/${product}Web-$b
+            if [ -z "${DAL_FORCE_WASM:-}" ] && [ "$(cat "$out/.build-stamp" 2> /dev/null)" = "$ant_hash" ] \
+                && [ -s "$out/${product}Web.wasm" ]; then
+                echo "== ${product}Web ($b) is current, skipping (DAL_FORCE_WASM=1 to rebuild) =="
+                continue
+            fi
+            echo "== ${product}Web ($b, on the Ant Kernels) =="
+            dal_default_scratch ".build-wasm-ant-$b"
+            rm -rf "$out"
+            DAL_WASM_SIMD=$b swift package -Xswiftc -Osize --swift-sdk "$sdk" --allow-writing-to-package-directory \
+                js --product "${product}Web" -c release --no-optimize --output "$out"
+            ant_built="$ant_built $out/${product}Web.wasm:$b"
+        done
+        dal_default_scratch .build-wasm-pkg
+        continue
+    fi
     out=.build/wasm-package/$product
 
     # The stamp is written only after the model's full pipeline (build,
     # wasm-opt, staging) finished, so a run that died halfway rebuilds.
-    dist=packages/$model-node/dist
+    dist=$(dal_wasm_dist "$model")
     if [ -z "${DAL_FORCE_WASM:-}" ] && [ "$(cat "$out/.build-stamp" 2> /dev/null)" = "$inputs_hash" ] \
         && { ! dal_ships "$model" node || { [ -s "$dist/${product}Web.wasm" ] && [ -f "$dist/instantiate.js" ]; }; }; then
         echo "== ${product}Web is current, skipping (DAL_FORCE_WASM=1 to rebuild) =="
@@ -121,8 +162,37 @@ elif command -v wasm-opt > /dev/null; then
         wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
         --enable-sign-ext --enable-reference-types --strip-debug --strip-producers \
         {} -o {}
+    # The Ant Kernels' cores for speed rather than size, with the instruction
+    # set each was compiled for.
+    for core in $ant_built; do
+        f=${core%:*}
+        features=(--enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
+            --enable-reference-types --enable-mutable-globals)
+        [ "${core##*:}" = relaxed ] && features+=(--enable-relaxed-simd)
+        echo "$f"
+        wasm-opt -O3 "${features[@]}" --strip-debug --strip-producers "$f" -o "$f"
+    done
 else
     echo "warning: wasm-opt not found; shipping unoptimized wasm (~3x larger)" >&2
+fi
+
+for core in $ant_built; do
+    f=${core%:*}
+    echo "$ant_hash" > "$(dirname "$f")/.build-stamp"
+    ls -la "$f"
+done
+
+# ant-web's builds from the Ant Kernels' cores whose stamp is this tree's (none
+# stale), with the kernel threads' module for each build. The package holds the
+# cores this task builds (build-web.sh builds the rest); the worker refuses a
+# model its build has no core for.
+stage=.build-wasm-cores/.current
+rm -rf "$stage"; mkdir -p "$stage"
+for d in .build-wasm-cores/*Web-*; do
+    [ "$(cat "$d/.build-stamp" 2> /dev/null)" = "$ant_hash" ] && ln -s "$PWD/$d" "$stage/"
+done
+if ls "$stage"/* > /dev/null 2>&1 && dal_antpar; then
+    node packages/ant-web/scripts/builds.mjs "$stage" .build-antpar/out
 fi
 
 for model in $built; do
@@ -131,7 +201,7 @@ for model in $built; do
 
     # Models without an npm package are a compile check only; there is nowhere
     # to stage the artifact.
-    dist=packages/$model-node/dist
+    dist=$(dal_wasm_dist "$model")
     if ! dal_ships "$model" node; then
         ls -la "$out/${product}Web.wasm"
         echo "($model ships no npm package yet: compiled, not staged)"

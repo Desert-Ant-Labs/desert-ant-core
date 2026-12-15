@@ -1,12 +1,13 @@
 import DesertAnt
-#if os(Android)
+#if os(Android) || os(WASI)
 import FoundationEssentials
 #else
 import Foundation
 #endif
 
 /// Runs the pipeline: log-mel in Swift, the network over 30 s windows through
-/// the shared `InferenceSession` (Core ML on Apple, LiteRT elsewhere), the
+/// the shared `InferenceSession` (Core ML on Apple, the Ant Kernels on Linux,
+/// Android, Windows and the browser), the
 /// windows stitched back into one sequence, then the analysis.
 final class Model: @unchecked Sendable {
     var sampleRate: Int { frontend.geometry.sampleRate }
@@ -20,6 +21,9 @@ final class Model: @unchecked Sendable {
     private let context: Int
     private let heads: Int
     private let classes: Int
+    /// The session runs ``GrooveModel/antKernels``: the window goes in as
+    /// `image` [1, 1, mels, frames] and each output comes back [1, channels, frames, 1].
+    private let antKernels: Bool
 
     private struct Meta: Decodable {
         struct Audio: Decodable { let sample_rate: Int }
@@ -32,15 +36,12 @@ final class Model: @unchecked Sendable {
         }
         struct Windows: Decodable { let frames: Int; let context: Int }
         struct Outputs: Decodable { let events: [String]; let sections: Int }
-        /// What each runtime calls the tensors: Core ML takes the names given at
-        /// conversion, LiteRT its signature's. Read from the artifact so one
-        /// constant is never right on one platform and wrong on the other.
         struct IO: Decodable {
             struct Names: Decodable { let events: String; let sections: String }
             let input: String
             let outputs: Names
         }
-        struct Artifacts: Decodable { let coreml: IO; let litert: IO }
+        struct Artifacts: Decodable { let coreml: IO }
         let audio: Audio
         let frontend: FrontendMeta
         let windows: Windows
@@ -62,10 +63,16 @@ final class Model: @unchecked Sendable {
                                         logMultiplier: meta.frontend.log_multiplier),
             filterTable: assets.melFilters)
         analysis = Analysis(settings: meta.analysis, fps: meta.frontend.fps, heads: meta.outputs.events)
-        let io = ModelPlatform.current == .apple ? meta.artifacts.coreml : meta.artifacts.litert
-        input = io.input
-        eventsOutput = io.outputs.events
-        sectionsOutput = io.outputs.sections
+        antKernels = assets.antKernels
+        if antKernels {
+            // The Ant file names its tensors itself; groove_meta.json predates it.
+            (input, eventsOutput, sectionsOutput) = ("image", "events", "sections")
+        } else {
+            let io = meta.artifacts.coreml
+            input = io.input
+            eventsOutput = io.outputs.events
+            sectionsOutput = io.outputs.sections
+        }
         windowFrames = meta.windows.frames
         context = meta.windows.context
         heads = meta.outputs.events.count
@@ -95,13 +102,7 @@ final class Model: @unchecked Sendable {
             var window = [Float](repeating: 0, count: windowFrames * mels)
             let n = min(windowFrames, t - s)
             window.replaceSubrange(0..<(n * mels), with: logmel[(s * mels)..<((s + n) * mels)])
-            let out = try await session.run(
-                inputs: [input: Tensor(float32: window, shape: [1, windowFrames, mels])],
-                outputs: [eventsOutput, sectionsOutput])
-            guard out.count == 2, let ev = out[0].float32Values, let sec = out[1].float32Values,
-                  ev.count == windowFrames * heads, sec.count == windowFrames * classes else {
-                throw GrooveError.predictionFailed
-            }
+            let (ev, sec) = try await runWindow(window)
             let lo = filled
             let hi = min(t, s + windowFrames - (k < starts.count - 1 ? context : 0))
             guard hi > lo else { continue }
@@ -114,5 +115,36 @@ final class Model: @unchecked Sendable {
         }
         return Frames(events: events, sections: sections, logmel: logmel, count: t, heads: heads,
                       classes: classes, mels: mels)
+    }
+
+    /// The network on one window, `window` [windowFrames, mels], to its `events` [windowFrames, heads] and `sections`
+    /// [windowFrames, classes], whichever runtime runs it.
+    func runWindow(_ window: [Float]) async throws -> (events: [Float], sections: [Float]) {
+        let mels = frontend.geometry.mels
+        guard window.count == windowFrames * mels else { throw GrooveError.predictionFailed }
+        let tensor = antKernels
+            ? Tensor(float32: Self.transpose(window, rows: windowFrames, columns: mels), shape: [1, 1, mels, windowFrames])
+            : Tensor(float32: window, shape: [1, windowFrames, mels])
+        let out = try await session.run(inputs: [input: tensor], outputs: [eventsOutput, sectionsOutput])
+        guard out.count == 2, var ev = out[0].float32Values, var sec = out[1].float32Values,
+              ev.count == windowFrames * heads, sec.count == windowFrames * classes else {
+            throw GrooveError.predictionFailed
+        }
+        if antKernels {
+            // [channels, frames] -> [frames, channels], and a value that isn't finite is the kernels' fault.
+            guard ev.allSatisfy(\.isFinite), sec.allSatisfy(\.isFinite) else {
+                throw GrooveError.unsupported("the Ant Kernels computed an output that isn't finite")
+            }
+            ev = Self.transpose(ev, rows: heads, columns: windowFrames)
+            sec = Self.transpose(sec, rows: classes, columns: windowFrames)
+        }
+        return (ev, sec)
+    }
+
+    /// `values` [rows, columns] as [columns, rows]; the callers check the count.
+    static func transpose(_ values: [Float], rows: Int, columns: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: rows * columns)
+        for r in 0..<rows { for c in 0..<columns { out[c * rows + r] = values[r * columns + c] } }
+        return out
     }
 }

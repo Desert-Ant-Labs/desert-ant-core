@@ -1,4 +1,4 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -28,7 +28,7 @@ struct Configuration: Decodable, Sendable {
     let vocabSize: Int
     let blankIdx: Int
     let durations: [Int]
-    let decodeWidth: Int
+    private(set) var decodeWidth: Int
 
     enum CodingKeys: String, CodingKey {
         case sampleRate = "sample_rate"
@@ -48,6 +48,14 @@ struct Configuration: Decodable, Sendable {
         case blankIdx = "blank_idx"
         case durations
         case decodeWidth = "decode_width"
+    }
+
+    /// The same geometry for a decode step that reads `width` encoder frames a step: `meta.json` describes Core ML's
+    /// step, and the Ant Kernels' file decodes one frame a step.
+    func decoding(width: Int) -> Configuration {
+        var c = self
+        c.decodeWidth = width
+        return c
     }
 
     /// Seconds of audio per encoder frame: the resolution of every word time.

@@ -174,9 +174,12 @@ public actor LiveTranscriber {
         // The pass re-read audio behind `committedEnd` for context; the
         // words it produced there are already committed, in whatever form an
         // earlier pass agreed on. Half the tolerance so a committed word's
-        // wobbled re-reading is dropped rather than re-emitted.
+        // wobbled re-reading is dropped rather than re-emitted, and its middle
+        // past the committed end, since a word shorter than half the tolerance
+        // re-read in place also starts within it.
         let fresh = words.filter {
             $0.start >= committedEnd - configuration.agreementTolerance / 2
+                && ($0.start + $0.end) / 2 >= committedEnd
         }
 
         if final {

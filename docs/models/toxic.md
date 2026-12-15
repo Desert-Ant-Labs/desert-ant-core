@@ -9,7 +9,7 @@ On-device hate-speech triage in 35 languages.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 35 |
-| **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/toxic/tree/v0.2.2) |
+| **Weights** | [v0.2.3](https://huggingface.co/desert-ant-labs/toxic/tree/v0.2.3) |
 | **Demo** | https://desertant.com/models/toxic/ |
 | **Status** | Beta |
 <!-- model:end -->
@@ -22,7 +22,7 @@ Toxic flags hateful, abusive and threatening text on device, in 35 languages, so
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Toxic` product to your target.
@@ -30,15 +30,14 @@ Then add the `Toxic` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:toxic")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/toxic @litertjs/core   # browser
-npm i @desert-ant-labs/toxic                  # Node, prebuilt native core
+npm i @desert-ant-labs/toxic
 ```
 <!-- model-install:end -->
 
@@ -71,6 +70,8 @@ Toxic(context).use { toxic ->
 ```
 
 ### JavaScript
+
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
 import { Toxic } from "@desert-ant-labs/toxic";         // browser
@@ -112,11 +113,12 @@ The SDK downloads the weights from Hugging Face on first use and caches them. Se
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `coreml-mixed/toxic.mlmodelc` | Compiled Core ML, the layers 8-bit | 43MB | The graph on Apple platforms, every op on the Neural Engine (used by the Swift SDK) |
-| `litert-mixed/toxic.tflite` | LiteRT, the layers 8-bit | 44MB | The graph on Android, Linux, Windows, Node, and the web (downloaded on demand by the Kotlin and JavaScript SDKs) |
-| `coreml-mixed/toxic_meta.json`, `litert-mixed/toxic_meta.json` | JSON | 2KB | The graph's input and output names, the heads in output order, the table's and the tokenizer's shapes, the default thresholds |
-| `toxic_table.bin` | The embedding table as the SDK reads it, 4-bit | 50MB | The rows the SDK looks a text's tokens up in and feeds the graph, shared by both runtimes |
+| `ant/toxic.antk` | Ant Kernels, the table 4-bit, the layers 8-bit | 95MB | The embedding table and graph for all platforms |
+| `toxic_meta.json` | JSON | 2KB | The graph's input and output names, the heads in output order, the table's and the tokenizer's shapes, the default thresholds. The Ant Kernels read `toxic_meta.json` |
+| `toxic_table.bin` | The embedding table as the SDK reads it, 4-bit | 50MB | The rows the SDK looks a text's tokens up in and feeds the Core ML graph. `ant/toxic.antk` holds the same rows |
 | `toxic_tokenizer.bin` | The tokenizer as the SDK reads it | 9.4MB | The pieces, the merges and the added tokens of the encoder's tokenizer, shared by both runtimes |
+
+On Apple platforms the Swift SDK builds the Core ML graph and writes `toxic_table.bin` from `ant/toxic.antk`. It also downloads `toxic_meta.json` and `toxic_tokenizer.bin`.
 
 ## Results
 
@@ -157,6 +159,8 @@ Toxic scores a short message in 2.0ms on an iPhone 16 Pro and in 17ms on a Galax
 | Galaxy S26, Exynos 2600 | LiteRT, CPU | 17ms |
 | Windows, AMD Ryzen AI 300 | LiteRT, CPU | 20ms |
 | Windows, Intel Core Ultra 200V | LiteRT, CPU | 47ms |
+
+The LiteRT rows measure the previous export. On those devices, the SDK runs `ant/toxic.antk` instead.
 
 ## Limitations
 

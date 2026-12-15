@@ -8,7 +8,7 @@ On-device photo understanding: scenes, quality, faces, people, pets, crops and s
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
-| **Weights** | [v1.1.0](https://huggingface.co/desert-ant-labs/eye/tree/v1.1.0) |
+| **Weights** | [v1.2.0](https://huggingface.co/desert-ant-labs/eye/tree/v1.2.0) |
 | **Demo** | https://desertant.com/models/eye/ |
 | **Status** | Beta |
 <!-- model:end -->
@@ -21,7 +21,7 @@ Eye tags photos on device so apps can find and filter them: what a photo is (scr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Eye` product to your target.
@@ -29,15 +29,14 @@ Then add the `Eye` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:eye")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/eye @litertjs/core   # browser
-npm i @desert-ant-labs/eye                  # Node, prebuilt native core
+npm i @desert-ant-labs/eye
 ```
 <!-- model-install:end -->
 
@@ -69,7 +68,7 @@ let groups = Eye.duplicates(in: library, dates: captureTimes)   // [[Int]], best
 let keeper = Eye.best(of: burst)
 ```
 
-The SDK decodes files and `Data` upright, following their EXIF orientation. A `UIImage` keeps its orientation and full pixel resolution. Canceling the calling task stops the analysis and throws `CancellationError`.
+The SDK decodes files and `Data` upright, following their EXIF orientation. A `UIImage` keeps its orientation and its pixel resolution. Canceling the calling task stops the analysis and throws `CancellationError`.
 
 On Linux and Windows, pass decoded pixels:
 
@@ -91,7 +90,11 @@ Eye(context).use { eye ->
 }
 ```
 
+Every SDK reads pixels the same way, so a photo reaches the model as the same bytes on every platform. Alpha is ignored: a transparent pixel counts as the color stored under it, as Pillow reads it in the pipelines behind the model's results. An image of more than 2^25 pixels (33.5 million, such as 8192 x 4096) is reduced to that many as it decodes, keeping its aspect ratio, so a huge file never costs its full size in memory. On Android, decode with `inPremultiplied = false` to keep the color under transparent pixels; a premultiplied `Bitmap` has none left there.
+
 ### JavaScript
+
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
 import { Eye, Tag } from "@desert-ant-labs/eye";         // browser
@@ -103,7 +106,7 @@ const groups = Eye.duplicates(library, { dates });
 eye.dispose();
 ```
 
-In the browser, `image` can be anything `createImageBitmap` accepts (an `<img>`, a canvas, a `Blob`, an `ImageBitmap`) or an `ImageData`. In Node, pass decoded, upright pixels as `{ data, width, height }` with RGB or RGBA bytes, for example from `sharp(file).rotate().raw().toBuffer({ resolveWithObject: true })`. The browser build runs the model on the GPU through WebGPU when the browser has it, and on the CPU through WebAssembly otherwise; pass `accelerator: "wasm"` or `"webgpu"` to `Eye.load` to choose.
+In the browser, `analyze` takes anything `createImageBitmap` accepts, or an `ImageData`. In Node, pass decoded, upright pixels as `{ data, width, height }` with RGB or RGBA bytes, for example from `sharp(file).rotate().raw().toBuffer({ resolveWithObject: true })`.
 
 ### Tags
 
@@ -137,7 +140,7 @@ The constants (`Tag.dog`, `Tags.DOG` in Kotlin, `Tag.dog` in JavaScript) cover e
 
 Eye finds faces with [Face](face.md)'s detector and downloads it from Face's repo, so an app that uses Eye and Face downloads it once. Each face's box, landmarks and detection confidence are the ones Face's `FaceDetector` reports, as `face.detection`.
 
-To also get each face's faceprint, create the eye with `faceprints`. Eye then also downloads Face's embedder (18 MB on Apple platforms, 37 MB elsewhere), and every face carries the same `Faceprint` Face makes:
+Set `faceprints` to get a `Faceprint` for each face. Eye also downloads the 9.6MB embedder that Face uses.
 
 ```swift
 let eye = Eye(faceprints: true)                  // Kotlin: Eye(context, faceprints = true); JS: Eye.load({ faceprints: true })
@@ -167,21 +170,20 @@ Everything except `details` serializes to the same JSON in every SDK (`Codable` 
 
 ### Loading the model
 
-The SDK downloads the weights from Hugging Face on first use and caches them, with Face's detector from Face's repo. In the browser, a `modelBaseUrl` serves `eye.tflite`, `eye_meta.json` and `face_detect.tflite`, and `face.tflite` for faceprints. See [model downloads and caching](../../README.md#model-downloads-and-caching).
+The SDK downloads the weights from Hugging Face on first use and caches them, with Face's detector from Face's repo. See [model downloads and caching](../../README.md#model-downloads-and-caching).
 
 ## Files
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `eye.mlmodelc` | Compiled Core ML, one function per part | 48MB | Ready to load on Apple platforms (used by the Swift SDK), every function on the Neural Engine |
-| `eye.tflite` | LiteRT / TFLite (int8 weights), one signature per function | 64MB | Runs on Android, Linux, Windows, Node, and the web (downloaded on demand by the Kotlin and JavaScript SDKs) |
+| `ant/eye.antk` | Ant Kernels (int8 weights, f16 where accuracy needs them), every function | 77MB | Runs on Android, Linux, Windows and the browser on arm64 and x86_64, and in Node on Linux, with nothing standing in for it: the SDK checks the file's SHA-256 |
 | `eye_meta.json` | JSON | 281KB | Inputs, outputs, the constants the SDK decodes outputs with, and the tags' calibration curves and rules |
 
-Eye also downloads Face's detector, `face_detect.mlmodelc` (7.6 MB) or `face_detect.tflite` (15 MB), from [Face](face.md)'s repo.
+Eye also downloads `ant/face_detect.antk` (7.6MB) from [Face](face.md). On Apple platforms the Swift SDK builds the Eye and Face programs from the `.antk` files. On Macs with a Neural Engine, the SDK prefers it for the Eye program it builds.
 
 ## Functions
 
-Both files hold the same functions under the same names. Every input is RGB (or gray for sharpness) in `0...1`, shape `(1, C, H, W)`: float16 for Core ML, float32 for LiteRT. `eye_meta.json` has the exact preparation and how to decode each output.
+The Core ML package exposes both `photo_peak` and `photo`. The SDK uses `photo_peak`. Every input is RGB (or gray for sharpness) in `0...1`, shape `(1, C, H, W)`, with float16 for Core ML and float32 for the Ant Kernels. `eye_meta.json` has the exact preparation and how to decode each output.
 
 | Function | Input | Outputs |
 |---|---|---|
@@ -199,7 +201,7 @@ Every tag has a confidence calibrated so 0.5 is the recommended cutoff and 0.9 a
 
 On the same test sets, through the same scoring code:
 
-| Test set | Metric | `eye.mlmodelc` | `eye.tflite` (CPU) |
+| Test set | Metric | Core ML | `eye.tflite` (CPU) |
 |---|---|---:|---:|
 | KonIQ-10k | aesthetic SRCC | 0.6288 | 0.6291 |
 | COCO val2017 | person AP50 | 0.3814 | 0.3837 |
@@ -221,9 +223,10 @@ One photo, `photo_peak`, on a Mac with an Apple M6:
 | LiteRT, CPU, 4 threads | 49 |
 | LiteRT.js, wasm with threads, in Chrome | 176 |
 
+The LiteRT and LiteRT.js rows time `eye.tflite`. Outside Apple platforms, including the browser, the SDK runs `ant/eye.antk` instead.
+
 ## Limitations
 
-- `eye.tflite` is not yet measured on Android devices.
 - Face analysis describes a face. It doesn't identify who someone is.
 - Eye is trained on photos. Scores for illustrations, screenshots and heavily edited images are less reliable.
 

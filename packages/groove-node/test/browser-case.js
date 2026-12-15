@@ -1,12 +1,11 @@
 // Groove's case for the browser inference harness (js/test/browser/run.mjs).
-//
-// `run` executes inside headless Chromium against the real browser entry: the
-// Swift -> WebAssembly core plus LiteRT.js on groove.tflite, with the model
-// downloaded from Hugging Face as a consumer's first page load does. It must
-// return something structured-cloneable. `check` then runs in Node.
+const noLiteRt = () => performance.getEntriesByType("resource").map((e) => e.name)
+  .filter((u) => /\.tflite(\?|$)|litert.*\.wasm(\?|$)/i.test(u));
 
-export async function run({ Groove, SAMPLE_RATE }, { litert, litertWasmDir }) {
-  const groove = await Groove.load({ litert, litertWasmDir });
+export async function run({ Groove, SAMPLE_RATE }) {
+  const t0 = performance.now();
+  const groove = await Groove.load();
+  const loadMs = Math.round(performance.now() - t0);
   try {
     // A click track at 120 BPM with an accent on every fourth beat, 20 s.
     const seconds = 20;
@@ -19,8 +18,12 @@ export async function run({ Groove, SAMPLE_RATE }, { litert, litertWasmDir }) {
         samples[start + n] += gain * Math.exp(-n / 60) * Math.sin(2 * Math.PI * (k % 4 === 0 ? 1600 : 1000) * n / SAMPLE_RATE);
       }
     }
+    const t1 = performance.now();
     const song = await groove.analyze(samples, SAMPLE_RATE);
+    const inferMs = Math.round(performance.now() - t1);
     return {
+      loadMs,
+      inferMs,
       duration: song.duration,
       tempo: song.tempo,
       beats: song.beats.length,
@@ -29,6 +32,7 @@ export async function run({ Groove, SAMPLE_RATE }, { litert, litertWasmDir }) {
         && Math.abs(song.sections[song.sections.length - 1].end - song.duration) < 0.05,
       phase: song.position(10.25).phase,
       energy: song.energy.value(10, "overall"),
+      fetchedLiteRt: noLiteRt(),
     };
   } finally {
     groove.dispose();
@@ -36,6 +40,7 @@ export async function run({ Groove, SAMPLE_RATE }, { litert, litertWasmDir }) {
 }
 
 export function check(result) {
+  if (result.fetchedLiteRt.length) throw new Error(`fetched LiteRT: ${result.fetchedLiteRt.join(", ")}`);
   if (Math.abs(result.duration - 20) > 0.05) throw new Error(`duration ${result.duration}, expected 20`);
   if (Math.abs(result.tempo - 120) > 3) throw new Error(`tempo ${result.tempo}, expected 120`);
   if (result.beats < 30) throw new Error(`${result.beats} beats, expected about 40`);

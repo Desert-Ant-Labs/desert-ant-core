@@ -1,5 +1,6 @@
 package ai.desertant.groove
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 import org.json.JSONArray
@@ -185,12 +186,15 @@ class GrooveException(message: String) : Exception(message)
  * @param directory the folder for the model files. If the folder already holds
  *   the files, Groove runs offline. Otherwise the SDK downloads them into the
  *   folder. Without a directory, the SDK uses the app cache.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
-class Groove(
+class Groove @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::GrooveException, GrooveNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::GrooveException, GrooveNative, null, computeUnits)
 
     companion object
 

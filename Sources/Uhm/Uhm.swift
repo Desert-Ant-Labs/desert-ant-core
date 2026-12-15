@@ -161,9 +161,8 @@ public final class Uhm: @unchecked Sendable {
         public let audioDuration: Double
         /// Per-phase breakdown of the `analyze(...)` call this `Result` came from.
         public let phaseTimings: PhaseTimings
-        /// Which runtime ran the detector: Core AI on iOS 27 and macOS 27 when
-        /// the asset loaded, Core ML otherwise. Nil when the bindings supplied
-        /// the session.
+        /// Core ML on Apple platforms and the Ant Kernels elsewhere. An app can also supply
+        /// a local model. The value is nil when the app supplies a session.
         public let modelRuntime: ModelRuntime?
 
         /// Creates a result. You normally receive this from `analyze(...)`.
@@ -197,18 +196,20 @@ public final class Uhm: @unchecked Sendable {
     /// To fetch it ahead of time (e.g. at app launch), call
     /// `download(progress:)`.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
+    /// For offline use, pass a `directory` containing the model files.
+    /// On Apple platforms, use a writable folder so the SDK can save the
+    /// Core ML program there.
     ///
     /// - Parameters:
     ///   - directory: An explicit model home (adopt files there, else download
     ///     into it), or `nil` for the managed cache.
     ///   - quality: Which model tier to load. Default `.auto` (see ``Quality``).
-    ///   - computeUnits: Core ML compute-unit policy. Default
-    ///     `.cpuAndNeuralEngine`.
+    ///   - computeUnits: The hardware Uhm may run on (see ``ComputeUnits``).
+    ///     On Apple platforms, the detector defaults to `.cpuAndNPU` and the
+    ///     optional type labeler to Core ML's `.all`. If either program fails
+    ///     to open with its default settings, Uhm retries that program on the CPU.
     ///
-    /// The default asks for the Neural Engine rather than `.all` because every
+    /// The policy asks for the Neural Engine rather than `.all` because every
     /// operation in `uhm.mlmodelc` has an ANE path. `.all` lets Core ML's cost
     /// model choose per chip, and on a part with a large GPU it splits the graph
     /// and the transfers cost more than the split saves. Realtime factor over 5
@@ -216,7 +217,7 @@ public final class Uhm: @unchecked Sendable {
     /// the engine against 450x with `.all`. Asking for the engine also keeps the
     /// placement the same on a phone as on the desk it was measured on.
     public convenience init(directory: String? = nil, quality: Quality = .auto,
-                            computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+                            computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, quality: quality,
                   computeUnits: computeUnits)
     }
@@ -226,19 +227,23 @@ public final class Uhm: @unchecked Sendable {
     /// so the public `init(directory:...)` passes `nil`.
     @_spi(UhmBindings)
     public init(directory: String?, cacheRoot: String?, quality: Quality = .auto,
-                computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+                computeUnits: ComputeUnits? = nil) {
         // A tier is its own slice of the model repo, so the loader resolves
         // that distribution rather than the catalog entry's default one.
         let resolved = quality.resolved
         resolvedQuality = resolved
-        // On iOS 27 and macOS 27 the Core AI asset is preferred. When it is not
-        // in `directory` or fails to load, `LoadedModel` builds the Core ML one,
-        // and hands over the platform-default distribution to say so.
+        #if os(WASI)
+        // Nothing to download and no session to open: ant-web builds the
+        // browser's Uhm from the files it fetches.
+        model = LoadedModel(resolve: { throw UhmError.unsupported(UhmModel.webUnsupported) },
+                            isAvailable: { false }) { _, _ in throw UhmError.unsupported(UhmModel.webUnsupported) }
+        #else
         model = LoadedModel(resolved.distribution,
                             directory: directory, cacheRoot: cacheRoot) { files, distribution in
             try await .uhm(files: files, quality: resolved, runtime: distribution.runtime(of: files),
                            computeUnits: computeUnits)
         }
+        #endif
     }
 
     /// Creates a detector from explicitly provided assets (the bindings and
@@ -254,7 +259,7 @@ public final class Uhm: @unchecked Sendable {
     /// ship its own variant. For tests and custom deployments; apps point
     /// `directory` at their files instead. The tier is read off the file name
     /// when it matches a published one (`uhm.*`).
-    public init(modelPath: String, computeUnits: ComputeUnits = .cpuAndNeuralEngine) throws {
+    public init(modelPath: String, computeUnits: ComputeUnits = .all) throws {
         let assets = try ModelAssets(modelPath: modelPath, computeUnits: computeUnits)
         resolvedQuality = Quality.inferred(fromPath: modelPath)
         model = LoadedModel { assets }
@@ -446,7 +451,8 @@ public final class Uhm: @unchecked Sendable {
     private func labelDetections(_ detections: [Detection], samples: [Float], assets: ModelAssets) async throws -> [Detection] {
         guard !detections.isEmpty,
               let labelerPath = assets.labelerModelPath,
-              let labeler = try? FillerTypeClassifier(modelURL: URL(fileURLWithPath: labelerPath))
+              let labeler = try? FillerTypeClassifier(modelURL: URL(fileURLWithPath: labelerPath),
+                                                      units: assets.units)
         else { return detections }
         let window = Self.sampleRate  // 1 s clip centered on each detection
         // Clips are independent, and worth spreading even though each is small:
@@ -506,9 +512,13 @@ public enum UhmError: MessageError, Sendable {
     case inferenceFailed(String)
     /// A model resource could not be found.
     case modelMissing(String)
+    /// This device can't run the model: the Ant Kernels' file didn't load, or
+    /// the CPU failed the kernels' self-test. Nothing else stands in.
+    case unsupported(String)
 
     public var message: String {
         switch self {
+        case .unsupported(let detail): "Uhm can't run on this device: \(detail)"
         case .inferenceFailed(let detail): "On-device filler detection failed: \(detail)."
         case .modelMissing(let name): "A Uhm model resource was not found: \(name)."
         }
@@ -517,12 +527,12 @@ public enum UhmError: MessageError, Sendable {
 
 #if os(WASI)
 public extension Uhm {
-    /// Build from a JS host inference session (the wasm entry point). The host
-    /// (supplied to the module at instantiation) must have compiled the model
-    /// first.
+    /// The wasm entry point of a core built without the Ant Kernels, which has
+    /// no Uhm runtime, so this throws ``UhmError/unsupported(_:)`` without
+    /// asking the host for a session.
     @_spi(UhmBindings)
     convenience init() throws {
-        self.init(assets: ModelAssets(session: try inferenceSession(sdk: UhmModel.sdkInfo)))
+        throw UhmError.unsupported(UhmModel.webUnsupported)
     }
 }
 #endif

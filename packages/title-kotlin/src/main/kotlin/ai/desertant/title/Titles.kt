@@ -1,8 +1,10 @@
 package ai.desertant.title
 
 import android.content.Context
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
+import ai.desertant.core.ModelFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -25,16 +27,30 @@ data class Card(val title: String, val description: String) {
 }
 
 /** Thrown when Title cannot be loaded or run. */
-class TitleException(message: String) : Exception(message)
+open class TitleException(message: String) : Exception(message)
+
+/** Title can't run on this device: the Ant Kernels, its only runtime here, fail their self-test or can't load its file. */
+class TitleUnsupportedException(message: String) : TitleException(message)
+
+internal fun titleException(failure: ModelFailure): TitleException = when (failure.kind) {
+    ModelFailure.Kind.UNSUPPORTED -> TitleUnsupportedException(failure.message)
+    else -> TitleException(failure.message)
+}
 
 /**
  * Writes cards for passages of text. Reuse one instance to keep the model loaded.
  *
- * @param directory Optional model home containing `litert/title.litertlm`.
+ * @param directory Optional model home containing `ant/title.antk`.
  * If the file is absent, the SDK downloads it there. The default is the app cache.
+ * @param computeUnits the hardware Title may run on. Title runs on the CPU on Android, so a GPU or NPU preference
+ * logs that it has no path and loads as [ComputeUnits.ALL].
  */
-class Titles(context: Context, directory: String? = null) : AutoCloseable {
-    private val model = LoadedModel("title", "Title", context, directory, ::TitleException, TitleNative)
+class Titles @JvmOverloads constructor(
+    context: Context,
+    directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
+) : AutoCloseable {
+    private val model = LoadedModel("title", "Title", context, directory, ::TitleException, TitleNative, ::titleException, computeUnits)
 
     /** Whether the model files are available offline. */
     fun isDownloaded(): Boolean = model.isDownloaded()

@@ -20,7 +20,9 @@ final class CoreMLSession: InferenceSession, @unchecked Sendable {
     /// a two-engine part gets both engines from one session.
     let runsConcurrently = true
 
-    private let model: MLModel
+    let model: MLModel
+    /// Reported to `InferenceContext.runRecorder` after every successful run.
+    private let placement: GraphPlacement
     private let lock = NSLock()
     /// Input arrays and the provider over them, kept so a run allocates
     /// nothing, and pooled so runs do not have to take turns.
@@ -61,6 +63,8 @@ final class CoreMLSession: InferenceSession, @unchecked Sendable {
             }
             configuration.functionName = functionName
         }
+        let file = GraphPlacement.graphName(modelPath: modelPath, modelBytes: nil)
+        placement = .coreML(graph: functionName.map { "\(file):\($0)" } ?? file)
         model = try MLModel(contentsOf: URL(fileURLWithPath: modelPath),
                             configuration: configuration)
     }
@@ -145,7 +149,7 @@ final class CoreMLSession: InferenceSession, @unchecked Sendable {
         // NSException, after about 500 runs. IOSurface memory is not in
         // phys_footprint, so the process looked flat while it leaked. The
         // Tensors returned here are copies, so nothing escapes the pool.
-        return try autoreleasepool {
+        let out = try autoreleasepool {
             try outputs.map { name in
                 guard let array = prediction.featureValue(for: name)?.multiArrayValue else {
                     throw InferenceError.runFailed("the model returned no '\(name)'")
@@ -153,6 +157,8 @@ final class CoreMLSession: InferenceSession, @unchecked Sendable {
                 return readTensor(array)
             }
         }
+        InferenceContext.runRecorder?.record(placement)
+        return out
     }
 
     /// Whether this session has learned to run one prediction at a time. Sticky:
@@ -356,10 +362,11 @@ final class CoreMLSession: InferenceSession, @unchecked Sendable {
 }
 
 extension ComputeUnits {
-    var mlComputeUnits: MLComputeUnits {
+    package var mlComputeUnits: MLComputeUnits {
         switch self {
         case .all: return .all
-        case .cpuAndNeuralEngine: return .cpuAndNeuralEngine
+        case .cpuAndNPU: return .cpuAndNeuralEngine
+        case .cpuAndGPU: return .cpuAndGPU
         case .cpuOnly: return .cpuOnly
         }
     }

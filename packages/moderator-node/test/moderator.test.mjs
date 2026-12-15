@@ -2,9 +2,11 @@
 // core (the `@desert-ant-labs/moderator/native` entry, i.e. node.js). The
 // default browser entry is exercised by browser-case.js in headless Chromium.
 //
-// Expected scores are the reference goldens the Swift suite checks
-// (Tests/ModeratorTests/Resources/moderator_golden.json), so the three SDKs are
-// held to the same numbers. The model is adopted from test/fixtures/model when
+// Expected scores are the goldens the Swift suite checks
+// (Tests/ModeratorTests/Resources/moderator_golden.json), picked the same way:
+// by the graph the call actually ran, as DesertAnt.recentRuns reports it. Core
+// ML is held to the fp32 reference, LiteRT to its file's outputs, and the Ant
+// Kernels to their lane's. So the three SDKs are held to the same numbers. The model is adopted from test/fixtures/model when
 // present (hermetic), else downloaded from the Hub at the pinned revision.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,15 +15,41 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { Moderator } from "../node.js";
+import { DesertAnt, Moderator } from "../node.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RESOURCES = path.resolve(HERE, "../../../Tests/ModeratorTests/Resources");
 const FIXTURE_DIR = path.join(HERE, "fixtures", "model");
 const golden = JSON.parse(fs.readFileSync(path.join(RESOURCES, "moderator_golden.json"), "utf8"));
-// Node loads moderator.tflite, so it compares against the LiteRT file's own outputs when the golden has them.
-const expected = golden.litert ?? golden;
-const TOLERANCE = 0.02;
+
+/** How far one Ant Kernels lane's scores move across devices and toolchains, as in the Swift suite. */
+const ANT_TOLERANCE = 1.2e-7;
+
+/** The kernel lane this CPU runs, as the Swift suite names it. */
+function antLane() {
+  if (process.arch !== "arm64") return "dotprod"; // x86 lanes give the dot product lane's bits
+  if (process.platform === "darwin") return "dotprod"; // Apple cores run the dot product lane
+  let features = [];
+  try {
+    const line = fs.readFileSync("/proc/cpuinfo", "utf8").split("\n").find((l) => l.startsWith("Features"));
+    features = (line ?? "").split(":")[1]?.trim().split(/\s+/) ?? [];
+  } catch {}
+  return features.includes("i8mm") ? "i8mm" : features.includes("asimddp") ? "dotprod" : "neon";
+}
+
+/**
+ * The goldens and tolerance for the file the latest call ran, from the graphs it recorded: the Ant Kernels
+ * file against its lane's outputs, LiteRT against its file's, and Core ML (or no record) against the fp32
+ * reference, which the int8 Core ML file is held to.
+ */
+function expected() {
+  const graphs = DesertAnt.recentRuns("moderator").at(-1)?.graphs.map((g) => g.graph) ?? [];
+  if (golden.antKernels && graphs.some((g) => g.endsWith(".antk"))) {
+    return { outputs: golden.antKernels[antLane()], tolerance: ANT_TOLERANCE };
+  }
+  if (golden.litert && graphs.some((g) => g.endsWith(".tflite"))) return { outputs: golden.litert, tolerance: 0.02 };
+  return { outputs: golden, tolerance: 0.02 };
+}
 
 /** Deterministic RGB test pattern; same formula as the Swift suite and the golden script. */
 function synthetic(width, height) {
@@ -70,9 +98,11 @@ function decodePng(file) {
   return { data: rgb, width, height };
 }
 
-function assertClose(got, want) {
+function assertClose(got, pick) {
+  const { outputs, tolerance } = expected();
+  const want = pick(outputs);
   for (const k of ["nipples", "genitals", "buttocks", "nude", "sexAct"]) {
-    assert.ok(Math.abs(got[k] - want[k]) < TOLERANCE, `${k}: got ${got[k]}, want ${want[k]}`);
+    assert.ok(Math.abs(got[k] - want[k]) <= tolerance, `${k}: got ${got[k]}, want ${want[k]}`);
   }
 }
 
@@ -89,16 +119,27 @@ for (const quality of ["fast", "balanced", "accurate"]) {
   test(`synthetic image matches the reference (${quality})`, modelOpts, async () => {
     const { width, height } = golden.synthetic;
     const result = await moderator.analyze(synthetic(width, height), { quality });
-    assertClose(result.regions, expected.synthetic[quality]);
+    assertClose(result.regions, (o) => o.synthetic[quality]);
   });
 
   test(`swimwear fixture is safe (${quality})`, modelOpts, async () => {
     const result = await moderator.analyze(decodePng(path.join(RESOURCES, golden.sfw.file)), { quality });
-    assertClose(result.regions, expected.sfw[quality]);
+    assertClose(result.regions, (o) => o.sfw[quality]);
     assert.equal(result.isNSFW, false);
     assert.ok(result.score < 0.2, `score ${result.score}`);
   });
 }
+
+test("each call records the graph it ran", modelOpts, async () => {
+  DesertAnt.clearRecentRuns();
+  await moderator.analyze(synthetic(64, 48));
+  const runs = DesertAnt.recentRuns("moderator");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].succeeded, true);
+  const graphs = runs[0].graphs.map((g) => g.graph);
+  assert.ok(graphs.some((g) => /\.(antk|tflite|mlmodelc|aimodel)(:|$)/.test(g)), `graphs ${graphs}`);
+  assert.deepEqual(DesertAnt.recentRuns("someone-else"), []);
+});
 
 test("RGBA input scores like RGB", modelOpts, async () => {
   const { data, width, height } = synthetic(97, 61);

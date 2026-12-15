@@ -2,49 +2,31 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PlatformSupport
 
 // Apple-only ergonomics: analyze a `CGImage`, an image file, or encoded image
 // data directly. Every path ends in `ImagePixels`, so the crops and scores are
 // the ones every other platform computes.
 
 public extension ImagePixels {
-    /// The image's pixels as sRGB RGBA8. Alpha is dropped by the model.
+    /// The image's pixels as sRGB RGBA8, reduced to 2^25 pixels (keeping its aspect) when larger. Alpha is
+    /// ignored: color is read straight, as stored, as the models were trained.
     init(_ image: CGImage) throws {
-        let width = image.width, height = image.height
-        guard width > 0, height > 0,
-              let space = CGColorSpace(name: CGColorSpace.sRGB) else { throw ModeratorError.invalidImage }
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
-            guard let context = CGContext(
-                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                bytesPerRow: width * 4, space: space,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { throw ModeratorError.invalidImage }
-        try self.init(width: width, height: height, rgba: bytes)
+        guard let decoded = ImageDecoding.rgba(image) else { throw ModeratorError.invalidImage }
+        try self.init(width: decoded.width, height: decoded.height, rgba: decoded.bytes)
     }
 
-    /// Decode an image file (JPEG, PNG, HEIC, ...), upright per its EXIF orientation.
+    /// Decode an image file (JPEG, PNG, HEIC, ...), upright per its EXIF orientation, reduced to 2^25 pixels when larger.
     init(contentsOf url: URL) throws {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw ModeratorError.invalidImage }
-        try self.init(source)
+        // Read, not mapped: a mapped file that shrinks while it is read faults the process.
+        guard let data = try? Data(contentsOf: url) else { throw ModeratorError.invalidImage }
+        try self.init(data: data)
     }
 
-    /// Decode encoded image data (JPEG, PNG, HEIC, ...), upright per its EXIF orientation.
+    /// Decode encoded image data (JPEG, PNG, HEIC, ...), upright per its EXIF orientation, reduced to 2^25 pixels when larger.
     init(data: Data) throws {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw ModeratorError.invalidImage }
-        try self.init(source)
-    }
-
-    private init(_ source: CGImageSource) throws {
-        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        guard let image = CGImageSourceCreateImageAtIndex(
-            source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else { throw ModeratorError.invalidImage }
-        self = try ImagePixels(image).oriented(exif: orientation)
+        guard let decoded = ImageDecoding.decode(data) else { throw ModeratorError.invalidImage }
+        self = try ImagePixels(width: decoded.width, height: decoded.height, rgba: decoded.bytes).oriented(exif: decoded.orientation)
     }
 }
 
@@ -52,7 +34,7 @@ public extension ImagePixels {
 import UIKit
 
 public extension ImagePixels {
-    /// A `UIImage`'s pixels at full resolution, upright per `imageOrientation`.
+    /// A `UIImage`'s pixels at full resolution up to 2^25 pixels, upright per `imageOrientation`.
     init(_ image: UIImage) throws {
         if image.imageOrientation == .up, let cgImage = image.cgImage {
             try self.init(cgImage)
@@ -61,7 +43,10 @@ public extension ImagePixels {
         // Renders at the image's own scale, so @2x/@3x and oriented images keep
         // every pixel; also covers CIImage-backed images, which have no cgImage.
         let format = UIGraphicsImageRendererFormat.default()
-        format.scale = image.scale
+        // Rendered no larger than the decode limit: the renderer allocates its whole canvas.
+        let points = Double(image.size.width) * Double(image.size.height)
+        let fit = points > 0 ? (Double(ImageDecoding.maxPixels) / points).squareRoot() : image.scale
+        format.scale = min(image.scale, fit)
         format.preferredRange = .standard  // 8-bit sRGB, not the device's extended range
         let rendered = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: image.size))
@@ -72,7 +57,7 @@ public extension ImagePixels {
 }
 
 public extension Moderator {
-    /// Score a `UIImage` (orientation applied, full resolution).
+    /// Score a `UIImage` (orientation applied, full resolution up to 2^25 pixels).
     func analyze(_ image: UIImage, options: Options = .init()) async throws -> Moderation {
         try await analyze(ImagePixels(image), options: options)
     }
@@ -88,7 +73,9 @@ public extension ImagePixels {
         let best = image.representations.max { $0.pixelsWide * $0.pixelsHigh < $1.pixelsWide * $1.pixelsHigh }
         var rect = CGRect(origin: .zero, size: image.size)
         if let best, best.pixelsWide > 0, best.pixelsHigh > 0 {
-            rect.size = CGSize(width: best.pixelsWide, height: best.pixelsHigh)
+            // No larger than the decode limit, so AppKit never renders the whole of a huge representation.
+            let fit = ImageDecoding.boundedSize(width: best.pixelsWide, height: best.pixelsHigh)
+            rect.size = CGSize(width: fit.width, height: fit.height)
         }
         guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
             throw ModeratorError.invalidImage

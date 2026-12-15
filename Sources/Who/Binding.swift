@@ -8,9 +8,9 @@
 // loads the model. A host binding must construct lazily (no work until the
 // first run), so the bound object is a thin shell around it.
 
-#if canImport(CoreML) || canImport(CLiteRt) || os(WASI)
 import DesertAnt
-#if os(Android)
+import NativeBindings
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -22,12 +22,14 @@ import Foundation
 public final class WhoBound: BoundModel, @unchecked Sendable {
     private let directory: String?
     private let cacheRoot: String?
+    private let computeUnits: ComputeUnits
     /// Created on the first use and reused; the model serializes its own runs.
     private var who: Who?
 
-    init(cacheRoot: String?, directory: String?) {
+    init(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits = .all) {
         self.cacheRoot = cacheRoot
         self.directory = directory
+        self.computeUnits = computeUnits
     }
 
     /// A bound instance around a model built from supplied assets, for a host that resolved the files itself.
@@ -35,6 +37,7 @@ public final class WhoBound: BoundModel, @unchecked Sendable {
     public init(_ who: Who) {
         cacheRoot = nil
         directory = nil
+        computeUnits = .all
         self.who = who
     }
 
@@ -86,18 +89,30 @@ public final class WhoBound: BoundModel, @unchecked Sendable {
 
     private func instance() throws -> Who {
         if let who { return who }
-        let made = Who(directory: directory, cacheRoot: cacheRoot)
+        let made = Who(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
         who = made
         return made
+    }
+
+    /// The Ant Kernels' two refusals get their own kinds; every other error keeps the generic mapping.
+    public func failure(for error: any Error) -> ModelFailure? {
+        switch error as? WhoError {
+        case .needsNewerSDK(let message)?: ModelFailure(.invalidModel, message)
+        case .unsupported(let why)?: ModelFailure(.unsupported, WhoError.unsupported(why).message)
+        default: nil
+        }
     }
 }
 
 /// How the generic bindings construct Who.
-public enum WhoBinding: ModelBinding {
+public enum WhoBinding: ComputeUnitsBinding {
     public static let id = WhoModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         WhoBound(cacheRoot: cacheRoot, directory: directory)
     }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        WhoBound(cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+    }
 }
-#endif

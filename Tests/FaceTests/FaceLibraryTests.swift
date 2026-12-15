@@ -491,14 +491,24 @@ struct FaceLibraryTests {
         #expect(back.face("a")?.rejected == [old] && back.face("a")?.faceprint == lib.face("a")?.faceprint)
     }
 
+    /// Adding photos one at a time regroups the library as it grows by a quarter, never on every add: counted in
+    /// similarity products rather than seconds, so a loaded machine cannot fail it. Twice the faces cost 4 to 5 times
+    /// the pairs, where regrouping on each add would cost about 8.
     @Test mutating func aLargeLibraryStaysFast() {
-        var lib = FaceLibrary()
-        let start = Date()
-        for k in 0..<(FaceTests.scaleTestFaces / 4) { lib.add((0..<4).map { face((k * 4 + $0) % 120) }, photo: "img\(k)") }
-        lib.regroup()
-        let seconds = Date().timeIntervalSince(start)
-        print("FaceLibrary: \(FaceTests.scaleTestFaces) faces added and grouped in \(String(format: "%.1f", seconds)) s")
-        #expect(seconds < 60)
-        #expect(lib.people().count == 120)
+        func built(_ n: Int) -> (pairs: Int, people: Int) {
+            var lib = FaceLibrary()
+            let work = Cluster.Work()
+            Cluster.$work.withValue(work) {
+                for k in 0..<(n / 4) { lib.add((0..<4).map { face((k * 4 + $0) % 120) }, photo: "img\(k)") }
+                lib.regroup()
+            }
+            return (work.pairs, lib.people().count)
+        }
+        let n = 1000
+        let small = built(n), large = built(2 * n)
+        print("FaceLibrary: \(n) faces \(small.pairs) pairs, \(2 * n) faces \(large.pairs) pairs")
+        #expect(small.people == 120 && large.people == 120)
+        #expect(large.pairs <= FaceTests.groupingPairsPerSquare * 4 * n * n, "\(large.pairs) pairs for \(2 * n) faces")
+        #expect(Double(large.pairs) / Double(small.pairs) < 6, "\(small.pairs) then \(large.pairs) pairs")
     }
 }

@@ -33,14 +33,18 @@ import DesertAnt
     public var sdkVersion: String
     public var artifact: String
     public var sidecars: [String]
+    /// False for a model with no browser path (a core built without `DAL_WASM_ANT`, and no web files in its catalog):
+    /// its package throws on a browser load as unsupported before it fetches a file.
+    public var browser: Bool
 
     // Explicit and public: the generated bridge builds this from a
     // `@_transparent` function, which cannot see an internal memberwise init.
-    public init(id: String, sdkVersion: String, artifact: String, sidecars: [String]) {
+    public init(id: String, sdkVersion: String, artifact: String, sidecars: [String], browser: Bool) {
         self.id = id
         self.sdkVersion = sdkVersion
         self.artifact = artifact
         self.sidecars = sidecars
+        self.browser = browser
     }
 }
 
@@ -48,7 +52,7 @@ import DesertAnt
     let model = try installedHost().declaration
     return ModelInfo(
         id: model.id, sdkVersion: model.sdkVersion,
-        artifact: model.artifact, sidecars: model.sidecars)
+        artifact: model.artifact, sidecars: model.sidecars, browser: model.browser)
 }
 
 /// Create a model instance, lazily: no download and no model load until

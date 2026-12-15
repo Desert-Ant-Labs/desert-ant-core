@@ -1,14 +1,13 @@
-#if os(WASI)
+// Emo's browser core: emoji suggestion on the Ant Kernels' wasm build (ant/emo.antk),
+// with its meta and tokenizer sidecars beside it.
+#if os(WASI) && DAL_WASM_ANT
 import DesertAnt
 import WasmBindings
 @_spi(EmoBindings) import Emo
 
-// Emo's WebAssembly entry point. The exported surface is the shared one in
-// `WasmBindings`, with payloads from `Emo/Binding.swift`. Only the self-hosted
-// `modelBaseUrl` path is model-specific, because only Emo knows its sidecars.
 installWasmModel(
-    WasmModel(EmoModel.self, binding: EmoBinding.self) { sidecars, session in
-        guard let meta = sidecars[EmoModel.meta], let tokenizer = sidecars[EmoModel.tokenizer] else {
+    WasmModel(EmoModel.self, binding: EmoBinding.self, sidecars: EmoModel.sidecars) { files, session in
+        guard let meta = files[EmoModel.meta], let tokenizer = files[EmoModel.tokenizer] else {
             throw EmoError.modelNotFound
         }
         return Emo(assets: ModelAssets(

@@ -1,6 +1,8 @@
 package ai.desertant.core
 
 import android.content.SharedPreferences
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -24,13 +26,40 @@ class HostBridgeTest {
         val logged = mutableListOf<Triple<LogLevel, String, String>>()
         DesertAnt.logger = { level, source, message -> logged.add(Triple(level, source, message)) }
 
-        assertArrayEquals(ByteArray(0), HostBridge.httpTree(bytes("nope://tree")))
-        assertEquals(-1, HostBridge.httpDownload(bytes("nope://file"), bytes("unused")))
+        assertNull(HostBridge.httpTree(bytes("nope://tree")))
+        assertTrue(HostBridge.httpDownload(bytes("nope://file"), bytes("unused"), 30_000, -1).isNotEmpty())
 
         assertEquals(listOf(LogLevel.WARNING, LogLevel.WARNING), logged.map { it.first })
         assertEquals(listOf("http", "http"), logged.map { it.second })
         assertTrue(logged[0].third.startsWith("model file list failed: nope://tree: java.net.MalformedURLException"))
         assertTrue(logged[1].third.startsWith("model download failed: nope://file: java.net.MalformedURLException"))
+    }
+
+    /** A 404 means the repo has nothing at that revision: an empty list, which the ModelStore reports as a version
+     *  that isn't available. Any other failure is null, which it reports as a server it couldn't reach. */
+    @Test fun aMissingRevisionIsAnEmptyListAndAnyOtherFailureIsNull() {
+        val logged = mutableListOf<String>()
+        DesertAnt.logger = { _, _, message -> logged.add(message) }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/missing") { it.sendResponseHeaders(404, -1); it.close() }
+        server.createContext("/broken") { it.sendResponseHeaders(500, -1); it.close() }
+        server.createContext("/tree") {
+            val body = """[{"type":"file","path":"a.bin","size":3,"lfs":{"oid":"abc"}}]""".toByteArray()
+            it.sendResponseHeaders(200, body.size.toLong()); it.responseBody.use { o -> o.write(body) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            assertArrayEquals(ByteArray(0), HostBridge.httpTree(bytes("$base/missing")))
+            assertNull(HostBridge.httpTree(bytes("$base/broken")))
+            assertEquals("a.bin\t3\tabc\n", HostBridge.httpTree(bytes("$base/tree"))?.decodeToString())
+            server.stop(0)
+            assertNull("no server: no network", HostBridge.httpTree(bytes("$base/tree")))
+            assertEquals(3, logged.size)
+            assertTrue(logged[0], logged[0].startsWith("model file list failed: $base/missing"))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun httpFailuresRespectTheLogLevel() {

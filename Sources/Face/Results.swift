@@ -1,5 +1,5 @@
 import DesertAnt
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -27,8 +27,11 @@ public struct ImagePixels: Sendable {
     }
 
     package init(width: Int, height: Int, channels: Int, bytes: [UInt8]) throws {
-        guard width > 0, height > 0, channels == 3 || channels == 4,
-              bytes.count == width * height * channels else { throw FaceError.invalidImage }
+        // Checked products: a width and height whose byte count overflows Int is an invalid image, not a trap.
+        let (pixels, wide) = width.multipliedReportingOverflow(by: height)
+        let (count, long) = pixels.multipliedReportingOverflow(by: channels)
+        guard width > 0, height > 0, channels == 3 || channels == 4, !wide, !long,
+              bytes.count == count else { throw FaceError.invalidImage }
         self.width = width
         self.height = height
         self.channels = channels
@@ -226,12 +229,16 @@ public enum FaceError: MessageError, Sendable {
     case invalidImage
     /// On-device inference failed or returned an unexpected output.
     case predictionFailed
+    /// The model can't run on this device: where the Ant Kernels are its only runtime (``FaceModel/antKernelsTargets``), a
+    /// graph's file is missing, too new for this SDK or didn't load. The message says which.
+    case unsupported(String)
 
     public var message: String {
         switch self {
         case .resourceMissing: "A Face model resource was not found."
         case .invalidImage: "Face could not read the image."
         case .predictionFailed: "On-device face analysis failed."
+        case .unsupported(let message): message
         }
     }
 }

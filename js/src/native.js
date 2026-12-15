@@ -1,6 +1,5 @@
 // The shared server-side native loader for the model node packages: it resolves
-// the per-host prebuilt Swift core under native/<platform>-<arch>, loads the
-// LiteRT runtime first (so the core's DT_NEEDED resolves in-process), binds the
+// the per-host prebuilt Swift core under native/<platform>-<arch>, binds the
 // `dal_*` C ABI with koffi, and runs blocking calls on a libuv worker thread.
 //
 // Each package ships a model-specific native library so text models do not pull
@@ -16,7 +15,7 @@ import fs from "node:fs";
 import { FfiReader } from "./ffi.js";
 import { makeCallGroups } from "./callgroup.js";
 import { registerCore } from "./configure.js";
-import { LOG_LEVELS, hostLogLevel, hostLogHandler, registerLogInstaller } from "./log.js";
+import { LOG_LEVELS, hostDownloadLimits, hostLogLevel, hostLogHandler, registerLogInstaller } from "./log.js";
 
 const require = createRequire(import.meta.url);
 
@@ -27,9 +26,8 @@ function koffiModule() {
   return (_koffi ??= require("koffi"));
 }
 
-// LiteRT is model-agnostic. The Swift native library name is supplied by each
-// model package and all libraries expose the same ABI.
-const RUNTIME = { linux: "libLiteRt.so", darwin: "libLiteRt.dylib", win32: "libLiteRt.dll" };
+// The Swift native library name is supplied by each model package and all
+// libraries expose the same ABI.
 const coreFile = (name) => ({ linux: `lib${name}.so`, darwin: `lib${name}.dylib`, win32: `${name}.dll` });
 
 // The Linux core opens the system libcurl itself (Tools/curlcompat) rather
@@ -157,6 +155,23 @@ export function installLogging(core, koffi, platform = process.platform) {
   void platform;
 }
 
+// DesertAnt.stallSeconds and .fetchSeconds (see log.js), applied to the core at load and again whenever they change.
+// A core built before dal_set_download_limits existed downloads with its own defaults.
+export function installDownloadLimits(core) {
+  let setLimits;
+  try {
+    setLimits = core.func("int dal_set_download_limits(double, double)");
+  } catch {
+    return;
+  }
+  const apply = () => {
+    const { stallSeconds, fetchSeconds } = hostDownloadLimits();
+    setLimits(stallSeconds ?? 30, fetchSeconds ?? 1800);
+  };
+  apply();
+  registerLogInstaller(apply);
+}
+
 // A core built before dal_configure existed keeps reading DAL_API_KEY itself.
 export function installConfigure(core) {
   let configure;
@@ -213,7 +228,8 @@ export const dalSymbols = (modelId) => ({
  * @param {string[]} [o.targets] supported target keys for the error hint
  * @returns {{ lib: Record<string,any>, koffi: any, callAsync: Function,
  *   decodeResult: (ptr:any)=>FfiReader, version: string,
- *   nativeDir: ()=>string, defaultCacheRoot: ()=>string }}
+ *   nativeDir: ()=>string, defaultCacheRoot: ()=>string,
+ *   recentRuns: (modelId?:string)=>object[], clearRecentRuns: ()=>void }}
  */
 export function loadNative({ here, packageName, coreName, modelId, symbols, targets }) {
   if (!coreName) throw new Error(`${packageName}: loadNative needs the native library's coreName`);
@@ -262,17 +278,41 @@ export function loadNative({ here, packageName, coreName, modelId, symbols, targ
     const koffi = koffiModule();
     const dir = nativeDir();
     checkCpuTopology(dir);
-    // Load the LiteRT runtime first so the core's DT_NEEDED resolves in-process.
-    const runtime = RUNTIME[process.platform];
-    if (runtime && fs.existsSync(path.join(dir, runtime))) koffi.load(path.join(dir, runtime));
     const core = koffi.load(path.join(dir, CORE[process.platform] || CORE.linux));
     checkLibcurl(core, packageName);
     installLicenseVerifier(core, koffi);
     installLogging(core, koffi);
+    installDownloadLimits(core);
     installConfigure(core);
     lib = {};
     for (const [name, proto] of Object.entries(symbols)) lib[name] = core.func(proto);
+    // The run history (DesertAnt.recentRuns) is optional: a core built before it
+    // has neither symbol, and a model there just reports no runs.
+    for (const [name, proto] of Object.entries(RUN_HISTORY_SYMBOLS)) {
+      try {
+        lib[name] = core.func(proto);
+      } catch {
+        lib[name] = null;
+      }
+    }
     return lib;
+  }
+
+  // This core's recorded calls (see DesertAnt.recentRuns), oldest first.
+  function recentRuns(id) {
+    const l = loadLib();
+    if (!l.recentRuns) return [];
+    const ptr = l.recentRuns(id ?? null);
+    if (!ptr) return [];
+    try {
+      return decodeRunHistory(decodeResult(ptr));
+    } finally {
+      l.bufferFree(ptr);
+    }
+  }
+
+  function clearRecentRuns() {
+    loadLib().clearRecentRuns?.();
   }
 
   // Run a blocking native function on a libuv worker thread (koffi async) so the
@@ -315,5 +355,42 @@ export function loadNative({ here, packageName, coreName, modelId, symbols, targ
     version,
     nativeDir,
     defaultCacheRoot,
+    recentRuns,
+    clearRecentRuns,
   };
+}
+
+const RUN_HISTORY_SYMBOLS = {
+  recentRuns: "void* dal_recent_runs(const char*)",
+  clearRecentRuns: "void dal_clear_recent_runs()",
+};
+
+const PROCESSORS = [[1, "cpu"], [2, "gpu"], [4, "npu"]];
+const FALLBACKS = { 1: "virtualDevice", 2: "compileFailed", 3: "buffersUnavailable", 4: "acceleratorMissing" };
+
+/**
+ * The run history payload (`dal_recent_runs`): a count, then per call the model
+ * id and its record (format version, succeeded, wall milliseconds, graphs).
+ * Processors are names, as Kotlin's `Processor`; an empty list is a runtime that
+ * places work itself and does not say where (Core ML).
+ */
+export function decodeRunHistory(r) {
+  const processors = (bits) => PROCESSORS.filter(([bit]) => bits & bit).map(([, name]) => name);
+  const out = [];
+  for (let n = r.u32(); n > 0; n--) {
+    const modelId = r.str();
+    r.u32(); // record format version
+    const succeeded = r.u32() === 1;
+    const durationMillis = r.f64();
+    const graphs = [];
+    for (let g = r.u32(); g > 0; g--) {
+      const graph = r.str();
+      const requested = processors(r.u32());
+      const used = processors(r.u32());
+      const fallback = r.u32();
+      graphs.push({ graph, processors: used, requested, fallbackReason: FALLBACKS[fallback] ?? null });
+    }
+    out.push({ modelId, durationMillis, succeeded, graphs });
+  }
+  return out;
 }

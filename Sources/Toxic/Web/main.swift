@@ -1,22 +1,20 @@
-#if os(WASI)
+// Toxic's browser core: hate-speech triage on the Ant Kernels' wasm build (ant/toxic.antk),
+// with its meta and tokenizer sidecars beside it (the 4-bit embedding table lives inside the .antk).
+#if os(WASI) && DAL_WASM_ANT
 import DesertAnt
 import WasmBindings
 @_spi(ToxicBindings) import Toxic
 
-// Toxic's WebAssembly entry point. The exported surface is the shared one in
-// `WasmBindings`, with payloads from `Toxic/Binding.swift`. Only the self-hosted
-// `modelBaseUrl` path is model-specific, because only Toxic knows its sidecars.
 installWasmModel(
-    WasmModel(ToxicModel.self, binding: ToxicBinding.self) { sidecars, session in
-        guard let meta = sidecars[ToxicModel.meta(for: .web)],
-              let tokenizer = sidecars[ToxicModel.tokenizer],
-              let table = sidecars[ToxicModel.table] else {
+    WasmModel(ToxicModel.self, binding: ToxicBinding.self,
+              sidecars: [ToxicModel.meta(for: .linux), ToxicModel.tokenizer]) { files, session in
+        guard let meta = files[ToxicModel.meta(for: .linux)], let tokenizer = files[ToxicModel.tokenizer] else {
             throw ToxicError.resourceMissing
         }
         return Toxic(assets: ModelAssets(
             metaJSON: String(decoding: meta, as: UTF8.self),
             tokenizer: tokenizer,
-            table: table,
+            table: nil,
             session: session))
     })
 #endif

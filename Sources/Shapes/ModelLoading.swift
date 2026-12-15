@@ -19,11 +19,12 @@ public struct ModelAssets: Sendable {
 
     /// Build from a resolved model directory: read the sidecar and let the core
     /// pick this platform's session for the artifact.
-    static func shapes(files: StoredModel) async throws -> ModelAssets {
+    static func shapes(files: StoredModel, computeUnits: ComputeUnits = .all) async throws -> ModelAssets {
         ModelAssets(
             metaJSON: try files.readString(ShapesModel.meta(for: .current)),
-            session: try await files.inferenceSession(
-                model: ShapesModel.artifact, sdk: ShapesModel.sdkInfo))
+            session: try await files.policySession(
+                ShapesModel.artifact, policy: ShapesModel.runtimePolicy, requested: computeUnits,
+                model: ShapesModel.id, sdk: ShapesModel.sdkInfo))
     }
 }
 

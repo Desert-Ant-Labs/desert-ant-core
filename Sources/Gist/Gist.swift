@@ -19,11 +19,18 @@ public enum GistError: MessageError, Sendable {
     case modelNotFound
     /// On-device prediction failed or returned an unexpected output.
     case predictionFailed
+    /// Gist's runtime can't run on this device: where Gist runs on the Ant Kernels, a file that doesn't load or a CPU
+    /// whose self-test fails, with no other runtime to stand in.
+    case unsupported(String)
+
+    /// What a WebAssembly core built without `DAL_WASM_ANT` reports. The browser build runs Gist through ant-web.
+    @_spi(GistBindings) public static let noBrowserPath = "the browser build of the Ant Kernels doesn't run Gist yet"
 
     public var message: String {
         switch self {
         case .modelNotFound: "A Gist model resource was not found."
         case .predictionFailed: "On-device topic tagging failed."
+        case .unsupported(let m): "Gist can't run on this device: \(m)"
         }
     }
 }
@@ -33,7 +40,7 @@ public enum GistError: MessageError, Sendable {
 /// `Gist` tags a post (title, or title + description) with topics from a fixed
 /// 36-topic taxonomy across 101 languages, fully on device. A potion embedding
 /// lookup and a hashed n-gram stream feed an MLP head that runs through the
-/// shared inference session (Core ML on Apple, LiteRT elsewhere). Create one
+/// shared inference session (Core ML on Apple, the Ant Kernels elsewhere). Create one
 /// once and reuse it.
 ///
 /// ```swift
@@ -53,16 +60,13 @@ public final class Gist: @unchecked Sendable {
     /// English/Latin text only). Each variant downloads and caches only its own
     /// files.
     ///
-    /// `directory` is where the model lives. If it already contains the model
-    /// (you pre-downloaded or shipped it there) it is used offline; otherwise the
-    /// model is downloaded into it and reused offline afterward. With no
-    /// `directory` (the default), a managed cache location is used.
+    /// Pass a `directory` to use local model files offline or download them there.
+    /// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+    /// folder so the SDK can save the Core ML program.
     ///
-    /// Nothing is bundled with this package. To ship the model with your app,
-    /// point `directory` at a folder you populated with the model files: it is
-    /// used as-is, offline, and nothing is downloaded.
-    public convenience init(variant: GistVariant = .default, directory: String? = nil) {
-        self.init(variant: variant, directory: directory, cacheRoot: nil)
+    /// `computeUnits` is the hardware the model may run on (see ``ComputeUnits``).
+    public convenience init(variant: GistVariant = .default, directory: String? = nil, computeUnits: ComputeUnits = .all) {
+        self.init(variant: variant, directory: directory, cacheRoot: nil, computeUnits: computeUnits)
     }
 
     /// Binding entry point that also supplies the platform base cache root under
@@ -70,12 +74,17 @@ public final class Gist: @unchecked Sendable {
     /// `~/.cache` on the web). On Apple/Linux FileManager provides it, so the
     /// public `init(variant:directory:)` passes `nil`.
     @_spi(GistBindings)
-    public init(variant: GistVariant = .default, directory: String?, cacheRoot: String?) {
+    public init(variant: GistVariant = .default, directory: String?, cacheRoot: String?, computeUnits: ComputeUnits = .all) {
         // The variant's own slice of the repo, not the catalog's default
         // manifest, so selecting English never downloads the 74 MB build.
-        model = LoadedModel(variant.distribution, directory: directory, cacheRoot: cacheRoot) { files in
-            try Model(assets: await .gist(files: files, variant: variant))
+        #if os(WASI)
+        // No browser path yet: refuse before anything is fetched.
+        model = LoadedModel { throw GistError.unsupported(GistError.noBrowserPath) }
+        #else
+        model = LoadedModel(variant.distribution, directory: directory, cacheRoot: cacheRoot, refusal: GistModel.refusal) { files, _ in
+            try Model(assets: await .gist(files: files, variant: variant, computeUnits: computeUnits))
         }
+        #endif
     }
 
     /// Creates a tagger from explicitly provided assets (used by the Android/JNI

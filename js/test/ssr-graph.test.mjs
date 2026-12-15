@@ -23,7 +23,6 @@ const REPO = path.dirname(JS_DIR);
 const CORE_ENTRIES = {
   "@desert-ant-labs/core": "index.js",
   "@desert-ant-labs/core/node": "node.js",
-  "@desert-ant-labs/core/platform-node": "platform-node.js",
   "@desert-ant-labs/core/audio": "audio.js",
   "@desert-ant-labs/core/audio/node": "audio-node.js",
 };
@@ -71,10 +70,6 @@ function assertKoffiFree(entry, label) {
   const nodeEntry = [...files].filter((f) => f === path.join(JS_DIR, "node.js"));
   assert.deepEqual(nodeEntry, [], `${label} must not reach @desert-ant-labs/core/node`);
 }
-
-test("the core's SSR node seam never reaches koffi", () => {
-  assertKoffiFree(path.join(JS_DIR, "platform-node.js"), "@desert-ant-labs/core/platform-node");
-});
 
 test("the browser entry never reaches koffi or node:*", () => {
   const { files, bare } = moduleGraph(path.join(JS_DIR, "index.js"));

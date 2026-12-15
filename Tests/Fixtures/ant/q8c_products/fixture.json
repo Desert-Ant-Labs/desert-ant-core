@@ -1,0 +1,91 @@
+{
+  "file": "tiny_q8c.antk",
+  "sha256": "89c63244f07f221699a6b87c1829b6089f7512c02fa4ca735a816be200a550f2",
+  "ml_core": "3531b303 (feature/antk-q8c)",
+  "shape": {
+    "layers": 2,
+    "width": 64,
+    "heads": 4,
+    "kv_heads": 2,
+    "head_dim": 16,
+    "ff": 64,
+    "vocab": 264,
+    "max_positions": 64,
+    "tied": 0,
+    "tokenizer": 1
+  },
+  "ids": [
+    3,
+    17,
+    42,
+    5,
+    88,
+    1,
+    60,
+    33,
+    9,
+    71,
+    2
+  ],
+  "logits_prefill": [
+    11,
+    264
+  ],
+  "logits_decode": [
+    11,
+    264
+  ],
+  "products": {
+    "l0.qkv": {
+      "x": [
+        5,
+        64
+      ],
+      "y": [
+        5,
+        128
+      ]
+    },
+    "l0.o": {
+      "x": [
+        5,
+        64
+      ],
+      "y": [
+        5,
+        64
+      ]
+    },
+    "l0.up": {
+      "x": [
+        5,
+        64
+      ],
+      "y": [
+        5,
+        128
+      ]
+    },
+    "l0.down": {
+      "x": [
+        5,
+        64
+      ],
+      "y": [
+        5,
+        64
+      ]
+    },
+    "embed": {
+      "x": [
+        5,
+        64
+      ],
+      "y": [
+        5,
+        264
+      ]
+    }
+  },
+  "notes": "Reference(act_q8=True). Products: bit exact (row 2 of x is zero). Logits: norms, RoPE, softmax are numpy f32, so compare with a tolerance; argmax must agree."
+}

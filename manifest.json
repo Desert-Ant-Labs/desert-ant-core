@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": "6.1.0",
+  "sdkVersion": "7.0.0",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -14,22 +14,126 @@
     "url": "https://license.desertant.com/"
   },
   "notices": [
-    { "kind": "library", "name": "LiteRT", "by": "Google", "license": "Apache-2.0", "source": "https://github.com/google-ai-edge/LiteRT", "copyright": "Copyright 2024 Google LLC", "note": "Runs the models off Apple platforms. Its C headers are in `Sources/CLiteRt`. `libLiteRt.so` ships in the Android library, with its GPU accelerator, and in the Linux Node packages." },
-    { "kind": "library", "name": "LiteRT-LM", "by": "Google", "license": "Apache-2.0", "source": "https://github.com/google-ai-edge/LiteRT-LM", "note": "The C API runtime runs Title on Android. Its upstream dependency notices ship in the Title AAR." },
-    { "kind": "library", "name": "ICU", "by": "Unicode, Inc. and others", "license": "Unicode-3.0", "source": "https://github.com/unicode-org/icu", "copyright": "Copyright © 2016 and later Unicode, Inc. and others", "note": "Statically linked with Foundation, through swift-foundation-icu, into the Linux Node packages and the WebAssembly builds." },
-    { "kind": "library", "name": "swift-numerics", "by": "Apple", "license": "Apache-2.0", "source": "https://github.com/apple/swift-numerics", "note": "Math functions (`RealModule`), compiled into every build." },
-    { "kind": "library", "name": "JavaScriptKit", "by": "Yuta Saito and contributors", "license": "MIT", "source": "https://github.com/swiftwasm/JavaScriptKit", "copyright": "Copyright (c) 2020 Yuta Saito", "note": "Compiled into the WebAssembly builds." },
-    { "kind": "library", "name": "wasi-libc", "by": "WebAssembly contributors", "license": "MIT", "source": "https://github.com/WebAssembly/wasi-libc", "copyright": "Copyright © 2005-2020 Rich Felker, et al.", "note": "Statically linked into the WebAssembly builds. It includes musl." },
-    { "kind": "library", "name": "LiteRT.js", "by": "Google", "license": "Apache-2.0", "source": "https://www.npmjs.com/package/@litertjs/core", "note": "Runs the models in the browser. A peer dependency of the JavaScript packages." },
-    { "kind": "library", "name": "ONNX Runtime", "by": "Microsoft", "license": "MIT", "source": "https://github.com/microsoft/onnxruntime", "copyright": "Copyright (c) Microsoft Corporation", "note": "Runs Voz on Windows, through COnnxRuntime, and in the browser, as onnxruntime-web, a peer dependency." },
-    { "kind": "library", "name": "koffi", "by": "Niels Martignène", "license": "MIT", "source": "https://github.com/Koromix/koffi", "copyright": "Copyright 2023 Niels Martignène", "note": "Loads the native core in Node." },
-    { "kind": "library", "name": "browser_wasi_shim", "by": "bjorn3", "license": "Apache-2.0", "source": "https://github.com/bjorn3/browser_wasi_shim", "note": "Runs the WebAssembly builds in the browser." },
-    { "kind": "library", "name": "Mediabunny", "by": "Vanilagy", "license": "MPL-2.0", "source": "https://github.com/Vanilagy/mediabunny", "note": "Decodes audio and video for Voz in JavaScript." },
-    { "kind": "library", "name": "kotlinx.serialization", "by": "JetBrains", "license": "Apache-2.0", "source": "https://github.com/Kotlin/kotlinx.serialization", "note": "JSON in the Android library." },
-    { "kind": "library", "name": "kotlinx.coroutines", "by": "JetBrains", "license": "Apache-2.0", "source": "https://github.com/Kotlin/kotlinx.coroutines", "note": "Coroutines in the Android library." },
-    { "kind": "library", "name": "swift-xet", "by": "Hugging Face", "license": "Apache-2.0", "source": "https://github.com/huggingface/swift-xet", "note": "Optional, behind the `Xet` trait: Xet downloads on Apple platforms, with the SwiftNIO stack it pulls in." },
-    { "kind": "library", "name": "mlx-swift-lm", "by": "ml-explore", "license": "MIT", "source": "https://github.com/ml-explore/mlx-swift-lm", "copyright": "Copyright (c) 2024 ml-explore", "note": "Optional, behind the `MLX` trait: runs Title." },
-    { "kind": "library", "name": "swift-transformers", "by": "Hugging Face", "license": "Apache-2.0", "source": "https://github.com/huggingface/swift-transformers", "note": "Optional, behind the `MLX` trait: Title's tokenizer." }
+    {
+      "kind": "library",
+      "name": "ICU",
+      "by": "Unicode, Inc. and others",
+      "license": "Unicode-3.0",
+      "source": "https://github.com/unicode-org/icu",
+      "copyright": "Copyright \u00a9 2016 and later Unicode, Inc. and others",
+      "note": "Statically linked with Foundation, through swift-foundation-icu, into the Linux Node packages and the WebAssembly builds."
+    },
+    {
+      "kind": "library",
+      "name": "swift-numerics",
+      "by": "Apple",
+      "license": "Apache-2.0",
+      "source": "https://github.com/apple/swift-numerics",
+      "note": "Math functions (`RealModule`), compiled into every build."
+    },
+    {
+      "kind": "library",
+      "name": "Bitcoin Core SHA-256",
+      "by": "The Bitcoin Core developers",
+      "license": "MIT",
+      "source": "https://github.com/bitcoin/bitcoin/tree/v32.1/src/crypto",
+      "copyright": "Copyright (c) 2009-2026 The Bitcoin Core developers",
+      "note": "Release v32.1, commit f0de87f040621468b956f01f526a43a010310501, unmodified in `Sources/CSHA256/bitcoin`. Checks downloaded and pinned model files on Linux and Android."
+    },
+    {
+      "kind": "library",
+      "name": "JavaScriptKit",
+      "by": "Yuta Saito and contributors",
+      "license": "MIT",
+      "source": "https://github.com/swiftwasm/JavaScriptKit",
+      "copyright": "Copyright (c) 2020 Yuta Saito",
+      "note": "Compiled into the WebAssembly builds."
+    },
+    {
+      "kind": "library",
+      "name": "wasi-libc",
+      "by": "WebAssembly contributors",
+      "license": "MIT",
+      "source": "https://github.com/WebAssembly/wasi-libc",
+      "copyright": "Copyright \u00a9 2005-2020 Rich Felker, et al.",
+      "note": "Statically linked into the WebAssembly builds. It includes musl."
+    },
+    {
+      "kind": "library",
+      "name": "ONNX Runtime",
+      "by": "Microsoft",
+      "license": "MIT",
+      "source": "https://github.com/microsoft/onnxruntime",
+      "copyright": "Copyright (c) Microsoft Corporation",
+      "note": "Runs Voz on Windows, through COnnxRuntime."
+    },
+    {
+      "kind": "library",
+      "name": "Vulkan-Headers",
+      "by": "The Khronos Group",
+      "license": "Apache-2.0",
+      "source": "https://github.com/KhronosGroup/Vulkan-Headers",
+      "copyright": "Copyright 2014-2026 The Khronos Group Inc.",
+      "note": "The Vulkan API's C headers, vendored in `Sources/CAntGPU/vendor`, for the Ant Kernels on Linux, Android and Windows GPUs."
+    },
+    {
+      "kind": "library",
+      "name": "CUDA runtime",
+      "by": "NVIDIA",
+      "license": "LicenseRef-NVIDIA-CUDA-EULA",
+      "source": "https://developer.nvidia.com/cuda-toolkit",
+      "copyright": "Copyright 1993-2024 NVIDIA Corporation. All rights reserved.",
+      "note": "Statically linked into `libantcuda.so`, which runs Voz and Title on NVIDIA GPUs on Linux. The full license text is in `LICENSES/LicenseRef-NVIDIA-CUDA-EULA.txt` and ships beside the library in each libantcuda tarball."
+    },
+    {
+      "kind": "library",
+      "name": "koffi",
+      "by": "Niels Martign\u00e8ne",
+      "license": "MIT",
+      "source": "https://github.com/Koromix/koffi",
+      "copyright": "Copyright 2023 Niels Martign\u00e8ne",
+      "note": "Loads the native core in Node."
+    },
+    {
+      "kind": "library",
+      "name": "browser_wasi_shim",
+      "by": "bjorn3",
+      "license": "Apache-2.0",
+      "source": "https://github.com/bjorn3/browser_wasi_shim",
+      "note": "Runs the WebAssembly builds in the browser. Version 0.3.0 is vendored unchanged, with its license files, in `packages/ant-web/src/vendor/browser_wasi_shim`."
+    },
+    {
+      "kind": "library",
+      "name": "Mediabunny",
+      "by": "Vanilagy",
+      "license": "MPL-2.0",
+      "source": "https://github.com/Vanilagy/mediabunny",
+      "note": "Decodes audio and video for Voz in JavaScript."
+    },
+    {
+      "kind": "library",
+      "name": "kotlinx.serialization",
+      "by": "JetBrains",
+      "license": "Apache-2.0",
+      "source": "https://github.com/Kotlin/kotlinx.serialization",
+      "note": "JSON in the Android library."
+    },
+    {
+      "kind": "library",
+      "name": "kotlinx.coroutines",
+      "by": "JetBrains",
+      "license": "Apache-2.0",
+      "source": "https://github.com/Kotlin/kotlinx.coroutines",
+      "note": "Coroutines in the Android library."
+    },
+    {
+      "kind": "library",
+      "name": "swift-xet",
+      "by": "Hugging Face",
+      "license": "Apache-2.0",
+      "source": "https://github.com/huggingface/swift-xet",
+      "note": "Optional, behind the `Xet` trait: Xet downloads on Apple platforms, with the SwiftNIO stack it pulls in."
+    }
   ],
   "models": [
     {
@@ -42,34 +146,94 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Align", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:align", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/align", "platforms": ["node"] }
+        "swift": {
+          "status": "live",
+          "package": "Align",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:align",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/align",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/align",
         "url": "https://huggingface.co/desert-ant-labs/align",
-        "revision": "v1.1.0",
+        "revision": "v1.2.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["speech", "word-timestamps", "forced-alignment", "speech-recognition", "on-device", "core-ml", "litert", "multilingual"],
+        "tags": [
+          "speech",
+          "word-timestamps",
+          "forced-alignment",
+          "speech-recognition",
+          "on-device",
+          "core-ml",
+          "multilingual"
+        ],
         "pipelineTag": "automatic-speech-recognition",
         "libraryName": null
       },
       "languages": {
         "count": 9,
-        "codes": ["de", "en", "es", "fr", "it", "ja", "ko", "pt", "zh"],
+        "codes": [
+          "de",
+          "en",
+          "es",
+          "fr",
+          "it",
+          "ja",
+          "ko",
+          "pt",
+          "zh"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/align"
       },
       "notices": [
-        { "kind": "data", "name": "LibriSpeech", "by": "Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur", "license": "CC-BY-4.0", "source": "https://www.openslr.org/12" },
-        { "kind": "data", "name": "AMI Meeting Corpus", "by": "University of Edinburgh CSTR and the AMI consortium", "license": "CC-BY-4.0", "source": "https://groups.inf.ed.ac.uk/ami/corpus/" },
-        { "kind": "data", "name": "FLEURS", "by": "Google", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/google/fleurs" }
+        {
+          "kind": "data",
+          "name": "LibriSpeech",
+          "by": "Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur",
+          "license": "CC-BY-4.0",
+          "source": "https://www.openslr.org/12"
+        },
+        {
+          "kind": "data",
+          "name": "AMI Meeting Corpus",
+          "by": "University of Edinburgh CSTR and the AMI consortium",
+          "license": "CC-BY-4.0",
+          "source": "https://groups.inf.ed.ac.uk/ami/corpus/"
+        },
+        {
+          "kind": "data",
+          "name": "FLEURS",
+          "by": "Google",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/google/fleurs"
+        }
       ],
       "demo": null
     },
@@ -83,31 +247,83 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Clear", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:clear", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/clear", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Clear",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:clear",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/clear",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/clear",
         "url": "https://huggingface.co/desert-ant-labs/clear",
-        "revision": "v0.3.0",
+        "revision": "v0.4.1",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "coreai", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [
-        { "id": "clear-studio", "default": true, "note": "Aggressive denoise and dereverb." },
-        { "id": "clear-natural", "default": false, "note": "Lighter touch, keeps more of the room." }
+        {
+          "id": "clear-studio",
+          "default": true,
+          "note": "Aggressive denoise and dereverb."
+        },
+        {
+          "id": "clear-natural",
+          "default": false,
+          "note": "Lighter touch, keeps more of the room."
+        }
       ],
       "hub": {
-        "tags": ["audio", "speech", "speech-enhancement", "speech-denoising", "noise-suppression", "dereverberation", "podcast", "on-device", "core-ml",
-        "core-ai", "onnx", "ios", "android"],
+        "tags": [
+          "audio",
+          "speech",
+          "speech-enhancement",
+          "speech-denoising",
+          "noise-suppression",
+          "dereverberation",
+          "podcast",
+          "on-device",
+          "core-ml",
+          "onnx",
+          "ios",
+          "android"
+        ],
         "pipelineTag": "audio-to-audio",
         "libraryName": null
       },
       "languages": null,
       "notices": [
-        { "kind": "model", "name": "DeepFilterNet 3", "by": "Hendrik Schröter", "license": "MIT", "source": "https://github.com/Rikorose/DeepFilterNet", "copyright": "Copyright (c) 2022 Hendrik Schröter", "note": "Both variants are fine-tuned from it." }
+        {
+          "kind": "model",
+          "name": "DeepFilterNet 3",
+          "by": "Hendrik Schr\u00f6ter",
+          "license": "MIT",
+          "source": "https://github.com/Rikorose/DeepFilterNet",
+          "copyright": "Copyright (c) 2022 Hendrik Schr\u00f6ter",
+          "note": "Both variants are fine-tuned from it."
+        }
       ],
       "demo": {
         "space": null,
@@ -125,21 +341,43 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Clips", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "planned" },
-        "js": { "status": "none" }
+        "swift": {
+          "status": "live",
+          "package": "Clips",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "planned"
+        },
+        "js": {
+          "status": "none"
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/clips",
         "url": "https://huggingface.co/desert-ant-labs/clips",
-        "revision": "v0.1.0",
+        "revision": "v0.2.1",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["text", "clip-selection", "text-ranking", "on-device", "core-ml", "litert", "tflite", "multilingual"],
+        "tags": [
+          "text",
+          "clip-selection",
+          "text-ranking",
+          "on-device",
+          "core-ml",
+          "multilingual"
+        ],
         "pipelineTag": "text-ranking",
         "libraryName": null
       },
@@ -150,7 +388,15 @@
         "source": "https://huggingface.co/desert-ant-labs/clips"
       },
       "notices": [
-        { "kind": "model", "name": "XLM-RoBERTa base", "by": "Facebook AI", "license": "MIT", "source": "https://huggingface.co/FacebookAI/xlm-roberta-base", "copyright": "Copyright (c) Facebook, Inc. and its affiliates", "note": "Fine-tuned. Its tokenizer ships unchanged in `clip_tokenizer.bin`." }
+        {
+          "kind": "model",
+          "name": "XLM-RoBERTa base",
+          "by": "Facebook AI",
+          "license": "MIT",
+          "source": "https://huggingface.co/FacebookAI/xlm-roberta-base",
+          "copyright": "Copyright (c) Facebook, Inc. and its affiliates",
+          "note": "Fine-tuned. Its tokenizer ships unchanged in `clip_tokenizer.bin`."
+        }
       ],
       "demo": null
     },
@@ -164,40 +410,180 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Ear", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:ear", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/ear", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Ear",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:ear",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/ear",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/ear",
         "url": "https://huggingface.co/desert-ant-labs/ear",
-        "revision": "v0.2.0",
+        "revision": "v0.2.1",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["language-identification", "language-detection", "langid", "spoken-language-identification", "audio-classification", "speech", "on-device", "edge-ai", "mobile", "offline", "core-ml", "apple-neural-engine", "litert", "multilingual"],
+        "tags": [
+          "language-identification",
+          "language-detection",
+          "langid",
+          "spoken-language-identification",
+          "audio-classification",
+          "speech",
+          "on-device",
+          "edge-ai",
+          "mobile",
+          "offline",
+          "core-ml",
+          "apple-neural-engine",
+          "multilingual"
+        ],
         "pipelineTag": "audio-classification",
         "libraryName": null
       },
       "languages": {
         "count": 102,
         "codes": [
-          "af", "am", "ar", "as", "ast", "az", "be", "bg", "bn", "bs", "ca", "ceb", "ckb", "cs", "cy", "da",
-          "de", "el", "en", "es", "et", "eu", "fa", "ff", "fi", "fil", "fr", "ga", "gl", "gu", "ha", "he",
-          "hi", "hr", "hu", "hy", "id", "ig", "is", "it", "ja", "jv", "ka", "kam", "kea", "kk", "km", "kn",
-          "ko", "ky", "lb", "lg", "ln", "lo", "lt", "luo", "lv", "mi", "mk", "ml", "mn", "mr", "ms", "mt",
-          "my", "ne", "nl", "no", "nso", "ny", "oc", "om", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd",
-          "sk", "sl", "sn", "so", "sr", "sv", "sw", "ta", "te", "tg", "th", "tr", "uk", "umb", "ur", "uz",
-          "vi", "wo", "xh", "yo", "zh", "zu"
+          "af",
+          "am",
+          "ar",
+          "as",
+          "ast",
+          "az",
+          "be",
+          "bg",
+          "bn",
+          "bs",
+          "ca",
+          "ceb",
+          "ckb",
+          "cs",
+          "cy",
+          "da",
+          "de",
+          "el",
+          "en",
+          "es",
+          "et",
+          "eu",
+          "fa",
+          "ff",
+          "fi",
+          "fil",
+          "fr",
+          "ga",
+          "gl",
+          "gu",
+          "ha",
+          "he",
+          "hi",
+          "hr",
+          "hu",
+          "hy",
+          "id",
+          "ig",
+          "is",
+          "it",
+          "ja",
+          "jv",
+          "ka",
+          "kam",
+          "kea",
+          "kk",
+          "km",
+          "kn",
+          "ko",
+          "ky",
+          "lb",
+          "lg",
+          "ln",
+          "lo",
+          "lt",
+          "luo",
+          "lv",
+          "mi",
+          "mk",
+          "ml",
+          "mn",
+          "mr",
+          "ms",
+          "mt",
+          "my",
+          "ne",
+          "nl",
+          "no",
+          "nso",
+          "ny",
+          "oc",
+          "om",
+          "or",
+          "pa",
+          "pl",
+          "ps",
+          "pt",
+          "ro",
+          "ru",
+          "sd",
+          "sk",
+          "sl",
+          "sn",
+          "so",
+          "sr",
+          "sv",
+          "sw",
+          "ta",
+          "te",
+          "tg",
+          "th",
+          "tr",
+          "uk",
+          "umb",
+          "ur",
+          "uz",
+          "vi",
+          "wo",
+          "xh",
+          "yo",
+          "zh",
+          "zu"
         ],
         "basis": "declared",
         "source": null
       },
       "notices": [
-        { "kind": "model", "name": "whisper-tiny", "by": "OpenAI", "license": "Apache-2.0", "source": "https://huggingface.co/openai/whisper-tiny", "note": "Ear's encoder is derived from its encoder and fine-tuned." }
+        {
+          "kind": "model",
+          "name": "whisper-tiny",
+          "by": "OpenAI",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/openai/whisper-tiny",
+          "note": "Ear's encoder is derived from its encoder and fine-tuned."
+        }
       ],
       "demo": null
     },
@@ -211,37 +597,112 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Emo", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:emo", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/emo", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Emo",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:emo",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/emo",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/emo",
         "url": "https://huggingface.co/desert-ant-labs/emo",
-        "revision": "v0.7.0",
+        "revision": "v0.8.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["text", "emoji", "text-classification", "on-device", "core-ml", "litert", "tflite", "multilingual"],
+        "tags": [
+          "text",
+          "emoji",
+          "text-classification",
+          "on-device",
+          "core-ml",
+          "multilingual"
+        ],
         "pipelineTag": "text-classification",
         "libraryName": null
       },
       "languages": {
         "count": 22,
-        "codes": ["ar", "cs", "da", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl", "pt", "ru", "sv", "th", "tr", "uk", "vi", "zh"],
+        "codes": [
+          "ar",
+          "cs",
+          "da",
+          "de",
+          "en",
+          "es",
+          "fr",
+          "hi",
+          "id",
+          "it",
+          "ja",
+          "ko",
+          "nl",
+          "pl",
+          "pt",
+          "ru",
+          "sv",
+          "th",
+          "tr",
+          "uk",
+          "vi",
+          "zh"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/emo"
       },
       "notices": [
-        { "kind": "model", "name": "potion-multilingual-128M", "by": "MinishLab", "license": "MIT", "source": "https://huggingface.co/minishlab/potion-multilingual-128M", "note": "Emo's embedding and tokenizer derive from it, reduced and pruned." },
-        { "kind": "model", "name": "bge-m3", "by": "BAAI", "license": "MIT", "source": "https://huggingface.co/BAAI/bge-m3", "note": "potion-multilingual-128M was distilled from it." },
-        { "kind": "data", "name": "Unicode CLDR", "by": "Unicode, Inc.", "license": "Unicode-DFS-2016", "source": "https://cldr.unicode.org", "note": "Emoji annotations in many languages." }
+        {
+          "kind": "model",
+          "name": "potion-multilingual-128M",
+          "by": "MinishLab",
+          "license": "MIT",
+          "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
+          "note": "Emo's embedding and tokenizer derive from it, reduced and pruned."
+        },
+        {
+          "kind": "model",
+          "name": "bge-m3",
+          "by": "BAAI",
+          "license": "MIT",
+          "source": "https://huggingface.co/BAAI/bge-m3",
+          "note": "potion-multilingual-128M was distilled from it."
+        },
+        {
+          "kind": "data",
+          "name": "Unicode CLDR",
+          "by": "Unicode, Inc.",
+          "license": "Unicode-DFS-2016",
+          "source": "https://cldr.unicode.org",
+          "note": "Emoji annotations in many languages."
+        }
       ],
       "demo": {
-        "space": null,
+        "space": "desert-ant-labs/emo-demo",
         "embed": null,
         "page": "https://desertant.com/models/emo/"
       }
@@ -256,27 +717,67 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Eye", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:eye", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/eye", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Eye",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:eye",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/eye",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/eye",
         "url": "https://huggingface.co/desert-ant-labs/eye",
-        "revision": "v1.1.0",
+        "revision": "v1.2.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["image", "image-classification", "aesthetics", "face-analysis", "object-detection", "on-device", "core-ml", "litert", "tflite"],
+        "tags": [
+          "image",
+          "image-classification",
+          "aesthetics",
+          "face-analysis",
+          "object-detection",
+          "on-device",
+          "core-ml"
+        ],
         "pipelineTag": "image-classification",
         "libraryName": null
       },
       "languages": null,
       "notices": [
-        { "kind": "model", "name": "PE-Core S/16-384", "by": "Meta", "license": "Apache-2.0", "source": "https://huggingface.co/facebook/PE-Core-S16-384", "copyright": "Copyright (c) Meta Platforms, Inc. and affiliates", "note": "The image encoder, partly fine-tuned." }
+        {
+          "kind": "model",
+          "name": "PE-Core S/16-384",
+          "by": "Meta",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/facebook/PE-Core-S16-384",
+          "copyright": "Copyright (c) Meta Platforms, Inc. and affiliates",
+          "note": "The image encoder, partly fine-tuned."
+        }
       ],
       "demo": {
         "space": null,
@@ -294,22 +795,53 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Face", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:face", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/face", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Face",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:face",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/face",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/face",
         "url": "https://huggingface.co/desert-ant-labs/face",
-        "revision": "v1.0.0",
+        "revision": "v1.1.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "notices": [],
       "variants": [],
       "hub": {
-        "tags": ["image", "face-recognition", "face-matching", "embeddings", "on-device", "core-ml"],
+        "tags": [
+          "image",
+          "face-recognition",
+          "face-matching",
+          "embeddings",
+          "on-device",
+          "core-ml"
+        ],
         "pipelineTag": "image-feature-extraction",
         "libraryName": null
       },
@@ -330,26 +862,65 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Gist", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:gist", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/gist", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Gist",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:gist",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/gist",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/gist",
         "url": "https://huggingface.co/desert-ant-labs/gist",
-        "revision": "v2.2.0",
+        "revision": "v2.3.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [
-        { "id": "multilingual", "default": true, "note": "36 topics, 101 languages, ~74 MB." },
-        { "id": "english", "default": false, "note": "Same 36 topics, English/Latin only, ~15 MB." }
+        {
+          "id": "multilingual",
+          "default": true,
+          "note": "36 topics, 101 languages, ~74 MB."
+        },
+        {
+          "id": "english",
+          "default": false,
+          "note": "Same 36 topics, English/Latin only, ~15 MB."
+        }
       ],
       "hub": {
-        "tags": ["text", "topic-classification", "content-classification", "multi-label", "on-device", "core-ml", "tflite", "litert", "multilingual"],
-        "pipelineTag": "text-classification",
-        "libraryName": "litert"
+        "tags": [
+          "text",
+          "topic-classification",
+          "content-classification",
+          "multi-label",
+          "on-device",
+          "core-ml",
+          "multilingual"
+        ],
+        "pipelineTag": "text-classification"
       },
       "languages": {
         "count": 101,
@@ -358,12 +929,33 @@
         "source": "https://huggingface.co/minishlab/potion-multilingual-128M"
       },
       "notices": [
-        { "kind": "model", "name": "potion-multilingual-128M", "by": "MinishLab", "license": "MIT", "source": "https://huggingface.co/minishlab/potion-multilingual-128M", "note": "Gist's embedding and tokenizer derive from it, pruned." },
-        { "kind": "model", "name": "bge-m3", "by": "BAAI", "license": "MIT", "source": "https://huggingface.co/BAAI/bge-m3", "note": "potion-multilingual-128M was distilled from it." },
-        { "kind": "file", "name": "IAB Content Taxonomy 2.2", "by": "IAB Tech Lab", "license": "CC-BY-3.0", "source": "https://github.com/InteractiveAdvertisingBureau/Taxonomies", "note": "`taxonomy.json` and `taxonomy_crosswalk.json` include its node IDs and names, adapted to Gist's topics." }
+        {
+          "kind": "model",
+          "name": "potion-multilingual-128M",
+          "by": "MinishLab",
+          "license": "MIT",
+          "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
+          "note": "Gist's embedding and tokenizer derive from it, pruned."
+        },
+        {
+          "kind": "model",
+          "name": "bge-m3",
+          "by": "BAAI",
+          "license": "MIT",
+          "source": "https://huggingface.co/BAAI/bge-m3",
+          "note": "potion-multilingual-128M was distilled from it."
+        },
+        {
+          "kind": "file",
+          "name": "IAB Content Taxonomy 2.2",
+          "by": "IAB Tech Lab",
+          "license": "CC-BY-3.0",
+          "source": "https://github.com/InteractiveAdvertisingBureau/Taxonomies",
+          "note": "`taxonomy.json` and `taxonomy_crosswalk.json` include its node IDs and names, adapted to Gist's topics."
+        }
       ],
       "demo": {
-        "space": null,
+        "space": "desert-ant-labs/gist-demo",
         "embed": null,
         "page": "https://desertant.com/models/gist/"
       }
@@ -378,21 +970,58 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Groove", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:groove", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/groove", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Groove",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:groove",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/groove",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/groove",
         "url": "https://huggingface.co/desert-ant-labs/groove",
-        "revision": "v1.0.0",
+        "revision": "v1.1.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["audio", "music", "beat-tracking", "downbeat-tracking", "tempo-estimation", "drum-transcription", "music-structure", "on-device", "core-ml", "apple-neural-engine", "litert", "ios", "android"],
+        "tags": [
+          "audio",
+          "music",
+          "beat-tracking",
+          "downbeat-tracking",
+          "tempo-estimation",
+          "drum-transcription",
+          "music-structure",
+          "on-device",
+          "core-ml",
+          "apple-neural-engine",
+          "ios",
+          "android"
+        ],
         "pipelineTag": "audio-classification",
         "libraryName": null
       },
@@ -410,29 +1039,84 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Moderator", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:moderator", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/moderator", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Moderator",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:moderator",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/moderator",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/moderator",
         "url": "https://huggingface.co/desert-ant-labs/moderator",
-        "revision": "v1.1.0",
+        "revision": "v1.3.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["image", "image-classification", "content-moderation", "nsfw", "on-device", "core-ml", "litert", "tflite"],
+        "tags": [
+          "image",
+          "image-classification",
+          "content-moderation",
+          "nsfw",
+          "on-device",
+          "core-ml"
+        ],
         "pipelineTag": "image-classification",
         "libraryName": null
       },
       "languages": null,
       "notices": [
-        { "kind": "model", "name": "MobileNetV4-Conv-Medium", "by": "Google, with weights by Ross Wightman", "license": "Apache-2.0", "source": "https://huggingface.co/timm/mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k", "copyright": "Copyright 2019 Ross Wightman", "note": "Fine-tuned." },
-        { "kind": "data", "name": "Wikimedia Commons", "by": "Wikimedia Commons contributors", "license": ["CC-BY-4.0", "CC-BY-SA-4.0"], "source": "https://commons.wikimedia.org", "note": "Each image keeps the license on its Commons page." },
-        { "kind": "data", "name": "Open Images V7", "by": "Google", "license": "CC-BY-4.0", "source": "https://storage.googleapis.com/openimages/web/index.html" }
+        {
+          "kind": "model",
+          "name": "MobileNetV4-Conv-Medium",
+          "by": "Google, with weights by Ross Wightman",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/timm/mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k",
+          "copyright": "Copyright 2019 Ross Wightman",
+          "note": "Fine-tuned."
+        },
+        {
+          "kind": "data",
+          "name": "Wikimedia Commons",
+          "by": "Wikimedia Commons contributors",
+          "license": [
+            "CC-BY-4.0",
+            "CC-BY-SA-4.0"
+          ],
+          "source": "https://commons.wikimedia.org",
+          "note": "Each image keeps the license on its Commons page."
+        },
+        {
+          "kind": "data",
+          "name": "Open Images V7",
+          "by": "Google",
+          "license": "CC-BY-4.0",
+          "source": "https://storage.googleapis.com/openimages/web/index.html"
+        }
       ],
       "demo": {
         "space": null,
@@ -450,42 +1134,146 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Redact", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:redact", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/redact", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Redact",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:redact",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/redact",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/redact",
         "url": "https://huggingface.co/desert-ant-labs/redact",
-        "revision": "v0.4.2",
+        "revision": "v0.4.3",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["pii", "redaction", "token-classification", "on-device", "litert", "tflite", "core-ml", "multilingual"],
+        "tags": [
+          "pii",
+          "redaction",
+          "token-classification",
+          "on-device",
+          "core-ml",
+          "multilingual"
+        ],
         "pipelineTag": "token-classification",
         "libraryName": null
       },
       "languages": {
         "count": 27,
-        "codes": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "ga", "hr", "hu", "is", "it", "lt", "lv", "mt", "nb", "nl", "nn", "pl", "pt", "ro", "sk", "sl", "sv"],
+        "codes": [
+          "bg",
+          "cs",
+          "da",
+          "de",
+          "el",
+          "en",
+          "es",
+          "et",
+          "fi",
+          "fr",
+          "ga",
+          "hr",
+          "hu",
+          "is",
+          "it",
+          "lt",
+          "lv",
+          "mt",
+          "nb",
+          "nl",
+          "nn",
+          "pl",
+          "pt",
+          "ro",
+          "sk",
+          "sl",
+          "sv"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/redact"
       },
       "notices": [
-        { "kind": "model", "name": "Multilingual-MiniLM-L12-H384", "by": "Microsoft", "license": "MIT", "source": "https://huggingface.co/microsoft/Multilingual-MiniLM-L12-H384", "copyright": "Copyright (c) Microsoft Corporation", "note": "Truncated, its vocabulary trimmed, and fine-tuned." },
-        { "kind": "data", "name": "gretel-pii-masking-en-v1", "by": "Gretel", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/gretelai/gretel-pii-masking-en-v1" },
-        { "kind": "data", "name": "synthetic_pii_finance_multilingual", "by": "Gretel", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual" },
-        { "kind": "data", "name": "pii-masking-openpii-1.5m", "by": "Ai4Privacy / Ai Suisse SA", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/ai4privacy/pii-masking-openpii-1.5m", "copyright": "Copyright © Ai Suisse SA" },
-        { "kind": "data", "name": "synthetic-multi-pii-ner-v1", "by": "E3-JSI", "license": "MIT", "source": "https://huggingface.co/datasets/E3-JSI/synthetic-multi-pii-ner-v1" },
-        { "kind": "data", "name": "C4", "by": "Allen Institute for AI", "license": "ODC-By-1.0", "source": "https://huggingface.co/datasets/allenai/c4" },
-        { "kind": "data", "name": "FineWeb-2", "by": "Hugging Face", "license": "ODC-By-1.0", "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2" }
+        {
+          "kind": "model",
+          "name": "Multilingual-MiniLM-L12-H384",
+          "by": "Microsoft",
+          "license": "MIT",
+          "source": "https://huggingface.co/microsoft/Multilingual-MiniLM-L12-H384",
+          "copyright": "Copyright (c) Microsoft Corporation",
+          "note": "Truncated, its vocabulary trimmed, and fine-tuned."
+        },
+        {
+          "kind": "data",
+          "name": "gretel-pii-masking-en-v1",
+          "by": "Gretel",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/gretelai/gretel-pii-masking-en-v1"
+        },
+        {
+          "kind": "data",
+          "name": "synthetic_pii_finance_multilingual",
+          "by": "Gretel",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual"
+        },
+        {
+          "kind": "data",
+          "name": "pii-masking-openpii-1.5m",
+          "by": "Ai4Privacy / Ai Suisse SA",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/ai4privacy/pii-masking-openpii-1.5m",
+          "copyright": "Copyright \u00a9 Ai Suisse SA"
+        },
+        {
+          "kind": "data",
+          "name": "synthetic-multi-pii-ner-v1",
+          "by": "E3-JSI",
+          "license": "MIT",
+          "source": "https://huggingface.co/datasets/E3-JSI/synthetic-multi-pii-ner-v1"
+        },
+        {
+          "kind": "data",
+          "name": "C4",
+          "by": "Allen Institute for AI",
+          "license": "ODC-By-1.0",
+          "source": "https://huggingface.co/datasets/allenai/c4"
+        },
+        {
+          "kind": "data",
+          "name": "FineWeb-2",
+          "by": "Hugging Face",
+          "license": "ODC-By-1.0",
+          "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2"
+        }
       ],
       "demo": {
-        "space": null,
-        "embed": null,
+        "space": "desert-ant-labs/redact-demo",
+        "embed": "https://desert-ant-labs-redact-demo.static.hf.space",
         "page": "https://desertant.com/models/redact/"
       }
     },
@@ -499,9 +1287,15 @@
       "visibility": "public",
       "home": null,
       "sdks": {
-        "swift": { "status": "planned" },
-        "kotlin": { "status": "none" },
-        "js": { "status": "none" }
+        "swift": {
+          "status": "planned"
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
       },
       "weights": {
         "source": "hub",
@@ -510,16 +1304,42 @@
         "revision": "main",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml"],
+      "runtime": [
+        "coreml"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["text", "structured-output", "schema", "json", "extraction", "multilingual", "on-device", "core-ml", "onnx"],
+        "tags": [
+          "text",
+          "structured-output",
+          "schema",
+          "json",
+          "extraction",
+          "multilingual",
+          "on-device",
+          "core-ml",
+          "onnx"
+        ],
         "pipelineTag": "other",
         "libraryName": null
       },
       "languages": {
         "count": 13,
-        "codes": ["da", "de", "en", "es", "fr", "it", "ja", "nl", "no", "pl", "pt", "sv", "zh"],
+        "codes": [
+          "da",
+          "de",
+          "en",
+          "es",
+          "fr",
+          "it",
+          "ja",
+          "nl",
+          "no",
+          "pl",
+          "pt",
+          "sv",
+          "zh"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/schemer"
       },
@@ -539,32 +1359,76 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Shapes", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:shapes", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/shapes", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Shapes",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:shapes",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/shapes",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/shapes",
         "url": "https://huggingface.co/desert-ant-labs/shapes",
-        "revision": "v2.2.0",
+        "revision": "v2.3.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["strokes", "shapes", "sketches", "pen-input", "on-device", "core-ml", "litert", "tflite", "pencilkit"],
+        "tags": [
+          "strokes",
+          "shapes",
+          "sketches",
+          "pen-input",
+          "on-device",
+          "core-ml",
+          "pencilkit"
+        ],
         "pipelineTag": "image-classification",
         "libraryName": null
       },
       "languages": null,
       "notices": [
-        { "kind": "data", "name": "Quick, Draw! dataset", "by": "Google", "license": "CC-BY-4.0", "source": "https://github.com/googlecreativelab/quickdraw-dataset" },
-        { "kind": "data", "name": "DIDI: Digital Ink Diagram data", "by": "Google", "license": "CC-BY-4.0", "source": "https://github.com/google-research/google-research/tree/master/didi_dataset" }
+        {
+          "kind": "data",
+          "name": "Quick, Draw! dataset",
+          "by": "Google",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/googlecreativelab/quickdraw-dataset"
+        },
+        {
+          "kind": "data",
+          "name": "DIDI: Digital Ink Diagram data",
+          "by": "Google",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/google-research/google-research/tree/master/didi_dataset"
+        }
       ],
       "demo": {
-        "space": null,
-        "embed": null,
+        "space": "desert-ant-labs/shapes-demo",
+        "embed": "https://desert-ant-labs-shapes-demo.static.hf.space",
         "page": "https://desertant.com/models/shapes/"
       }
     },
@@ -578,21 +1442,46 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Title", "platforms": ["apple"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:title", "platforms": ["android"] },
-        "js": { "status": "none" }
+        "swift": {
+          "status": "live",
+          "package": "Title",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:title",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "none"
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/title",
         "url": "https://huggingface.co/desert-ant-labs/title",
-        "revision": "v0.2.0",
+        "revision": "v0.4.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["mlx", "litert"],
+      "runtime": [
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["text", "text-generation", "summarization", "on-device", "mlx", "litert", "android", "multilingual"],
+        "tags": [
+          "text",
+          "text-generation",
+          "summarization",
+          "on-device",
+          "android",
+          "multilingual"
+        ],
         "pipelineTag": "text-generation",
         "libraryName": null
       },
@@ -603,7 +1492,14 @@
         "source": "https://huggingface.co/desert-ant-labs/title"
       },
       "notices": [
-        { "kind": "model", "name": "Granite 4.0 350M", "by": "IBM", "license": "Apache-2.0", "source": "https://huggingface.co/ibm-granite/granite-4.0-350m", "note": "Fine-tuned and quantized. Its tokenizer ships unchanged." }
+        {
+          "kind": "model",
+          "name": "Granite 4.0 350M",
+          "by": "IBM",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/ibm-granite/granite-4.0-350m",
+          "note": "Fine-tuned and quantized. Its tokenizer ships unchanged."
+        }
       ],
       "demo": null
     },
@@ -617,9 +1513,30 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Tongue", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:tongue", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/tongue", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Tongue",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:tongue",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/tongue",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "bundled",
@@ -628,28 +1545,180 @@
         "revision": "v1.0.0",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["pure"],
+      "runtime": [
+        "pure"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["language-identification", "language-detection", "langid", "text-classification", "on-device", "edge-ai", "mobile", "browser", "offline", "onnx", "multilingual"],
+        "tags": [
+          "language-identification",
+          "language-detection",
+          "langid",
+          "text-classification",
+          "on-device",
+          "edge-ai",
+          "mobile",
+          "browser",
+          "offline",
+          "onnx",
+          "multilingual"
+        ],
         "pipelineTag": "text-classification",
         "libraryName": null
       },
       "languages": {
         "count": 84,
-        "codes": ["af", "am", "ar", "as", "az", "be", "bg", "bn", "bo", "ca", "chr", "cs", "cy", "da", "de", "dv", "el", "en", "eo", "es", "et", "eu", "fa", "fi", "fr", "ga", "gl", "gu", "he", "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ka", "kk", "km", "kn", "ko", "ku", "ky", "la", "lo", "lt", "lv", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "or", "pa", "pl", "pt", "ro", "ru", "si", "sk", "sl", "sq", "sr", "st", "sv", "sw", "syr", "ta", "te", "th", "tl", "tr", "ug", "uk", "ur", "vi", "xh", "yo", "zh"],
+        "codes": [
+          "af",
+          "am",
+          "ar",
+          "as",
+          "az",
+          "be",
+          "bg",
+          "bn",
+          "bo",
+          "ca",
+          "chr",
+          "cs",
+          "cy",
+          "da",
+          "de",
+          "dv",
+          "el",
+          "en",
+          "eo",
+          "es",
+          "et",
+          "eu",
+          "fa",
+          "fi",
+          "fr",
+          "ga",
+          "gl",
+          "gu",
+          "he",
+          "hi",
+          "hr",
+          "hu",
+          "hy",
+          "id",
+          "is",
+          "it",
+          "ja",
+          "ka",
+          "kk",
+          "km",
+          "kn",
+          "ko",
+          "ku",
+          "ky",
+          "la",
+          "lo",
+          "lt",
+          "lv",
+          "mk",
+          "ml",
+          "mn",
+          "mr",
+          "ms",
+          "my",
+          "ne",
+          "nl",
+          "no",
+          "or",
+          "pa",
+          "pl",
+          "pt",
+          "ro",
+          "ru",
+          "si",
+          "sk",
+          "sl",
+          "sq",
+          "sr",
+          "st",
+          "sv",
+          "sw",
+          "syr",
+          "ta",
+          "te",
+          "th",
+          "tl",
+          "tr",
+          "ug",
+          "uk",
+          "ur",
+          "vi",
+          "xh",
+          "yo",
+          "zh"
+        ],
         "basis": "derived",
-        "source": "Sources/Tongue/Resources/tongue_meta.json"
+        "source": "Sources/Tongue/SDK/Resources/tongue_meta.json"
       },
       "notices": [
-        { "kind": "data", "name": "Tatoeba", "by": "Tatoeba contributors", "license": "CC-BY-2.0-FR", "source": "https://tatoeba.org", "copyright": "© Tatoeba contributors" },
-        { "kind": "data", "name": "Hunspell dictionary, English", "by": "wooorm/dictionaries contributors", "license": "LicenseRef-hunspell-en", "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en" },
-        { "kind": "data", "name": "Hunspell dictionary, Dutch", "by": "wooorm/dictionaries contributors", "license": "LicenseRef-hunspell-nl", "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/nl" },
-        { "kind": "data", "name": "Hunspell dictionary, Lithuanian", "by": "wooorm/dictionaries contributors", "license": "LicenseRef-hunspell-lt", "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/lt" },
-        { "kind": "data", "name": "Hunspell dictionary, Russian", "by": "wooorm/dictionaries contributors", "license": "LicenseRef-hunspell-ru", "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/ru" },
-        { "kind": "data", "name": "Hunspell dictionary, Turkish", "by": "wooorm/dictionaries contributors", "license": "LicenseRef-hunspell-tr", "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/tr" },
-        { "kind": "data", "name": "Hunspell dictionary, Persian", "by": "wooorm/dictionaries contributors", "license": ["LicenseRef-hunspell-fa", "Apache-2.0"], "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/fa" },
-        { "kind": "data", "name": "Universal Dependencies treebanks", "by": "the Universal Dependencies contributors", "license": "CC-BY-4.0", "source": "https://universaldependencies.org", "note": "UD_Spanish-AnCora, UD_Catalan-AnCora, UD_Finnish-FTB, UD_Italian-MarkIT and UD_Portuguese-Porttinari." }
+        {
+          "kind": "data",
+          "name": "Tatoeba",
+          "by": "Tatoeba contributors",
+          "license": "CC-BY-2.0-FR",
+          "source": "https://tatoeba.org",
+          "copyright": "\u00a9 Tatoeba contributors"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, English",
+          "by": "wooorm/dictionaries contributors",
+          "license": "LicenseRef-hunspell-en",
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, Dutch",
+          "by": "wooorm/dictionaries contributors",
+          "license": "LicenseRef-hunspell-nl",
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/nl"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, Lithuanian",
+          "by": "wooorm/dictionaries contributors",
+          "license": "LicenseRef-hunspell-lt",
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/lt"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, Russian",
+          "by": "wooorm/dictionaries contributors",
+          "license": "LicenseRef-hunspell-ru",
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/ru"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, Turkish",
+          "by": "wooorm/dictionaries contributors",
+          "license": "LicenseRef-hunspell-tr",
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/tr"
+        },
+        {
+          "kind": "data",
+          "name": "Hunspell dictionary, Persian",
+          "by": "wooorm/dictionaries contributors",
+          "license": [
+            "LicenseRef-hunspell-fa",
+            "Apache-2.0"
+          ],
+          "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/fa"
+        },
+        {
+          "kind": "data",
+          "name": "Universal Dependencies treebanks",
+          "by": "the Universal Dependencies contributors",
+          "license": "CC-BY-4.0",
+          "source": "https://universaldependencies.org",
+          "note": "UD_Spanish-AnCora, UD_Catalan-AnCora, UD_Finnish-FTB, UD_Italian-MarkIT and UD_Portuguese-Porttinari."
+        }
       ],
       "demo": {
         "space": null,
@@ -667,70 +1736,374 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Toxic", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:toxic", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/toxic", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Toxic",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:toxic",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/toxic",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/toxic",
         "url": "https://huggingface.co/desert-ant-labs/toxic",
-        "revision": "v0.2.2",
+        "revision": "v0.2.3",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [],
       "hub": {
-        "tags": ["hate-speech", "hate-speech-detection", "toxicity-classification", "content-moderation", "offensive-language", "text-classification", "on-device", "edge-ai", "mobile", "ios", "android", "browser", "offline", "litert", "tflite", "core-ml", "onnx", "multilingual"],
+        "tags": [
+          "hate-speech",
+          "hate-speech-detection",
+          "toxicity-classification",
+          "content-moderation",
+          "offensive-language",
+          "text-classification",
+          "on-device",
+          "edge-ai",
+          "mobile",
+          "ios",
+          "android",
+          "browser",
+          "offline",
+          "core-ml",
+          "onnx",
+          "multilingual"
+        ],
         "pipelineTag": "text-classification",
         "libraryName": null
       },
       "languages": {
         "count": 35,
-        "codes": ["ar", "bg", "ca", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "he", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th", "tr", "uk", "vi", "zh"],
+        "codes": [
+          "ar",
+          "bg",
+          "ca",
+          "cs",
+          "da",
+          "de",
+          "el",
+          "en",
+          "es",
+          "et",
+          "fi",
+          "fr",
+          "he",
+          "hi",
+          "hr",
+          "hu",
+          "id",
+          "it",
+          "ja",
+          "ko",
+          "lt",
+          "lv",
+          "nl",
+          "pl",
+          "pt",
+          "ro",
+          "ru",
+          "sk",
+          "sl",
+          "sv",
+          "th",
+          "tr",
+          "uk",
+          "vi",
+          "zh"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/toxic"
       },
       "notices": [
-        { "kind": "model", "name": "mmBERT-small", "by": "Johns Hopkins University, Center for Language and Speech Processing", "license": "MIT", "source": "https://huggingface.co/jhu-clsp/mmBERT-small", "note": "The encoder, fine-tuned. Its tokenizer files are redistributed unchanged." },
-        { "kind": "model", "name": "mmBERT-base", "by": "Johns Hopkins University, Center for Language and Speech Processing", "license": "MIT", "source": "https://huggingface.co/jhu-clsp/mmBERT-base", "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on." },
-        { "kind": "model", "name": "multilingual-e5-large", "by": "Microsoft", "license": "MIT", "source": "https://huggingface.co/intfloat/multilingual-e5-large", "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on." },
-        { "kind": "model", "name": "BGE-M3", "by": "Beijing Academy of Artificial Intelligence", "license": "MIT", "source": "https://huggingface.co/BAAI/bge-m3", "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on." },
-        { "kind": "file", "name": "Gemma 2 tokenizer", "by": "Google", "license": "Apache-2.0", "source": "https://github.com/google/gemma_pytorch", "note": "The vocabulary in `tokenizer.json`, as mmBERT uses it." },
-        { "kind": "data", "name": "OffensEval 2020", "by": "Marcos Zampieri, Preslav Nakov, Sara Rosenthal, Pepa Atanasova, Georgi Karadzhov, Hamdy Mubarak, Leon Derczynski, Zeses Pitenis and Çağrı Çöltekin", "license": ["CC-BY-4.0", "CC-BY-2.0"], "source": "https://huggingface.co/datasets/strombergnlp/offenseval_2020", "note": "The Turkish part is CC BY 2.0." },
-        { "kind": "data", "name": "HateXplain", "by": "Binny Mathew, Punyajoy Saha, Seid Muhie Yimam, Chris Biemann, Pawan Goyal and Animesh Mukherjee", "license": "MIT", "source": "https://github.com/hate-alert/HateXplain" },
-        { "kind": "data", "name": "GermEval 2018", "by": "Michael Wiegand, Melanie Siegel and Josef Ruppenhofer", "license": "CC-BY-4.0", "source": "https://github.com/uds-lsv/GermEval-2018-Data" },
-        { "kind": "data", "name": "HOCON34k", "by": "Max-Emanuel Keller, Maximilian Auch, Alexander Döschl, Fabian Vlk, Julian Quernheim, Mike Hartmann, Peter Mandl, Alexander Kaul and Markus Franz", "license": "CC-BY-4.0", "source": "https://zenodo.org/records/12665948" },
-        { "kind": "data", "name": "Polish Cyberbullying Dataset", "by": "Michal Ptaszynski, Agata Pieciukiewicz, Pawel Dybala, Pawel Skrzek, Kamil Soliwoda, Marcin Fortuna, Gniewosz Leliwa and Michal Wroczynski", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/ptaszynski/PolishCyberbullyingDataset" },
-        { "kind": "data", "name": "MuTox", "by": "Meta", "license": "MIT", "source": "https://github.com/facebookresearch/seamless_communication/blob/main/src/seamless_communication/cli/toxicity/mutox/README.md" },
-        { "kind": "data", "name": "Measuring Hate Speech", "by": "Chris J. Kennedy, Geoff Bacon, Alexander Sahn and Claudia von Vacano, D-Lab, University of California, Berkeley", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/ucberkeley-dlab/measuring-hate-speech" },
-        { "kind": "data", "name": "Social Bias Frames", "by": "Maarten Sap, Saadia Gabriel, Lianhui Qin, Dan Jurafsky, Noah A. Smith and Yejin Choi", "license": "CC-BY-4.0", "source": "https://maartensap.com/social-bias-frames/" },
-        { "kind": "data", "name": "Dynamically Generated Hate Speech Dataset", "by": "Bertie Vidgen, Tristan Thrush, Zeerak Waseem and Douwe Kiela", "license": "CC-BY-4.0", "source": "https://github.com/bvidgen/Dynamically-Generated-Hate-Speech-Dataset" },
-        { "kind": "data", "name": "Gab Hate Corpus", "by": "Brendan Kennedy, Mohammad Atari, Aida Mostafazadeh Davani and others, University of Southern California", "license": "CC-BY-4.0", "source": "https://osf.io/edua3/" },
-        { "kind": "data", "name": "Contextual Abuse Dataset", "by": "Bertie Vidgen, Dong Nguyen, Helen Margetts, Patricia Rossini and Rebekah Tromble", "license": "CC-BY-4.0", "source": "https://zenodo.org/records/4881008" },
-        { "kind": "data", "name": "Implicit Hate Corpus", "by": "Mai ElSherief, Caleb Ziems, David Muchlinski, Vaishnavi Anupindi, Jordyn Seybolt, Munmun De Choudhury and Diyi Yang", "license": "CC-BY-4.0", "source": "https://github.com/SALT-NLP/implicit-hate" },
-        { "kind": "data", "name": "Detecting East Asian Prejudice on Social Media", "by": "Bertie Vidgen, Austin Botelho, David Broniatowski, Ella Guest, Matthew Hall, Helen Margetts, Rebekah Tromble, Zeerak Waseem and Scott Hale", "license": "CC-BY-4.0", "source": "https://zenodo.org/records/3816667" },
-        { "kind": "data", "name": "Hate Speech and Offensive Language", "by": "Thomas Davidson, Dana Warmsley, Michael Macy and Ingmar Weber", "license": "MIT", "source": "https://github.com/t-davidson/hate-speech-and-offensive-language" },
-        { "kind": "data", "name": "Slur Corpus", "by": "Jana Kurrek, Haji Mohammad Saleem and Derek Ruths", "license": "MIT", "source": "https://github.com/networkdynamics/slur-corpus" },
-        { "kind": "data", "name": "Counterspeech on YouTube", "by": "Binny Mathew, Punyajoy Saha, Hardik Tharad, Subham Rajgaria, Prajwal Singhania, Suman Kalyan Maity, Pawan Goyal and Animesh Mukherjee", "license": "MIT", "source": "https://github.com/hate-alert/Countering_Hate_Speech_ICWSM2019" },
-        { "kind": "data", "name": "Antisemitism on Twitter", "by": "Gunther Jikeli, Sameer Karali, Daniel Miehling and Katharina Soemer", "license": "CC-BY-4.0", "source": "https://zenodo.org/records/14448399" },
-        { "kind": "data", "name": "Online Misogyny", "by": "Ella Guest, Bertie Vidgen, Alexandros Mittos, Nishanth Sastry, Gareth Tyson and Helen Margetts", "license": "MIT", "source": "https://github.com/ellamguest/online-misogyny-eacl2021" },
-        { "kind": "data", "name": "HatemojiBuild", "by": "Hannah Rose Kirk, Bertie Vidgen, Paul Röttger, Tristan Thrush and Scott A. Hale", "license": "CC-BY-4.0", "source": "https://github.com/HannahKirk/Hatemoji" },
-        { "kind": "data", "name": "ConvAbuse", "by": "Amanda Cercas Curry, Gavin Abercrombie and Verena Rieser", "license": "CC-BY-4.0", "source": "https://github.com/amandacurry/convabuse" },
-        { "kind": "data", "name": "GAHD", "by": "Janis Goldzycher, Paul Röttger and Gerold Schneider", "license": "CC-BY-4.0", "source": "https://github.com/jagol/gahd" },
-        { "kind": "data", "name": "RO-Offense", "by": "the ReaderBench group, University Politehnica of Bucharest", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/readerbench/ro-offense" },
-        { "kind": "data", "name": "FB-RO-Offense", "by": "the ReaderBench group, University Politehnica of Bucharest", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/readerbench/ro-fb-offense" },
-        { "kind": "data", "name": "RO-Offense Sequences", "by": "the ReaderBench group, University Politehnica of Bucharest", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/readerbench/ro-offense-sequences" },
-        { "kind": "data", "name": "Salamandra Guard dataset", "by": "Language Technologies Lab, Barcelona Supercomputing Center", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/BSC-LT/salamandra-guard-dataset", "copyright": "Copyright (c) 2026 by Language Technologies Lab, Barcelona Supercomputing Center" },
-        { "kind": "data", "name": "Aegis AI Content Safety Dataset 1.0", "by": "NVIDIA", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-1.0" },
-        { "kind": "data", "name": "Aegis AI Content Safety Dataset 2.0", "by": "NVIDIA", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0" },
-        { "kind": "data", "name": "Nemotron Safety Guard Dataset v3", "by": "NVIDIA", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/nvidia/Nemotron-Safety-Guard-Dataset-v3" },
-        { "kind": "data", "name": "ToxiFrench", "by": "Axel Delaval, Shujian Yang, Haicheng Wang, Han Qiu and Jialiang Lu", "license": "MIT", "source": "https://huggingface.co/datasets/AxelDlv00/ToxiFrench" },
-        { "kind": "data", "name": "ALIA-es discriminative hate speech", "by": "SINAI research group, Universidad de Jaén", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/SINAI/ALIA-es-discriminative-hate-speech" },
-        { "kind": "data", "name": "Portuguese toxicity annotations", "by": "Nicholas Kluge Corrêa, Aniket Sen, Shiza Fatimah, Sophia Falk, Lennard Landgraf, Julia Kastner and Lucie Flek", "license": "Apache-2.0", "source": "https://huggingface.co/datasets/Polygl0t/portuguese-toxicity-qwen-annotations", "note": "The labels; the texts keep their sources' licenses." }
+        {
+          "kind": "model",
+          "name": "mmBERT-small",
+          "by": "Johns Hopkins University, Center for Language and Speech Processing",
+          "license": "MIT",
+          "source": "https://huggingface.co/jhu-clsp/mmBERT-small",
+          "note": "The encoder, fine-tuned. Its tokenizer files are redistributed unchanged."
+        },
+        {
+          "kind": "model",
+          "name": "mmBERT-base",
+          "by": "Johns Hopkins University, Center for Language and Speech Processing",
+          "license": "MIT",
+          "source": "https://huggingface.co/jhu-clsp/mmBERT-base",
+          "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on."
+        },
+        {
+          "kind": "model",
+          "name": "multilingual-e5-large",
+          "by": "Microsoft",
+          "license": "MIT",
+          "source": "https://huggingface.co/intfloat/multilingual-e5-large",
+          "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on."
+        },
+        {
+          "kind": "model",
+          "name": "BGE-M3",
+          "by": "Beijing Academy of Artificial Intelligence",
+          "license": "MIT",
+          "source": "https://huggingface.co/BAAI/bge-m3",
+          "note": "Distilled from: a classifier fine-tuned from it is part of the teacher whose scores the weights were trained on."
+        },
+        {
+          "kind": "file",
+          "name": "Gemma 2 tokenizer",
+          "by": "Google",
+          "license": "Apache-2.0",
+          "source": "https://github.com/google/gemma_pytorch",
+          "note": "The vocabulary in `tokenizer.json`, as mmBERT uses it."
+        },
+        {
+          "kind": "data",
+          "name": "OffensEval 2020",
+          "by": "Marcos Zampieri, Preslav Nakov, Sara Rosenthal, Pepa Atanasova, Georgi Karadzhov, Hamdy Mubarak, Leon Derczynski, Zeses Pitenis and \u00c7a\u011fr\u0131 \u00c7\u00f6ltekin",
+          "license": [
+            "CC-BY-4.0",
+            "CC-BY-2.0"
+          ],
+          "source": "https://huggingface.co/datasets/strombergnlp/offenseval_2020",
+          "note": "The Turkish part is CC BY 2.0."
+        },
+        {
+          "kind": "data",
+          "name": "HateXplain",
+          "by": "Binny Mathew, Punyajoy Saha, Seid Muhie Yimam, Chris Biemann, Pawan Goyal and Animesh Mukherjee",
+          "license": "MIT",
+          "source": "https://github.com/hate-alert/HateXplain"
+        },
+        {
+          "kind": "data",
+          "name": "GermEval 2018",
+          "by": "Michael Wiegand, Melanie Siegel and Josef Ruppenhofer",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/uds-lsv/GermEval-2018-Data"
+        },
+        {
+          "kind": "data",
+          "name": "HOCON34k",
+          "by": "Max-Emanuel Keller, Maximilian Auch, Alexander D\u00f6schl, Fabian Vlk, Julian Quernheim, Mike Hartmann, Peter Mandl, Alexander Kaul and Markus Franz",
+          "license": "CC-BY-4.0",
+          "source": "https://zenodo.org/records/12665948"
+        },
+        {
+          "kind": "data",
+          "name": "Polish Cyberbullying Dataset",
+          "by": "Michal Ptaszynski, Agata Pieciukiewicz, Pawel Dybala, Pawel Skrzek, Kamil Soliwoda, Marcin Fortuna, Gniewosz Leliwa and Michal Wroczynski",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/ptaszynski/PolishCyberbullyingDataset"
+        },
+        {
+          "kind": "data",
+          "name": "MuTox",
+          "by": "Meta",
+          "license": "MIT",
+          "source": "https://github.com/facebookresearch/seamless_communication/blob/main/src/seamless_communication/cli/toxicity/mutox/README.md"
+        },
+        {
+          "kind": "data",
+          "name": "Measuring Hate Speech",
+          "by": "Chris J. Kennedy, Geoff Bacon, Alexander Sahn and Claudia von Vacano, D-Lab, University of California, Berkeley",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/ucberkeley-dlab/measuring-hate-speech"
+        },
+        {
+          "kind": "data",
+          "name": "Social Bias Frames",
+          "by": "Maarten Sap, Saadia Gabriel, Lianhui Qin, Dan Jurafsky, Noah A. Smith and Yejin Choi",
+          "license": "CC-BY-4.0",
+          "source": "https://maartensap.com/social-bias-frames/"
+        },
+        {
+          "kind": "data",
+          "name": "Dynamically Generated Hate Speech Dataset",
+          "by": "Bertie Vidgen, Tristan Thrush, Zeerak Waseem and Douwe Kiela",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/bvidgen/Dynamically-Generated-Hate-Speech-Dataset"
+        },
+        {
+          "kind": "data",
+          "name": "Gab Hate Corpus",
+          "by": "Brendan Kennedy, Mohammad Atari, Aida Mostafazadeh Davani and others, University of Southern California",
+          "license": "CC-BY-4.0",
+          "source": "https://osf.io/edua3/"
+        },
+        {
+          "kind": "data",
+          "name": "Contextual Abuse Dataset",
+          "by": "Bertie Vidgen, Dong Nguyen, Helen Margetts, Patricia Rossini and Rebekah Tromble",
+          "license": "CC-BY-4.0",
+          "source": "https://zenodo.org/records/4881008"
+        },
+        {
+          "kind": "data",
+          "name": "Implicit Hate Corpus",
+          "by": "Mai ElSherief, Caleb Ziems, David Muchlinski, Vaishnavi Anupindi, Jordyn Seybolt, Munmun De Choudhury and Diyi Yang",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/SALT-NLP/implicit-hate"
+        },
+        {
+          "kind": "data",
+          "name": "Detecting East Asian Prejudice on Social Media",
+          "by": "Bertie Vidgen, Austin Botelho, David Broniatowski, Ella Guest, Matthew Hall, Helen Margetts, Rebekah Tromble, Zeerak Waseem and Scott Hale",
+          "license": "CC-BY-4.0",
+          "source": "https://zenodo.org/records/3816667"
+        },
+        {
+          "kind": "data",
+          "name": "Hate Speech and Offensive Language",
+          "by": "Thomas Davidson, Dana Warmsley, Michael Macy and Ingmar Weber",
+          "license": "MIT",
+          "source": "https://github.com/t-davidson/hate-speech-and-offensive-language"
+        },
+        {
+          "kind": "data",
+          "name": "Slur Corpus",
+          "by": "Jana Kurrek, Haji Mohammad Saleem and Derek Ruths",
+          "license": "MIT",
+          "source": "https://github.com/networkdynamics/slur-corpus"
+        },
+        {
+          "kind": "data",
+          "name": "Counterspeech on YouTube",
+          "by": "Binny Mathew, Punyajoy Saha, Hardik Tharad, Subham Rajgaria, Prajwal Singhania, Suman Kalyan Maity, Pawan Goyal and Animesh Mukherjee",
+          "license": "MIT",
+          "source": "https://github.com/hate-alert/Countering_Hate_Speech_ICWSM2019"
+        },
+        {
+          "kind": "data",
+          "name": "Antisemitism on Twitter",
+          "by": "Gunther Jikeli, Sameer Karali, Daniel Miehling and Katharina Soemer",
+          "license": "CC-BY-4.0",
+          "source": "https://zenodo.org/records/14448399"
+        },
+        {
+          "kind": "data",
+          "name": "Online Misogyny",
+          "by": "Ella Guest, Bertie Vidgen, Alexandros Mittos, Nishanth Sastry, Gareth Tyson and Helen Margetts",
+          "license": "MIT",
+          "source": "https://github.com/ellamguest/online-misogyny-eacl2021"
+        },
+        {
+          "kind": "data",
+          "name": "HatemojiBuild",
+          "by": "Hannah Rose Kirk, Bertie Vidgen, Paul R\u00f6ttger, Tristan Thrush and Scott A. Hale",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/HannahKirk/Hatemoji"
+        },
+        {
+          "kind": "data",
+          "name": "ConvAbuse",
+          "by": "Amanda Cercas Curry, Gavin Abercrombie and Verena Rieser",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/amandacurry/convabuse"
+        },
+        {
+          "kind": "data",
+          "name": "GAHD",
+          "by": "Janis Goldzycher, Paul R\u00f6ttger and Gerold Schneider",
+          "license": "CC-BY-4.0",
+          "source": "https://github.com/jagol/gahd"
+        },
+        {
+          "kind": "data",
+          "name": "RO-Offense",
+          "by": "the ReaderBench group, University Politehnica of Bucharest",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/readerbench/ro-offense"
+        },
+        {
+          "kind": "data",
+          "name": "FB-RO-Offense",
+          "by": "the ReaderBench group, University Politehnica of Bucharest",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/readerbench/ro-fb-offense"
+        },
+        {
+          "kind": "data",
+          "name": "RO-Offense Sequences",
+          "by": "the ReaderBench group, University Politehnica of Bucharest",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/readerbench/ro-offense-sequences"
+        },
+        {
+          "kind": "data",
+          "name": "Salamandra Guard dataset",
+          "by": "Language Technologies Lab, Barcelona Supercomputing Center",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/BSC-LT/salamandra-guard-dataset",
+          "copyright": "Copyright (c) 2026 by Language Technologies Lab, Barcelona Supercomputing Center"
+        },
+        {
+          "kind": "data",
+          "name": "Aegis AI Content Safety Dataset 1.0",
+          "by": "NVIDIA",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-1.0"
+        },
+        {
+          "kind": "data",
+          "name": "Aegis AI Content Safety Dataset 2.0",
+          "by": "NVIDIA",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0"
+        },
+        {
+          "kind": "data",
+          "name": "Nemotron Safety Guard Dataset v3",
+          "by": "NVIDIA",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/nvidia/Nemotron-Safety-Guard-Dataset-v3"
+        },
+        {
+          "kind": "data",
+          "name": "ToxiFrench",
+          "by": "Axel Delaval, Shujian Yang, Haicheng Wang, Han Qiu and Jialiang Lu",
+          "license": "MIT",
+          "source": "https://huggingface.co/datasets/AxelDlv00/ToxiFrench"
+        },
+        {
+          "kind": "data",
+          "name": "ALIA-es discriminative hate speech",
+          "by": "SINAI research group, Universidad de Ja\u00e9n",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/datasets/SINAI/ALIA-es-discriminative-hate-speech"
+        },
+        {
+          "kind": "data",
+          "name": "Portuguese toxicity annotations",
+          "by": "Nicholas Kluge Corr\u00eaa, Aniket Sen, Shiza Fatimah, Sophia Falk, Lennard Landgraf, Julia Kastner and Lucie Flek",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/datasets/Polygl0t/portuguese-toxicity-qwen-annotations",
+          "note": "The labels; the texts keep their sources' licenses."
+        }
       ],
       "demo": {
-        "space": null,
+        "space": "desert-ant-labs/toxic-demo",
         "embed": null,
         "page": "https://desertant.com/models/toxic/"
       }
@@ -745,36 +2118,98 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Uhm", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:uhm", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/uhm", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Uhm",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:uhm",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/uhm",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/uhm",
         "url": "https://huggingface.co/desert-ant-labs/uhm",
-        "revision": "v1.2.0",
+        "revision": "v1.2.1",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "coreai", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [
-        { "id": "high", "default": true, "note": "DistilHuBERT. The base tier is unpublished." }
+        {
+          "id": "high",
+          "default": true,
+          "note": "DistilHuBERT. The base tier is unpublished."
+        }
       ],
       "hub": {
-        "tags": ["audio", "speech", "filler-detection", "disfluency", "on-device", "core-ml", "litert", "onnx"],
+        "tags": [
+          "audio",
+          "speech",
+          "filler-detection",
+          "disfluency",
+          "on-device",
+          "core-ml",
+          "onnx"
+        ],
         "pipelineTag": "audio-classification",
         "libraryName": null
       },
       "languages": {
         "count": 5,
-        "codes": ["de", "en", "es", "fr", "nl"],
+        "codes": [
+          "de",
+          "en",
+          "es",
+          "fr",
+          "nl"
+        ],
         "basis": "declared",
         "source": "https://huggingface.co/desert-ant-labs/uhm"
       },
       "notices": [
-        { "kind": "model", "name": "DistilHuBERT", "by": "NTU Speech Processing and Machine Learning Lab", "license": "Apache-2.0", "source": "https://huggingface.co/ntu-spml/distilhubert", "note": "Fine-tuned." },
-        { "kind": "model", "name": "HuBERT base", "by": "Meta", "license": "Apache-2.0", "source": "https://huggingface.co/facebook/hubert-base-ls960", "note": "DistilHuBERT was distilled from it." },
-        { "kind": "data", "name": "AMI Meeting Corpus", "by": "University of Edinburgh CSTR and the AMI consortium", "license": "CC-BY-4.0", "source": "https://groups.inf.ed.ac.uk/ami/corpus/" }
+        {
+          "kind": "model",
+          "name": "DistilHuBERT",
+          "by": "NTU Speech Processing and Machine Learning Lab",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/ntu-spml/distilhubert",
+          "note": "Fine-tuned."
+        },
+        {
+          "kind": "model",
+          "name": "HuBERT base",
+          "by": "Meta",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/facebook/hubert-base-ls960",
+          "note": "DistilHuBERT was distilled from it."
+        },
+        {
+          "kind": "data",
+          "name": "AMI Meeting Corpus",
+          "by": "University of Edinburgh CSTR and the AMI consortium",
+          "license": "CC-BY-4.0",
+          "source": "https://groups.inf.ed.ac.uk/ami/corpus/"
+        }
       ],
       "demo": {
         "space": null,
@@ -812,8 +2247,7 @@
           "status": "live",
           "package": "@desert-ant-labs/voz",
           "platforms": [
-            "web",
-            "node"
+            "web"
           ]
         }
       },
@@ -821,13 +2255,12 @@
         "source": "hub",
         "repo": "desert-ant-labs/voz",
         "url": "https://huggingface.co/desert-ant-labs/voz",
-        "revision": "v0.5.0",
+        "revision": "v0.7.0",
         "license": "desert-ant-labs-source-available"
       },
       "runtime": [
         "coreml",
-        "litert",
-        "onnx"
+        "antkernels"
       ],
       "variants": [],
       "hub": {
@@ -838,7 +2271,6 @@
           "word-timestamps",
           "on-device",
           "core-ml",
-          "litert",
           "apple-neural-engine",
           "multilingual"
         ],
@@ -878,7 +2310,14 @@
         "source": null
       },
       "notices": [
-        { "kind": "model", "name": "Parakeet TDT 0.6B v3", "by": "NVIDIA", "license": "CC-BY-4.0", "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3", "note": "Converted for Core ML, LiteRT and ONNX Runtime and compressed. The weight values are otherwise unchanged." }
+        {
+          "kind": "model",
+          "name": "Parakeet TDT 0.6B v3",
+          "by": "NVIDIA",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+          "note": "Converted for Core ML and Ant Kernels and compressed. The weight values are otherwise unchanged."
+        }
       ],
       "demo": null
     },
@@ -892,43 +2331,767 @@
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Who", "platforms": ["apple", "linux", "windows"] },
-        "kotlin": { "status": "live", "package": "ai.desertant:who", "platforms": ["android"] },
-        "js": { "status": "live", "package": "@desert-ant-labs/who", "platforms": ["web", "node"] }
+        "swift": {
+          "status": "live",
+          "package": "Who",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "live",
+          "package": "ai.desertant:who",
+          "platforms": [
+            "android"
+          ]
+        },
+        "js": {
+          "status": "live",
+          "package": "@desert-ant-labs/who",
+          "platforms": [
+            "web",
+            "node"
+          ]
+        }
       },
       "weights": {
         "source": "hub",
         "repo": "desert-ant-labs/who",
         "url": "https://huggingface.co/desert-ant-labs/who",
-        "revision": "v0.3.4",
+        "revision": "v0.3.5",
         "license": "desert-ant-labs-source-available"
       },
-      "runtime": ["coreml", "litert"],
+      "runtime": [
+        "coreml",
+        "antkernels"
+      ],
       "variants": [
-        { "id": "fp16", "default": true, "note": "Weights as float16 Core ML graphs, about 81 MB; Apple platforms only." },
-        { "id": "int8", "default": false, "note": "Weights stored as 8-bit integers: about 42 MB of Core ML graphs on Apple platforms, the same turns; the one precision elsewhere, about 49 MB of LiteRT graphs, where it is the default." }
+        {
+          "id": "fp16",
+          "default": true,
+          "note": "Weights as float16 Core ML graphs, about 81 MB; Apple platforms only."
+        },
+        {
+          "id": "int8",
+          "default": false,
+          "note": "Weights stored as 8-bit integers: about 42 MB of Core ML graphs on Apple platforms, the same turns; the one precision elsewhere, as Ant Kernels files, where it is the default."
+        }
       ],
       "hub": {
-        "tags": ["audio", "speaker-diarization", "diarization", "speech", "on-device", "core-ml", "litert", "onnx"],
+        "tags": [
+          "audio",
+          "speaker-diarization",
+          "diarization",
+          "speech",
+          "on-device",
+          "core-ml",
+          "onnx"
+        ],
         "pipelineTag": "voice-activity-detection",
         "libraryName": null
       },
       "languages": null,
       "notices": [
-        { "kind": "model", "name": "speaker-diarization-community-1", "by": "pyannoteAI", "license": "CC-BY-4.0", "source": "https://huggingface.co/pyannote-community/speaker-diarization-community-1", "note": "Who's voice graph derives from it." },
-        { "kind": "data", "name": "LibriSpeech", "by": "Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur", "license": "CC-BY-4.0", "source": "https://www.openslr.org/12" },
-        { "kind": "data", "name": "MUSAN", "by": "David Snyder, Guoguo Chen and Daniel Povey", "license": "CC-BY-4.0", "source": "https://www.openslr.org/17" },
-        { "kind": "data", "name": "AMI Meeting Corpus", "by": "University of Edinburgh CSTR and the AMI consortium", "license": "CC-BY-4.0", "source": "https://groups.inf.ed.ac.uk/ami/corpus/" },
-        { "kind": "data", "name": "ICSI Meeting Corpus", "by": "International Computer Science Institute", "license": "CC-BY-4.0", "source": "https://groups.inf.ed.ac.uk/ami/icsi/" },
-        { "kind": "data", "name": "CHiME-6", "by": "the CHiME challenge organizers", "license": "CC-BY-SA-4.0", "source": "https://www.openslr.org/150/" },
-        { "kind": "data", "name": "AliMeeting", "by": "Alibaba DAMO Academy", "license": "CC-BY-SA-4.0", "source": "https://www.openslr.org/119/" },
-        { "kind": "data", "name": "AISHELL-4", "by": "Beijing Shell Shell Technology", "license": "CC-BY-SA-4.0", "source": "https://www.openslr.org/111/" }
+        {
+          "kind": "model",
+          "name": "speaker-diarization-community-1",
+          "by": "pyannoteAI",
+          "license": "CC-BY-4.0",
+          "source": "https://huggingface.co/pyannote-community/speaker-diarization-community-1",
+          "note": "Who's voice graph derives from it."
+        },
+        {
+          "kind": "data",
+          "name": "LibriSpeech",
+          "by": "Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur",
+          "license": "CC-BY-4.0",
+          "source": "https://www.openslr.org/12"
+        },
+        {
+          "kind": "data",
+          "name": "MUSAN",
+          "by": "David Snyder, Guoguo Chen and Daniel Povey",
+          "license": "CC-BY-4.0",
+          "source": "https://www.openslr.org/17"
+        },
+        {
+          "kind": "data",
+          "name": "AMI Meeting Corpus",
+          "by": "University of Edinburgh CSTR and the AMI consortium",
+          "license": "CC-BY-4.0",
+          "source": "https://groups.inf.ed.ac.uk/ami/corpus/"
+        },
+        {
+          "kind": "data",
+          "name": "ICSI Meeting Corpus",
+          "by": "International Computer Science Institute",
+          "license": "CC-BY-4.0",
+          "source": "https://groups.inf.ed.ac.uk/ami/icsi/"
+        },
+        {
+          "kind": "data",
+          "name": "CHiME-6",
+          "by": "the CHiME challenge organizers",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://www.openslr.org/150/"
+        },
+        {
+          "kind": "data",
+          "name": "AliMeeting",
+          "by": "Alibaba DAMO Academy",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://www.openslr.org/119/"
+        },
+        {
+          "kind": "data",
+          "name": "AISHELL-4",
+          "by": "Beijing Shell Shell Technology",
+          "license": "CC-BY-SA-4.0",
+          "source": "https://www.openslr.org/111/"
+        }
       ],
       "demo": {
         "space": null,
         "embed": null,
         "page": "https://desertant.com/models/who/"
       }
+    }
+  ],
+  "llms": [
+    {
+      "id": "diffusion-gemma-26b-nl4",
+      "name": "DiffusionGemma 26B-A4B",
+      "tagline": "26B block-diffusion model with parallel token decoding.",
+      "summary": "Converted .antk weights for Google DeepMind's DiffusionGemma-26B-A4B-it, packaged for the Desert Ant SDK.",
+      "family": "diffusionGemma",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "google/diffusiongemma-26B-A4B-it",
+        "revision": "cd40195554d3cfcb56f34b9adfb66efc790ed5b6",
+        "url": "https://huggingface.co/google/diffusiongemma-26B-A4B-it",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/diffusiongemma-26b-a4b",
+        "url": "https://huggingface.co/desert-ant-labs/diffusiongemma-26b-a4b",
+        "revision": "v0.1.0",
+        "file": "ant/diffusiongemma-26b-a4b-nl4.antk",
+        "sha256": "ba16588d796c43d9e1c7b24a9e776a8f273a0b095aa98c6dbcc702bd585166f4",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm",
+          "diffusion"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "DiffusionGemma-26B-A4B-it",
+          "by": "Google DeepMind",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/google/diffusiongemma-26B-A4B-it",
+          "note": "Converted from commit cd40195554d3cfcb56f34b9adfb66efc790ed5b6 into 4-bit nonlinear .antk weights. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": []
+    },
+    {
+      "id": "gemma4-e2b-nl4",
+      "name": "Gemma 4 E2B",
+      "tagline": "Compact 2B-effective edge model for instant local replies.",
+      "summary": "Converted .antk weights for Google DeepMind's Gemma 4 E2B-it, packaged for the Desert Ant SDK.",
+      "family": "gemma4",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "google/gemma-4-E2B-it",
+        "revision": "4adf15748de9e1a0097b6274cee9c15836c41c37",
+        "url": "https://huggingface.co/google/gemma-4-E2B-it",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/gemma4-e2b",
+        "url": "https://huggingface.co/desert-ant-labs/gemma4-e2b",
+        "revision": "v0.2.0",
+        "file": "ant/gemma4-e2b-nl4.antk",
+        "sha256": "47e0e28fbcb8b408710f8d432246818ebb519f0be7096b0d7f6ff263686f8668",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Gemma 4 E2B-it",
+          "by": "Google DeepMind",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/google/gemma-4-E2B-it",
+          "note": "Converted from commit 4adf15748de9e1a0097b6274cee9c15836c41c37 into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit) .antk weights. Base model weights were not fine-tuned."
+        },
+        {
+          "kind": "model",
+          "name": "Gemma 4 E2B-it Assistant",
+          "by": "Google DeepMind",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/google/gemma-4-E2B-it-assistant",
+          "note": "Converted from commit 2d874ef7d29f9a30599a1e4b3c1cbc9595f005df into an Assistant MTP speculative draft head. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "default": false,
+          "file": "ant/gemma4-e2b-silver.antk",
+          "sha256": "a35d0034f63a2b1c4de65c560919977568afaedb298451eb07078899a8283147",
+          "note": "Desert Ant Silver edition (3.65GB)."
+        },
+        {
+          "id": "assistant-mtp",
+          "default": false,
+          "file": "ant/gemma4-e2b-assistant-mtp.antk",
+          "sha256": "5759114b4388f288d01849bf3d6b6187b0116b1d18c41838efff8625ee81a59b",
+          "note": "Assistant MTP speculative draft sidecar (50MB)."
+        },
+        {
+          "id": "eagle3",
+          "default": false,
+          "file": "ant/gemma4-e2b-eagle3.antk",
+          "sha256": "cfc066a3d36ffbd7cc0a5341c2c249951641fa50e7dbb8c1a55a6b367e8401e1",
+          "note": "EAGLE-3 speculative draft sidecar (49MB)."
+        }
+      ]
+    },
+    {
+      "id": "gemma4-e4b-nl4",
+      "name": "Gemma 4 E4B",
+      "tagline": "Compact 4B-effective model for daily local chat.",
+      "summary": "Converted .antk weights for Google DeepMind's Gemma 4 E4B-it, packaged for the Desert Ant SDK.",
+      "family": "gemma4",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "google/gemma-4-E4B-it",
+        "revision": "4ecc2ba63bcac23ba4a767fc87025b1450f84c9c",
+        "url": "https://huggingface.co/google/gemma-4-E4B-it",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/gemma4-e4b",
+        "url": "https://huggingface.co/desert-ant-labs/gemma4-e4b",
+        "revision": "v0.2.0",
+        "file": "ant/gemma4-e4b-nl4.antk",
+        "sha256": "c7246c3ac51f32bdd001f9edbb33e0d5a3abbe81a9eb05689f858821dee27c02",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Gemma 4 E4B-it",
+          "by": "Google DeepMind",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/google/gemma-4-E4B-it",
+          "note": "Converted from commit 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit) .antk weights. Base model weights were not fine-tuned."
+        },
+        {
+          "kind": "model",
+          "name": "Gemma 4 E4B-it Assistant",
+          "by": "Google DeepMind",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/google/gemma-4-E4B-it-assistant",
+          "note": "Converted from commit 8d0031ea8c2109e2b1e86bb9368a4539b537f80a into an Assistant MTP speculative draft head. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "default": false,
+          "file": "ant/gemma4-e4b-silver.antk",
+          "sha256": "6699c45a728632678e6d32abf888897b46547059d42011626effc4f62cc73039",
+          "note": "Desert Ant Silver edition (5.12GB)."
+        },
+        {
+          "id": "assistant-mtp",
+          "default": false,
+          "file": "ant/gemma4-e4b-assistant-mtp.antk",
+          "sha256": "f8611c10a044cf095389deda7a8cb033b833d0445d3aad5e830f750a87791f69",
+          "note": "Assistant MTP speculative draft sidecar (51MB)."
+        },
+        {
+          "id": "eagle3",
+          "default": false,
+          "file": "ant/gemma4-e4b-eagle3.antk",
+          "sha256": "774dadd7bfb6871b2b8131ca180fc82c5b75b7763705c49496f76e6011d0c6cc",
+          "note": "EAGLE-3 speculative draft sidecar (90MB)."
+        }
+      ]
+    },
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling-2-Mini",
+      "tagline": "Mixture-of-experts model built for local code and math.",
+      "summary": "Converted .antk weights for Thinking Machines Lab's Inkling-2-Mini, packaged for the Desert Ant SDK.",
+      "family": "inkling",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "thinkingmachines/Inkling-2-Mini",
+        "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+        "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/inkling-2-mini",
+        "url": "https://huggingface.co/desert-ant-labs/inkling-2-mini",
+        "revision": "v0.2.0",
+        "file": "ant/inkling2-mini-nv4-nl4.antk",
+        "sha256": "8a7ce5ac51b4c61a30583080bf5365f1d1e7ccd4e85d15ba1702a3be42d45a97",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Inkling-2-Mini",
+          "by": "Thinking Machines Lab",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
+          "note": "Converted from commit 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c into Standard 4-bit (NVFP4 and NL4) and Desert Ant Silver (2-bit and 3-bit routed MoE experts with embedded native DSpark MTP) .antk weights. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "default": false,
+          "file": "ant/inkling-2-mini-silver.antk",
+          "sha256": "1dfe8b254978eaff5ff1062ad0a033c6868b7d9851429dbdbc31f283fe9f4144",
+          "note": "Desert Ant Silver edition (10.67GB)."
+        }
+      ]
+    },
+    {
+      "id": "ministral3-3b-nl4",
+      "name": "Ministral 3 3B",
+      "tagline": "Fast 3B language model running natively on device.",
+      "summary": "Converted .antk weights for Mistral AI's Ministral 3 3B Instruct, packaged for the Desert Ant SDK.",
+      "family": "dense",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+        "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+        "url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/ministral3-3b",
+        "url": "https://huggingface.co/desert-ant-labs/ministral3-3b",
+        "revision": "v0.2.0",
+        "file": "ant/ministral3-3b-nl4.antk",
+        "sha256": "85de9b998338bb1b3c7bd19a2f9c34672814b5b9bf77b0c78f8d2bf49e005835",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Ministral-3-3B-Instruct-2512-BF16",
+          "by": "Mistral AI",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16",
+          "note": "Converted from commit ef287ce8b4b5f858eaf679e9d6402265beb8624f into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit) .antk weights. Base model weights were not fine-tuned."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "default": false,
+          "file": "ant/ministral-3-3b-silver.antk",
+          "sha256": "2a5088f4613fce4238f5e59239dd324aa40ef35f5dfda4e226b8bef287effbbc",
+          "note": "Desert Ant Silver edition (1.63GB)."
+        },
+        {
+          "id": "eagle3",
+          "default": false,
+          "file": "ant/ministral-3-3b-eagle3.antk",
+          "sha256": "17fcb8e3fbe5a5d31b848718234486cf3cce2b914189c6985a7efce574767798",
+          "note": "EAGLE-3 speculative draft sidecar (117MB)."
+        }
+      ]
+    },
+    {
+      "id": "qwen35-4b-nl4",
+      "name": "Qwen3.5-4B",
+      "tagline": "Compact 4B hybrid model for fast local answers and code.",
+      "summary": "Converted .antk weights for Qwen3.5-4B, packaged for the Desert Ant SDK.",
+      "family": "qwen35",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "Qwen/Qwen3.5-4B",
+        "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+        "url": "https://huggingface.co/Qwen/Qwen3.5-4B",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/qwen35-4b",
+        "url": "https://huggingface.co/desert-ant-labs/qwen35-4b",
+        "revision": "v0.2.0",
+        "file": "ant/qwen35-4b-nl4.antk",
+        "sha256": "5f139ea8679cab6cd7f0d0e4f04c5b99f2b404d305ed83ef5819d5f2f09c9798",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Qwen3.5-4B",
+          "by": "Qwen Team, Alibaba Cloud",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/Qwen/Qwen3.5-4B",
+          "note": "Converted from commit 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit with embedded native MTP) .antk weights. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "default": false,
+          "file": "ant/qwen35-4b-silver.antk",
+          "sha256": "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e",
+          "note": "Desert Ant Silver edition (2.16GB)."
+        }
+      ]
+    },
+    {
+      "id": "qwen35-9b-silver",
+      "name": "Qwen3.5-9B",
+      "tagline": "All-purpose 9B model for local writing and code.",
+      "summary": "Converted .antk weights for Qwen3.5-9B, packaged for the Desert Ant SDK.",
+      "family": "qwen35",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "Qwen/Qwen3.5-9B",
+        "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+        "url": "https://huggingface.co/Qwen/Qwen3.5-9B",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/qwen35-9b",
+        "url": "https://huggingface.co/desert-ant-labs/qwen35-9b",
+        "revision": "v0.1.0",
+        "file": "ant/qwen35-9b-silver.antk",
+        "sha256": "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Qwen3.5-9B",
+          "by": "Qwen Team, Alibaba Cloud",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/Qwen/Qwen3.5-9B",
+          "note": "Converted from commit c202236235762e1c871ad0ccb60c8ee5ba337b9a into Desert Ant Silver (mixed 3-bit and 4-bit with embedded native MTP) .antk weights. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": []
+    },
+    {
+      "id": "qwen4-35b-a3b-nl4",
+      "name": "Qwen4-35B-A3B",
+      "tagline": "Flagship 35B MoE model with 3B active parameters.",
+      "summary": "Converted .antk weights for Qwen4-35B-A3B, packaged for the Desert Ant SDK.",
+      "family": "hybrid",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "internal",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "apple",
+            "linux"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "Qwen/Qwen4-35B-A3B",
+        "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+        "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/qwen4-35b-a3b",
+        "url": "https://huggingface.co/desert-ant-labs/qwen4-35b-a3b",
+        "revision": "v0.1.2",
+        "file": "ant/qwen4-m3.antk",
+        "sha256": "4c4b6a9f239b0b6d97c62607d48902f75ec0ffa7a030a5dd0c8f94d3a6484ba8",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Qwen4-35B-A3B",
+          "by": "Qwen Team, Alibaba Cloud",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+          "note": "Converted from commit c93e56b88723044caa5fb44d752795e41f7a0cc8 into Standard MXFP4/NL4 and compact 32GB Mac .antk profiles. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "m3",
+          "default": true,
+          "file": "ant/qwen4-m3.antk",
+          "sha256": "4c4b6a9f239b0b6d97c62607d48902f75ec0ffa7a030a5dd0c8f94d3a6484ba8",
+          "note": "Default MXFP4/NL4 mixed-precision profile (25 GiB)."
+        },
+        {
+          "id": "x",
+          "default": false,
+          "file": "ant/qwen4-x.antk",
+          "sha256": "635f56bbabae84edcbc61a1a3067549f48ec98d8d30dcb70b867a2f159a3d207",
+          "note": "Compact 32 GB Mac profile (23 GiB)."
+        }
+      ]
     }
   ]
 }

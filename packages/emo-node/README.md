@@ -2,16 +2,12 @@
 
 On-device multilingual emoji suggestions for JavaScript that run in the browser and in Node. Give Emo a short task, calendar entry, note, or message and it returns ranked emoji across 23 languages. Text stays local.
 
-Two entries share one `Emo` API:
+The package has two entries with the same `Emo` API:
 
-- **`@desert-ant-labs/emo`** (default): a WebAssembly pipeline with [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference, for the **browser**. It has no native dependencies, so a single import builds cleanly for every target of a multi-target bundler (Next.js, Remix, SvelteKit, Nuxt), including the browser bundle and the Client-Component SSR pass those frameworks render in Node. It is safe to *import* during server-side rendering, but LiteRT.js needs a browser (or Web Worker) to initialize, so `Emo.load()` runs inference only in the browser; calling it in plain Node throws an actionable error pointing you to `/native`.
-- **`@desert-ant-labs/emo/native`**: a prebuilt native core, Core ML on macOS and LiteRT on Linux, for **server-side inference** in Node. No `@litertjs/core`, no build tools, no flags. Import it from server-only code (API routes, server actions, plain Node scripts). Do not import it from a component that also renders in the browser.
+- `@desert-ant-labs/emo`, the default entry, runs Emo in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Emo.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/emo/native` runs Emo in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-# Browser (default entry):
-npm i @desert-ant-labs/emo @litertjs/core
-
-# Server-side inference in Node (/native entry) needs no extra install:
 npm i @desert-ant-labs/emo
 ```
 
@@ -36,7 +32,7 @@ import { Emo } from "@desert-ant-labs/emo/native"; // server only
 
 ## Loading the model
 
-By default `Emo.load()` downloads the model files from Hugging Face ([`desert-ant-labs/emo`](https://huggingface.co/desert-ant-labs/emo)) at the SDK's pinned tag, verifies them, and caches them. The browser build fetches the `.tflite` for LiteRT.js and caches it in the browser. The native build (`/native`) fetches the `.tflite` on Linux or the `.mlmodelc/` on macOS and caches it under the OS cache dir.
+By default `Emo.load()` downloads the model files from Hugging Face ([`desert-ant-labs/emo`](https://huggingface.co/desert-ant-labs/emo)) at the SDK's pinned tag, verifies them, and caches them. The native build (`/native`) fetches `ant/emo.antk` on Linux and macOS. On macOS, the SDK builds the Core ML program from these weights and saves the program in the model folder.
 
 To self-host or run fully offline, skip the Hugging Face download:
 
@@ -48,12 +44,6 @@ To self-host or run fully offline, skip the Hugging Face download:
 - `cacheRoot`: base directory for the managed on-disk cache, default `~/.cache` (native build, or the browser build under Node).
 - `onProgress`: load or download progress callback, fraction in `[0, 1]`.
 - `skinTone`: one of `"default"`, `"light"`, `"mediumLight"`, `"medium"`, `"mediumDark"`, or `"dark"` when calling `suggestions`.
-
-Browser-build-only options:
-
-- `litert`: a bring-your-own `@litertjs/core` module.
-- `litertWasmDir`: URL or path to the LiteRT.js Wasm directory. Serve the `wasm/` files from the `@litertjs/core` version you install, under a path that names that version, so a cache never pairs them with another version's JS.
-- `accelerator`: one of `"wasm"`, `"webgpu"`, or `"webnn"`.
 
 ## Bundlers and SSR
 

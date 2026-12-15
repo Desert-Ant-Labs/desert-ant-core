@@ -1,7 +1,6 @@
-// Proves the default entry (browser.js, the browser WebAssembly build) fails
-// loudly and helpfully when someone calls Eye.load() in plain Node. LiteRT.js
-// can only initialize in a browser or Web Worker, so server-side inference must
-// go through the native build. We import the default entry in a child Node
+// Proves the default entry (browser.js) fails loudly and helpfully when someone
+// calls Eye.load() in plain Node. Eye doesn't run in the browser build at all
+// yet, so inference goes through the native build. We import the default entry in a child Node
 // process (no DOM), call Eye.load, and assert it rejects with guidance pointing
 // at `@desert-ant-labs/eye/native`. This is the Node-observable contract.
 import { test } from "node:test";

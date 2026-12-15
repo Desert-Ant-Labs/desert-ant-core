@@ -1,5 +1,6 @@
 package ai.desertant.redact
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 
@@ -85,12 +86,15 @@ class RedactException(message: String) : Exception(message)
  * @param directory the model's home. Files already there are adopted (so an app
  *   that ships the model just points at the folder it unpacked it into),
  *   otherwise the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
-class Redact(
+class Redact @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::RedactException, RedactNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::RedactException, RedactNative, null, computeUnits)
 
     // Kept so the generated JVM `Redact.Companion` field stays binary-compatible
     // with earlier releases.

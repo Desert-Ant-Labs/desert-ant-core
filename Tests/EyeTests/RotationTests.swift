@@ -24,29 +24,26 @@ struct RotationTests {
         return turned
     }
 
-    private func makeEye() -> Eye {
-        if let dir = ProcessInfo.processInfo.environment["EYE_MODEL_DIR"] { return Eye(directory: dir) }
-        return Eye()
-    }
-
     @Test(arguments: [90, 180, 270])
     func rotationIsHowFarThePhotoIsTurnedClockwise(_ turn: Int) async throws {
         let upright = try EyeTests.fixture(try Golden.load())
         let shown = try Self.turnedClockwise(upright, by: turn)
-        let analysis = try await makeEye().analyze(shown, options: .init(parts: .photo))
+        let analysis = try await SharedEye.plain.analyze(shown, options: .init(parts: .photo))
         let reported = try #require(analysis.rotation, "the model did not flag the \(turn) degree turn")
         #expect(reported == turn)
         let corrected = try Self.turnedClockwise(shown, by: (360 - reported) % 360)
         #expect(corrected.bytes == upright.bytes)
+        SharedEye.expectWithinMemoryBudget()
     }
 
     @Test func theIntegerAgreesWithTheSidecarsLabels() async throws {
         let upright = try EyeTests.fixture(try Golden.load())
         let shown = try Self.turnedClockwise(upright, by: 90)
-        let analysis = try await makeEye().analyze(shown, options: .init(parts: .photo))
+        let analysis = try await SharedEye.plain.analyze(shown, options: .init(parts: .photo))
         let distribution = try #require(analysis.details?.photo?.rotation)
         let turned = try #require(distribution.filter { $0.key != 0 }.max { $0.value < $1.value })
         #expect(analysis.rotation == turned.key)
+        SharedEye.expectWithinMemoryBudget()
     }
 }
 #endif

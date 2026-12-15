@@ -249,10 +249,18 @@ public struct JSTransport: ModelTransport {
     public init(fileSystem: FileSystem) { self.fileSystem = fileSystem }
 
     public func tree(_ url: String) async throws -> [RemoteEntry] {
+        try await tree(url, within: DownloadBudget())
+    }
+
+    public func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
         jsTransportDebugLog("tree \(url)")
-        let resp = try await fetch(url)
-        guard let jsonPromise = JSPromise(from: resp.json!()) else { throw ModelStoreError.io("json(\(url))") }
-        let arr = try await jsonPromise.value
+        guard budget.remainingSeconds > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: nil)) }
+        let watch = JSDownloadWatch(url: url, size: nil, budget: budget)
+        let arr = try await watch.during {
+            let resp = try await fetch(url, signal: watch.signal)
+            guard let jsonPromise = JSPromise(from: resp.json!()) else { throw ModelStoreError.io("json(\(url))") }
+            return try await jsonPromise.value
+        }
         let n = Int(arr.length.number ?? 0)
         var out: [RemoteEntry] = []
         for i in 0..<n {
@@ -265,49 +273,62 @@ public struct JSTransport: ModelTransport {
     }
 
     public func download(_ url: String, to destinationPath: String, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
-        jsTransportDebugLog("download \(url) -> \(destinationPath)")
-        let resp = try await fetch(url)
-        // Stream the body for fine-grained progress: read the ReadableStream
-        // chunk by chunk, reporting cumulative bytes, then write the file.
-        if let body = resp.body.object, let reader = body.getReader?().object {
-            var all = [UInt8]()
-            while true {
-                guard let readPromise = JSPromise(from: reader.read!()) else { throw ModelStoreError.io("read(\(url))") }
-                let result = try await readPromise.value
-                if result.done.boolean == true { break }
-                if let chunk = JSTypedArray<UInt8>(from: result.value) {
-                    chunk.withUnsafeBytes { all.append(contentsOf: $0) }
-                    onBytes(Int64(all.count))
-                }
-            }
-            try fileSystem.write(destinationPath, all)
-            return
-        }
-        // Fallback (no streaming body): whole-body arrayBuffer.
-        guard let bufPromise = JSPromise(from: resp.arrayBuffer!()) else { throw ModelStoreError.io("arrayBuffer(\(url))") }
-        let u8 = JSObject.global.Uint8Array.function!.new(try await bufPromise.value)
-        guard let arr = JSTypedArray<UInt8>(from: u8) else { throw ModelStoreError.io("bytes(\(url))") }
-        let bytes = arr.withUnsafeBytes { Array($0) }
-        try fileSystem.write(destinationPath, bytes)
-        onBytes(Int64(bytes.count))
+        try await download(url, to: destinationPath, expecting: nil, within: DownloadBudget(), onBytes: onBytes)
     }
 
-    private func fetch(_ url: String) async throws -> JSObject {
+    /// Held to the budget by a watchdog that aborts the fetch: a stall ends the read that waits on it, and nothing
+    /// is written to `destinationPath` unless the whole body arrived.
+    public func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                         onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        jsTransportDebugLog("download \(url) -> \(destinationPath)")
+        guard budget.remainingSeconds > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: size)) }
+        let watch = JSDownloadWatch(url: url, size: size, budget: budget)
+        let bytes: [UInt8] = try await watch.during {
+            let resp = try await fetch(url, signal: watch.signal)
+            // Stream the body for fine-grained progress: read the ReadableStream
+            // chunk by chunk, reporting cumulative bytes, then write the file.
+            if let body = resp.body.object, let reader = body.getReader?().object {
+                var all = [UInt8]()
+                while true {
+                    guard let readPromise = JSPromise(from: reader.read!()) else { throw ModelStoreError.io("read(\(url))") }
+                    let result = try await readPromise.value
+                    try watch.check()
+                    if result.done.boolean == true { break }
+                    if let chunk = JSTypedArray<UInt8>(from: result.value) {
+                        chunk.withUnsafeBytes { all.append(contentsOf: $0) }
+                        watch.arrived(Int64(all.count))
+                        onBytes(Int64(all.count))
+                    }
+                }
+                return all
+            }
+            // Fallback (no streaming body): whole-body arrayBuffer.
+            guard let bufPromise = JSPromise(from: resp.arrayBuffer!()) else { throw ModelStoreError.io("arrayBuffer(\(url))") }
+            let u8 = JSObject.global.Uint8Array.function!.new(try await bufPromise.value)
+            guard let arr = JSTypedArray<UInt8>(from: u8) else { throw ModelStoreError.io("bytes(\(url))") }
+            let bytes = arr.withUnsafeBytes { Array($0) }
+            onBytes(Int64(bytes.count))
+            return bytes
+        }
+        try fileSystem.write(destinationPath, bytes)
+    }
+
+    private func fetch(_ url: String, signal: JSValue) async throws -> JSObject {
         jsTransportDebugLog("fetch \(url)")
-        var opts = JSValue.undefined
-        if let authorization = hubAuthorization(for: url), let object = JSObject.global.Object.function {
+        guard let object = JSObject.global.Object.function else { throw ModelStoreError.io("fetch(\(url))") }
+        let options = object.new()
+        if let authorization = hubAuthorization(for: url) {
             let headers = object.new()
             headers["Authorization"] = authorization.jsValue
-            let options = object.new()
             options["headers"] = .object(headers)
-            opts = .object(options)
         }
+        if !signal.isUndefined { options["signal"] = signal }
         // `this: JSObject.global` is required, not cosmetic: a browser's `fetch`
         // is a Window method and throws "Illegal invocation" when called
         // detached. Node tolerates a detached call, so only a real browser
         // catches this, not the Node-hosted WASI suite.
         guard let fetch = JSObject.global.fetch.function,
-              let promise = JSPromise(from: fetch(this: JSObject.global, url, opts)) else {
+              let promise = JSPromise(from: fetch(this: JSObject.global, url, options)) else {
             throw ModelStoreError.io("fetch(\(url))")
         }
         let value = try await promise.value
@@ -317,6 +338,64 @@ public struct JSTransport: ModelTransport {
             throw ModelStoreError.io("fetch(\(url)) not ok")
         }
         return resp
+    }
+}
+
+/// One request's limits on wasm: an AbortController the watchdog aborts when the stall window or the deadline
+/// passes, and the reason it did. The read loop and the watchdog share the one JS thread.
+final class JSDownloadWatch: @unchecked Sendable {
+    private let url: String
+    private let size: Int64?
+    private let budget: DownloadBudget
+    private let controller: JSObject?
+    private var bytes: Int64 = 0
+    private var last = ContinuousClock.now
+    private(set) var reason: String?
+
+    init(url: String, size: Int64?, budget: DownloadBudget) {
+        self.url = url; self.size = size; self.budget = budget
+        controller = JSObject.global.AbortController.function?.new()
+    }
+
+    /// The fetch's `signal`, or undefined where the host has no AbortController.
+    var signal: JSValue { controller?.signal ?? .undefined }
+
+    func arrived(_ total: Int64) { bytes = total; last = .now }
+
+    /// Throws the reason the watchdog stopped the request, once it has.
+    func check() throws { if let reason { throw ModelStoreError.unreachable(reason) } }
+
+    func stop(_ why: String) {
+        guard reason == nil else { return }
+        reason = why
+        _ = controller?.abort?()
+    }
+
+    /// `body`, watched: an abort's rejection reads as the limit that caused it.
+    func during<T>(_ body: () async throws -> T) async throws -> T {
+        let dog = Task { await self.watch() }
+        defer { dog.cancel() }
+        do {
+            let value = try await body()
+            try check()
+            return value
+        } catch {
+            try check()
+            throw error
+        }
+    }
+
+    private func watch() async {
+        let step = min(1.0, max(0.05, budget.stallSeconds / 4))
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(step * 1e9))
+            if Task.isCancelled || reason != nil { return }
+            let quiet = ContinuousClock.now - last
+            if Double(quiet.components.seconds) + Double(quiet.components.attoseconds) / 1e18 >= budget.stallSeconds {
+                return stop(budget.stalled(url, at: bytes, of: size))
+            }
+            if budget.remainingSeconds <= 0 { return stop(budget.tooLong(url, at: bytes, of: size)) }
+        }
     }
 }
 

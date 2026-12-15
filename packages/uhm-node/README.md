@@ -4,14 +4,10 @@ Find every "uh", "um", and "hmm" in a recording, in the browser or in Node. Uhm 
 
 The package has two entries with the same `Uhm` API:
 
-- `@desert-ant-labs/uhm` is the default entry, for the browser. It runs on WebAssembly and [LiteRT.js](https://www.npmjs.com/package/@litertjs/core), and has no native dependencies, so one import builds for every target of Next.js, Remix, SvelteKit, or Nuxt. You can import it during server-side rendering, but `Uhm.load()` only runs in a browser or a Web Worker. In plain Node, `Uhm.load()` throws an error that points to `/native`.
-- `@desert-ant-labs/uhm/native` is for inference in Node. It runs a prebuilt native core: LiteRT on Linux and Core ML on macOS. Import it only from server code, such as API routes, server actions, and scripts.
+- `@desert-ant-labs/uhm`, the default entry, runs Uhm in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Uhm.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/uhm/native` runs Uhm in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-# Browser
-npm i @desert-ant-labs/uhm @litertjs/core
-
-# Node
 npm i @desert-ant-labs/uhm
 ```
 

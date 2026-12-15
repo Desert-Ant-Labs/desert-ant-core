@@ -4,13 +4,22 @@
 #if os(Android)
 import CHostBridge
 import CStrings
+import PlatformSupport
 
 public struct CHostBridgeTransport: ModelTransport {
     public init() {}
 
     public func tree(_ url: String) async throws -> [RemoteEntry] {
-        guard let raw = url.withCString({ host_http_tree($0) }) else {
-            throw ModelStoreError.io("tree \(url) (no host_http_tree)")
+        try await tree(url, within: DownloadBudget())
+    }
+
+    /// The host holds the listing to the budget as it does a download.
+    public func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
+        let remaining = budget.remainingSeconds
+        guard remaining > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: nil)) }
+        guard let raw = url.withCString({ host_http_tree($0, hostMillis(budget.stallSeconds), hostMillis(remaining)) }) else {
+            if budget.remainingSeconds <= 0 { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: nil)) }
+            throw ModelStoreError.unreachable("the model's file list didn't download from \(url): no network, or the request failed")
         }
         defer { host_free(raw) }
         // one file per line: "path\tsize\tsha256" (empty sha256 for non-LFS)
@@ -25,6 +34,15 @@ public struct CHostBridgeTransport: ModelTransport {
     }
 
     public func download(_ url: String, to destinationPath: String, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await download(url, to: destinationPath, expecting: nil, within: DownloadBudget(), onBytes: onBytes)
+    }
+
+    /// The host enforces both limits: java.net's read timeout is the stall window, and it checks the deadline
+    /// between reads.
+    public func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                         onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        let remaining = budget.remainingSeconds
+        guard remaining > 0 else { throw ModelStoreError.unreachable(budget.tooLong(url, at: 0, of: size)) }
         // Bridge the host's progress callbacks to `onBytes` via a context box.
         // The host calls `progress(ctx, cumulativeBytes)` during the download for
         // fine-grained progress (and once at the end regardless).
@@ -36,10 +54,17 @@ public struct CHostBridgeTransport: ModelTransport {
             guard let ctx else { return }
             Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().cb(bytes)
         }
-        let rc = url.withCString { u in destinationPath.withCString { d in host_http_download(u, d, ctx, progress) } }
-        guard rc == 0 else { throw ModelStoreError.io("GET \(url) failed on host") }
+        let why = url.withCString { u in destinationPath.withCString { d in
+            host_http_download(u, d, hostMillis(budget.stallSeconds), hostMillis(remaining), ctx, progress)
+        } }
+        guard let why else { return }
+        defer { host_free(why) }
+        throw ModelStoreError.unreachable(decodeCString(why))
     }
 }
+
+/// Seconds as the host bridge takes them: milliseconds, -1 for no limit.
+private func hostMillis(_ s: Double) -> Int64 { s.isFinite ? Int64(min(s * 1000, Double(Int64.max / 2)).rounded(.up)) : -1 }
 
 public extension StoredModel {
     static func platformLocal(rootPath: String) throws -> StoredModel {

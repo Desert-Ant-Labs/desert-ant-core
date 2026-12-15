@@ -1,8 +1,10 @@
 package ai.desertant.moderator
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiReader
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
+import ai.desertant.core.Pixels
 import android.graphics.Bitmap
 
 /** The catalog id, which is how the shared native layer is asked for Moderator. */
@@ -71,12 +73,16 @@ class ModeratorException(message: String) : Exception(message)
  *
  * @param directory the model's home. Files already there are adopted, otherwise
  *   the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware the model may run on. The Ant Kernels run
+ *   it on the CPU whatever the value.
  */
-class Moderator(
+class Moderator @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ModeratorException, ModeratorNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ModeratorException, ModeratorNative, null, computeUnits)
 
     /** Whether the model is available with no network. */
     fun isDownloaded(): Boolean = model.isDownloaded()
@@ -84,37 +90,22 @@ class Moderator(
     /** Download the model ahead of time so the first [analyze] is instant. */
     suspend fun download() = model.download()
 
-    /** Score a [Bitmap] (any config; hardware bitmaps are copied to software first). */
-    suspend fun analyze(bitmap: Bitmap, options: Options = Options()): Moderation {
-        val source = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
-            else bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                ?: throw ModeratorException("the bitmap could not be read")
-        val width = source.width
-        val height = source.height
-        val argb = IntArray(width * height)
-        source.getPixels(argb, 0, width, 0, 0, width, height)
-        if (source !== bitmap) source.recycle()
-        val rgb = ByteArray(argb.size * 3)
-        for (i in argb.indices) {
-            val c = argb[i]
-            rgb[i * 3] = (c shr 16).toByte()
-            rgb[i * 3 + 1] = (c shr 8).toByte()
-            rgb[i * 3 + 2] = c.toByte()
-        }
-        return analyze(rgb, width, height, options)
-    }
+    /**
+     * Score a [Bitmap] (any config; hardware bitmaps are copied to software first). Alpha is ignored and color read
+     * straight; a bitmap of more than 2^25 pixels is reduced to fit, keeping its aspect ratio.
+     */
+    suspend fun analyze(bitmap: Bitmap, options: Options = Options()): Moderation =
+        analyze(Pixels.payload(bitmap) ?: throw ModeratorException("the bitmap could not be read"), options)
 
     /**
      * Score raw pixels: `width * height` RGB or RGBA bytes, row-major from the
      * top-left. Alpha is ignored.
      */
-    suspend fun analyze(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): Moderation {
-        val channels = if (width > 0 && height > 0) pixels.size / (width * height) else 0
-        require((channels == 3 || channels == 4) && pixels.size == width * height * channels) {
-            "pixels must hold ${width}x$height RGB or RGBA bytes, got ${pixels.size}"
-        }
-        // Payloads must match Sources/Moderator/Binding.swift.
-        val input = FfiWriter().int(width).int(height).int(channels).blob(pixels).done()
+    suspend fun analyze(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): Moderation =
+        analyze(Pixels.payload(pixels, width, height), options)
+
+    // The input payload must match Sources/Moderator/Binding.swift.
+    private suspend fun analyze(input: ByteArray, options: Options): Moderation {
         val opts = FfiWriter().double(options.threshold).int(options.policy.nativeValue)
             .int(options.quality.nativeValue).done()
         return model.run(input, opts, failureMessage = "analysis failed", decode = ::decodeModeration)

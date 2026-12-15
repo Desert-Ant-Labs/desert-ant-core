@@ -26,9 +26,6 @@ internal data class HealthInputs(
 )
 
 internal object Health {
-    const val LITERT = "libLiteRt.so"
-    const val GPU_ACCELERATOR = "libLiteRtClGlAccelerator.so"
-
     /** Each model SDK's JNI library (`libEyeAndroid.so`, ...). */
     private val modelLibrary = Regex("""lib[A-Z][A-Za-z]*Android\.so""")
     private val apkLibrary = Regex("""lib/([^/]+)/([^/]+\.so)""")
@@ -43,9 +40,6 @@ internal object Health {
     fun issues(inputs: HealthInputs): List<String> = buildList {
         val abi = processAbi(inputs) ?: "this device"
         val available = inputs.packaged[abi].orEmpty() + inputs.installed
-        if (LITERT !in available) {
-            add("$LITERT not found for $abi: no model can load. It ships in ai.desertant:core; check for a packaging exclude.")
-        }
         inputs.packaged.filterKeys { it != abi }.values.flatten()
             .filter { modelLibrary.matches(it) && it !in available }
             .toSortedSet()
@@ -53,9 +47,6 @@ internal object Health {
                 val others = inputs.packaged.filterValues { library in it }.keys.sorted().joinToString()
                 add("$library is packaged for $others but not for $abi, the ABI this app runs: that model cannot load.")
             }
-        if (GPU_ACCELERATOR !in available) {
-            add("$GPU_ACCELERATOR not found for $abi: GPU acceleration unavailable, models run on CPU.")
-        }
         if (inputs.apiKey.isNullOrBlank()) {
             add("No API key. Call DesertAnt.configure(apiKey) to send a key with license requests.")
         }

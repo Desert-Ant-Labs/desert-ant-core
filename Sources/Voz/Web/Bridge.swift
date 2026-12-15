@@ -1,12 +1,15 @@
 #if os(WASI)
-import Foundation
+import FoundationEssentials
 import JavaScriptKit
 import DesertAnt
 @_spi(VozWeb) import Voz
+#if DAL_WASM_ANT
+import VozWebAnt
+#endif
 
-// The `@JS` surface: load once, then transcribe a Float32Array. Everything else
-// a browser needs (fetching the bundle, compiling the models, choosing an
-// execution provider) is the JS host's business.
+// The `@JS` surface: transcribe a Float32Array, or audio the host reads in
+// pieces, once ant-web's worker has loaded the model (loadAnt in VozWebAnt).
+// Fetching the files is the worker's business.
 //
 // Its own file rather than `main.swift`, because BridgeJS does not scan the
 // executable's main file: an `@JS` declaration there generates nothing.
@@ -77,37 +80,17 @@ import DesertAnt
     }
 }
 
-/// The loaded recogniser, kept alive between calls.
-///
-/// `nonisolated(unsafe)` as `WasmBindings`' installed host is, and for the same
-/// reason: wasm here is one thread, so the only concurrency is the interleaving
-/// of awaits on it. `Voz` itself is an actor and queues concurrent
-/// transcriptions; this reference is only ever written by `load`.
-nonisolated(unsafe) private var voz: Voz?
-
-/// Build the recogniser from sidecars the host already fetched.
-///
-/// `lanes`, `batch` and `fused` come out of the bundle's own `meta.json`: they
-/// describe the graphs the host compiled, so they are the host's to report
-/// rather than this module's to assume.
-@JS public func load(
-    meta: JSUint8Array, vocab: JSUint8Array, embedding: JSUint8Array,
-    lanes: Int, batch: Int, fused: Bool
-) async throws(JSException) -> Bool {
-    func bytes(_ array: JSUint8Array) -> Data {
-        array.withUnsafeBytes { Data($0) }
-    }
-    do {
-        voz = try await Voz.web(meta: bytes(meta), vocab: bytes(vocab),
-                                embedding: bytes(embedding), lanes: lanes,
-                                batch: batch, fused: fused)
-        return true
-    } catch {
-        throw JSException(message: "\(error)")
-    }
+/// The loaded model: VozWebAnt's loadAnt(), in the build with the Ant Kernels (DAL_WASM_SIMD). Any other wasm build has
+/// no way to load one, and its calls say so.
+private var voz: Voz? {
+    #if DAL_WASM_ANT
+    return antVoz
+    #else
+    return nil
+    #endif
 }
 
-/// Whether ``load(meta:vocab:embedding:lanes:batch:fused:)`` has run.
+/// Whether a model has loaded.
 @JS public func isLoaded() -> Bool { voz != nil }
 
 /// The API key from `DesertAnt.configure` in JavaScript.
@@ -146,11 +129,10 @@ nonisolated(unsafe) private var voz: Voz?
     deviceId: String?
 ) async throws(JSException) -> VozTranscript {
     guard let voz else {
-        throw JSException(message: "voz: load() first")
+        throw JSException(message: "voz: load the model first")
     }
     // Both closures are JS functions, which are not Sendable, and both are
-    // called on this one wasm thread. Same reasoning as `Crossing` in
-    // `Engine+Wasm.swift`.
+    // called on this one wasm thread, so there is no domain for them to cross.
     struct Source: @unchecked Sendable {
         let pull: (Int) -> JSObject?
         let report: (Double) -> Void
@@ -181,8 +163,7 @@ nonisolated(unsafe) private var voz: Voz?
 }
 
 /// A JS promise's value, awaited without sending a non-Sendable across an
-/// isolation domain. Same shape and same reasoning as `settle` in
-/// `Engine+Wasm.swift`: one wasm thread, so nothing crosses.
+/// isolation domain: one wasm thread, so nothing crosses.
 private func awaited(_ promise: JSPromise) async throws -> JSValue {
     struct Crossing: @unchecked Sendable { let value: JSValue }
     struct Failure: Error { let message: String }
@@ -205,16 +186,18 @@ private func awaited(_ promise: JSPromise) async throws -> JSValue {
 /// `onProgress` receives the fraction in [0, 1]. Not optional because BridgeJS
 /// rejects an optional closure parameter; the JS seam passes a no-op when the
 /// caller supplied none.
+
 @JS public func transcribe(
     samples: JSFloat32Array, onProgress: @escaping (Double) -> Void, deviceId: String?
 ) async throws(JSException) -> VozTranscript {
+    WebWhere.mark("transcribe")
+    defer { WebWhere.mark("transcribe returned") }
     guard let voz else {
-        throw JSException(message: "voz: load() first")
+        throw JSException(message: "voz: load the model first")
     }
     let audio = samples.withUnsafeBytes { Array($0) }
     // `Voz.transcribe` takes a `@Sendable` progress callback, and a JS closure
-    // is not Sendable. Safe here for the reason `Crossing` in
-    // `Engine+Wasm.swift` is: this wasm is one thread, and the callback is
+    // is not Sendable. Safe here: this wasm is one thread, and the callback is
     // invoked on it, so there is no domain for it to cross.
     struct Reporter: @unchecked Sendable {
         let report: (Double) -> Void

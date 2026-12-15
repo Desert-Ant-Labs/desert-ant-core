@@ -7,6 +7,7 @@ internal object EarNative : NativeModelApi {
     override fun ensureLoaded() = NativeLibraries.loadModel("EarAndroid", SDK_VERSION, ::nativeSdkVersion)
     private external fun nativeSdkVersion(): ByteArray?
     override external fun create(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?): Long
+    override external fun createWithComputeUnits(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?, computeUnits: Int): Long
     override external fun destroy(handle: Long)
     override external fun isDownloaded(handle: Long): Int
     override external fun download(handle: Long): Int

@@ -1,7 +1,9 @@
 package ai.desertant.face
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
+import ai.desertant.core.Pixels
 import android.graphics.Bitmap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -127,12 +129,15 @@ class FaceException(message: String) : Exception(message)
  * @param directory the folder for the model's files. Face uses files already there,
  *   and otherwise downloads the model into the folder. Omit to use the app cache,
  *   where [FaceDetector] and Eye find the same detector.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
 class Face @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::FaceException, FaceNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::FaceException, FaceNative, null, computeUnits)
 
     /** Whether the model is available with no network. */
     fun isDownloaded(): Boolean = model.isDownloaded()
@@ -140,15 +145,18 @@ class Face @JvmOverloads constructor(
     /** Download the model ahead of time so the first [faces] is instant. */
     suspend fun download() = model.download()
 
-    /** The faces in a [Bitmap], upright, most confident first. */
+    /**
+     * The faces in a [Bitmap], upright, most confident first. Alpha is ignored and color read straight; a bitmap of
+     * more than 2^25 pixels is reduced to fit, keeping its aspect ratio.
+     */
     suspend fun faces(bitmap: Bitmap, options: Options = Options.RECOGNITION): List<DetectedFace> =
-        faces(bitmap.rgb(), bitmap.width, bitmap.height, options)
+        detected(model.faces(bitmap.payload(), options))
 
     /** The faces in raw pixels: `width * height` RGB or RGBA bytes, row-major from the top left, upright. */
-    suspend fun faces(pixels: ByteArray, width: Int, height: Int, options: Options = Options.RECOGNITION): List<DetectedFace> {
-        val answer = model.faces(pixels, width, height, options)
-        return (0 until answer.length()).map { answer.getJSONObject(it).toDetectedFace() }
-    }
+    suspend fun faces(pixels: ByteArray, width: Int, height: Int, options: Options = Options.RECOGNITION): List<DetectedFace> =
+        detected(model.faces(Pixels.payload(pixels, width, height), options))
+
+    private fun detected(answer: JSONArray) = (0 until answer.length()).map { answer.getJSONObject(it).toDetectedFace() }
 
     /** A new library, or one you saved ([FaceLibrary.save]) or built from your own rows. */
     @JvmOverloads
@@ -190,12 +198,16 @@ class Face @JvmOverloads constructor(
  * ```
  *
  * @param directory the folder for the detector's files, which can be [Face]'s. Omit to use the app cache.
+ * @param computeUnits the hardware the detector may run on (see [ComputeUnits]).
  */
 class FaceDetector @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel("$MODEL_ID/detector", "FaceDetector", context, directory, ::FaceException, FaceNative)
+    private val model =
+        LoadedModel("$MODEL_ID/detector", "FaceDetector", context, directory, ::FaceException, FaceNative, null,
+            computeUnits)
 
     /** Whether the detector is available with no network. */
     fun isDownloaded(): Boolean = model.isDownloaded()
@@ -203,15 +215,18 @@ class FaceDetector @JvmOverloads constructor(
     /** Download the detector ahead of time so the first [faces] is instant. */
     suspend fun download() = model.download()
 
-    /** The faces in a [Bitmap], upright, most confident first. */
+    /**
+     * The faces in a [Bitmap], upright, most confident first. Alpha is ignored and color read straight; a bitmap of
+     * more than 2^25 pixels is reduced to fit, keeping its aspect ratio.
+     */
     suspend fun faces(bitmap: Bitmap, options: Options = Options()): List<FaceDetection> =
-        faces(bitmap.rgb(), bitmap.width, bitmap.height, options)
+        detections(model.faces(bitmap.payload(), options))
 
     /** The faces in raw pixels: `width * height` RGB or RGBA bytes, row-major from the top left, upright. */
-    suspend fun faces(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): List<FaceDetection> {
-        val answer = model.faces(pixels, width, height, options)
-        return (0 until answer.length()).map { answer.getJSONObject(it).toDetection() }
-    }
+    suspend fun faces(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): List<FaceDetection> =
+        detections(model.faces(Pixels.payload(pixels, width, height), options))
+
+    private fun detections(answer: JSONArray) = (0 until answer.length()).map { answer.getJSONObject(it).toDetection() }
 
     /** Release the native detector. Calling this again is a no-op. */
     @Synchronized override fun close() = model.close()
@@ -341,21 +356,7 @@ internal fun JSONObject.toDetectedFace(): DetectedFace =
     toDetection().let { DetectedFace(it.box, it.landmarks, it.confidence, Faceprint.fromJson(getJSONObject("faceprint"))) }
 
 @JvmSynthetic
-internal fun Bitmap.rgb(): ByteArray {
-    val source = if (config == Bitmap.Config.ARGB_8888) this
-        else copy(Bitmap.Config.ARGB_8888, false) ?: throw FaceException("the bitmap could not be read")
-    val argb = IntArray(width * height)
-    source.getPixels(argb, 0, width, 0, 0, width, height)
-    if (source !== this) source.recycle()
-    val rgb = ByteArray(argb.size * 3)
-    for (i in argb.indices) {
-        val c = argb[i]
-        rgb[i * 3] = (c shr 16).toByte()
-        rgb[i * 3 + 1] = (c shr 8).toByte()
-        rgb[i * 3 + 2] = c.toByte()
-    }
-    return rgb
-}
+internal fun Bitmap.payload(): ByteArray = Pixels.payload(this) ?: throw FaceException("the bitmap could not be read")
 
 /** One operation of the binding (Sources/Face/SDK/Binding.swift), its answer parsed. */
 @JvmSynthetic
@@ -365,13 +366,9 @@ internal suspend fun LoadedModel.call(op: String, args: JSONObject, input: ByteA
     return if (text == "null") null else org.json.JSONTokener(text).nextValue()
 }
 
+/** [input] is the image payload Sources/Face/SDK/Binding.swift reads ([Pixels.payload]). */
 @JvmSynthetic
-internal suspend fun LoadedModel.faces(pixels: ByteArray, width: Int, height: Int, options: Options): JSONArray {
-    val channels = if (width > 0 && height > 0) pixels.size / (width * height) else 0
-    require((channels == 3 || channels == 4) && pixels.size == width * height * channels) {
-        "pixels must hold ${width}x$height RGB or RGBA bytes, got ${pixels.size}"
-    }
-    val input = FfiWriter().int(width).int(height).int(channels).blob(pixels).done()
+internal suspend fun LoadedModel.faces(input: ByteArray, options: Options): JSONArray {
     val args = JSONObject().put("minimumConfidence", options.minimumConfidence)
         .put("minimumSize", options.minimumSize).put("maxFaces", options.maxFaces)
     return call("faces", args, input) as JSONArray

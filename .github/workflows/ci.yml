@@ -7,8 +7,10 @@ name: CI
 #   apple      Swift on macOS
 #   apple-ios  Swift on iOS
 #   darwin-native  the prebuilt native the npm package ships, on the release runner
-#   linux    Swift on Linux (LiteRT)
+#   linux    Swift on Linux (the Ant Kernels)
+#   linux-arm64  the Swift test targets on arm64 Linux, and the Ant Kernels' tests there
 #   windows  Swift on Windows, every model the manifest declares for it
+#   windows-arm64  Swift on arm64 Windows, the Ant Kernels' models
 #   js       wasm + native cores, then every npm package: Node, browser, SSR
 #   android  the Swift JNI natives, both AARs, and the on-device suites
 #   checks   version consistency and the core JS unit tests
@@ -89,8 +91,7 @@ jobs:
       # the js job runs the same task after build:wasm, where it also proves the
       # declared wasm ABI is the one Swift exports.
       - run: mise run check:types
-      # check:swift-floor links the dynamic products, so it vendors LiteRT, which
-      # is fetched with uv exactly as the linux and js jobs do.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
@@ -129,8 +130,7 @@ jobs:
           restore-keys: models-${{ runner.os }}-
 
       # build:swift and test:swift build into these scratch paths. Cold, they
-      # rebuild every dependency (including swift-syntax via Title's MLX trait
-      # in .build-mlx) on each push. Keyed on the commit, not a file hash: file
+      # rebuild every dependency on each push. Keyed on the commit, not a file hash: file
       # hashes miss inputs that change the build (task flags live in
       # mise-tasks/), and an exact hit never re-saves, freezing the snapshot at
       # its first save. Per-commit keys always miss, restore the newest snapshot
@@ -143,11 +143,10 @@ jobs:
         with:
           path: |
             .build-host
-            .build-mlx
             .build-xet
           # The version prefix invalidates caches built in another configuration.
-          key: swift-scratch-v2-${{ runner.os }}-${{ github.sha }}
-          restore-keys: swift-scratch-v2-${{ runner.os }}-
+          key: swift-scratch-v3-${{ runner.os }}-${{ github.sha }}
+          restore-keys: swift-scratch-v3-${{ runner.os }}-
 
       - run: mise run build:swift
       - run: mise run test:swift
@@ -158,9 +157,8 @@ jobs:
         with:
           path: |
             .build-host
-            .build-mlx
             .build-xet
-          key: swift-scratch-v2-${{ runner.os }}-${{ github.sha }}
+          key: swift-scratch-v3-${{ runner.os }}-${{ github.sha }}
 
       - name: Save downloaded models
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.models-cache.outputs.cache-hit != 'true'
@@ -241,9 +239,10 @@ jobs:
           version: 2026.11.14
       # v7 is the newest floating major tag this action publishes (its later
       # releases ship no vN alias), and it already runs on node24.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # uv only unpacks a wheel here; there is no uv.lock or
+          # There is no uv.lock or
           # requirements.txt to key a cache on, and asking for one warns
           # that it can never be invalidated.
           enable-cache: false
@@ -299,10 +298,10 @@ jobs:
           path: ~/.local/share/mise/installs
           key: mise-installs-${{ runner.os }}-${{ hashFiles('mise-tasks/**', 'mise.toml') }}
           restore-keys: mise-installs-${{ runner.os }}-
-      # `mise run` vendors libLiteRt.so out of the ai-edge-litert wheel with uv.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # uv only unpacks a wheel here; there is no uv.lock or
+          # There is no uv.lock or
           # requirements.txt to key a cache on, and asking for one warns
           # that it can never be invalidated.
           enable-cache: false
@@ -326,6 +325,7 @@ jobs:
       - run: mise run check:isolation
       - run: mise run build:swift
       - run: mise run test:swift
+      - run: mise run check:runtime-links
 
       - name: Save downloaded models
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.models-cache.outputs.cache-hit != 'true'
@@ -333,6 +333,34 @@ jobs:
         with:
           path: ~/.cache/desert-ant-models
           key: ${{ steps.models-cache.outputs.cache-primary-key }}
+
+  linux-arm64:
+    # Every farm Linux runner is x86_64, so without this job nothing compiles the
+    # tests' arm64-only paths (the FP16 check reads AT_HWCAP there) on Linux. It
+    # builds every test target, as test:swift does, and runs the Ant Kernels'
+    # suites, which need no model download. The tasks install the toolchain's
+    # system packages themselves (dal_require_swift_packages).
+    name: Linux arm64 (Swift)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      DAL_LICENSE_ENDPOINT: "http://127.0.0.1:9/api/v1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          version: 2026.11.14
+      - name: Cache mise tool installs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/mise/installs
+          key: mise-installs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise-tasks/**', 'mise.toml') }}
+          restore-keys: mise-installs-${{ runner.os }}-${{ runner.arch }}-
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+      - run: mise run test:swift --filter '^LLMTests\.'
 
   # The JavaScript surface is two nearly disjoint pipelines, split into two
   # jobs so they run in parallel: the wasm half (default .build, the wasm SDK)
@@ -344,7 +372,8 @@ jobs:
   js-browser:
     name: JavaScript (wasm, browser/SSR bundles)
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-22.04' }}
-    timeout-minutes: 30
+    # A cold build:wasm alone takes about 27 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
@@ -448,6 +477,13 @@ jobs:
         env:
           DAL_BROWSER_TIMEOUT_MS: "900000"
 
+      # Tongue runs in its wasm core on Node too, so its Node suite needs no
+      # native build, and this is the one job with a real core for it. The
+      # js-node job has the stub and skips the suite; here a skip is a failure.
+      - run: mise run test:node tongue
+        env:
+          DAL_REQUIRE_WASM_CORE: "1"
+
       # Then the packages through the real bundlers, against the real dist.
       # SSR breaks pass the unit tests and fail in a consumer's `next build`.
       - run: mise run test:bundles
@@ -504,6 +540,7 @@ jobs:
             ~/.config/swiftpm/swift-sdks
           key: swift-wasm-sdk-6.4.1
       - run: mise run test:wasi
+      - run: mise run test:antpar
 
   js-node:
     name: JavaScript (Node native)
@@ -532,9 +569,10 @@ jobs:
           path: ~/.local/share/mise/installs
           key: mise-installs-${{ runner.os }}-${{ hashFiles('mise-tasks/**', 'mise.toml') }}
           restore-keys: mise-installs-${{ runner.os }}-
-      # uv unpacks the LiteRT wheel build:node-native links against. No cache:
-      # there is no uv.lock or requirements.txt to key one on, and asking for
-      # one warns that it can never be invalidated.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
+      # No cache: there is no uv.lock or requirements.txt to key one on, and
+      # asking for one warns that it can never be invalidated.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: false
@@ -605,10 +643,9 @@ jobs:
           key: ${{ steps.models-cache.outputs.cache-primary-key }}
 
   windows:
-    # Experimental: the same LiteRT lane as Linux, with the runtime vendored
-    # from the win_amd64 ai-edge-litert wheel. Every model whose manifest entry
+    # Experimental: the same Ant Kernels lane as Linux. Every model whose manifest entry
     # declares a `windows` Swift platform builds and tests here; Apple-only
-    # models (Core ML or MLX runtimes) never enter this job.
+    # models (Core ML runtimes) never enter this job.
     name: Windows (Swift)
     runs-on: windows-latest
     timeout-minutes: 40
@@ -623,17 +660,7 @@ jobs:
         with:
           swift-version: swift-6.2.1-release
           swift-build: 6.2.1-RELEASE
-      # dumpbin/lib for the import-library step in vendor-litert.ps1.
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-      - name: Vendor LiteRT (win_amd64 wheel)
-        shell: pwsh
-        run: Tools/windows/vendor-litert.ps1
-      # Voz links onnxruntime.lib on Windows. Straight through the mise task's
-      # own helper rather than a PowerShell twin of it: dal.sh needs only Git
-      # Bash, pip, and the llvm-readobj/llvm-lib the Swift toolchain ships.
-      - name: Vendor ONNX Runtime (DirectML wheel)
-        shell: bash
-        run: source Tools/dal.sh && dal_vendor_onnxruntime
       # The manifest is the registry (see AGENTS.md): a model tests on Windows
       # exactly when its Swift SDK declares the platform. Products are the
       # capitalized ids, matching Tools/dal.sh's dal_product.
@@ -660,7 +687,7 @@ jobs:
             # (including -Xswiftc -O, see there) or the build plan forks into a
             # second full compile, and debug already enables testability, so
             # neither passes -enable-testing.
-            swift build --target $p -c debug -Xswiftc -O -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64
+            swift build --target $p -c debug -Xswiftc -O
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -700,15 +727,18 @@ jobs:
       # in this same debug configuration: Ear's suite took 38 s at -Onone and
       # 1.8 s with -O, Clear's 7.5 s with -O against 155 s at -Onone on this
       # runner, and both still reported their full test count.
+      - name: Vendor precompiled AntKernels (windows-x64)
+        shell: pwsh
+        run: Tools/vendor-antkernels.ps1 -Target windows-x64
+
       - name: Build tests
         shell: pwsh
-        run: swift build --build-tests -c debug -Xswiftc -O -v -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64
+        run: swift build --build-tests -c debug -Xswiftc -O -v
 
-      # Next to the test runners, not on PATH: Windows ML's own, older
-      # System32\onnxruntime.dll outranks PATH (see dal_stage_onnxruntime).
-      - name: Stage ONNX Runtime
+      # No test runner may depend on libLiteRt.dll or onnxruntime.dll at load time.
+      - name: Check runtime links
         shell: bash
-        run: source Tools/dal.sh && dal_stage_onnxruntime .build/out/Products/Debug-windows-x86_64
+        run: bash mise-tasks/check/runtime-links .build
 
       # One invocation per model, timed, so a slow target is named in the log
       # instead of hiding in one lump (swift-testing output buffers apart from
@@ -717,14 +747,12 @@ jobs:
         timeout-minutes: 45
         shell: pwsh
         run: |
-          # libLiteRt.dll must be loadable at test run time.
-          $env:Path = "$PWD\Vendor\litert\lib\windows-x64;$env:Path"
           $failed = $false
           foreach ($p in '${{ steps.models.outputs.products }}'.Split(' ')) {
             Write-Host "== $p == start $((Get-Date).ToString('HH:mm:ss'))"
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $log = "test-$p.log"
-            swift test --skip-build -c debug -Xswiftc -O --filter "$($p)Tests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
+            swift test --skip-build -c debug -Xswiftc -O --filter "$($p)Tests" 2>&1 | Tee-Object -FilePath $log
             if ($LASTEXITCODE -ne 0) { $failed = $true }
             # A suite that discovers nothing still exits 0, and prints "Test run
             # with 0 tests in 0 suites" (see Build tests for why that happens in
@@ -744,14 +772,35 @@ jobs:
       - name: Test license verification (CNG)
         shell: pwsh
         run: |
-          $env:Path = "$PWD\Vendor\litert\lib\windows-x64;$env:Path"
           $log = "test-license.log"
-          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests|StorageTests|AppIdentityTests" -Xlinker /LIBPATH:Vendor/litert/lib/windows-x64 -Xlinker /LIBPATH:Vendor/onnxruntime/lib/windows-x64 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Select-String -Path $log -Pattern 'Test run with [1-9]' -Quiet)) {
+          swift test --skip-build -c debug -Xswiftc -O --filter "LicenseVectorTests|HostLicenseVerifierTests|InstalledLicenseVerifierTests|StorageTests|AppIdentityTests" 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          $found = Select-String -Path $log -Pattern 'Test run with [1-9]' -Quiet
+          Remove-Item $log -ErrorAction SilentlyContinue
+          if ($code -ne 0) { exit $code }
+          if (-not $found) {
             Write-Host "::error::the license suites discovered no tests, so this run proves nothing"
             exit 1
           }
+
+      # This job has no mise: mise-action can't unpack its download here (no unzip).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The file a wasm core keeps its licenses in on Node takes a lock file, and
+      # Windows answers a busy one with other errors than the other hosts.
+      - name: Test the Node license file
+        shell: bash
+        run: node --test js/test/usage-store.test.mjs
+      # SwiftPM on Windows also copies each test resource into the repo root. The
+      # stray copies are swept; a tracked file they overwrote, or anything left
+      # behind, fails the job here.
+      - name: The run left the tree as it found it
+        shell: bash
+        run: |
+          source Tools/dal.sh
+          dal_sweep_bundle_leaks .build
+          dal_require_tree_unchanged ""
 
       - name: Save downloaded models
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.models-cache.outputs.cache-hit != 'true'
@@ -759,6 +808,98 @@ jobs:
         with:
           path: ${{ steps.modelcache.outputs.path }}
           key: ${{ steps.models-cache.outputs.cache-primary-key }}
+
+  windows-arm64:
+    # arm64 Windows on GitHub's hosted runner (Azure Cobalt 100: NEON, dot
+    # product, i8mm, FP16; no GPU). The SDK vendors no third-party runtime, so
+    # nothing here vendors one. The toolchain is swift.org's arm64 installer,
+    # because gha-setup-swift installs x86-64 only.
+    name: Windows arm64 (Swift)
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      DAL_LICENSE_ENDPOINT: "http://127.0.0.1:9/api/v1"
+      SWIFT_VERSION: "6.2.1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: CPU features
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_Processor) | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint f);'
+          $pf = [ordered]@{ DOTPROD=43; I8MM=66; FP16=67; BF16=68; SVE=46; SVE2=47; SME=70 }
+          foreach ($k in $pf.Keys) { "$($k): $([W.K]::IsProcessorFeaturePresent($pf[$k]))" }
+      # The installer is 1.6GB and takes minutes, so its install folder is
+      # cached per version. A restored folder needs only PATH and SDKROOT,
+      # which the installer would otherwise write to the registry.
+      - name: Cache Swift (arm64)
+        id: swift-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~\AppData\Local\Programs\Swift
+          key: swift-${{ env.SWIFT_VERSION }}-windows-arm64
+      - name: Install Swift (arm64)
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $v = $env:SWIFT_VERSION
+          $exe = "$env:RUNNER_TEMP\swift.exe"
+          Invoke-WebRequest -Uri "https://download.swift.org/swift-$v-release/windows10-arm64/swift-$v-RELEASE/swift-$v-RELEASE-windows10-arm64.exe" -OutFile $exe
+          (Get-FileHash $exe -Algorithm SHA256).Hash
+          $p = Start-Process $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the Swift installer exited with $($p.ExitCode)" }
+      - name: Put Swift on PATH
+        shell: pwsh
+        run: |
+          $v = $env:SWIFT_VERSION
+          $root = "$env:LOCALAPPDATA\Programs\Swift"
+          "$root\Toolchains\$v+Asserts\usr\bin" >> $env:GITHUB_PATH
+          "$root\Runtimes\$v\usr\bin" >> $env:GITHUB_PATH
+          "SDKROOT=$root\Platforms\$v\Windows.platform\Developer\SDKs\Windows.sdk\" >> $env:GITHUB_ENV
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: arm64
+      - name: Swift version
+        shell: pwsh
+        run: swift --version
+
+      - name: Vendor precompiled AntKernels (windows-arm64)
+        shell: pwsh
+        run: Tools/vendor-antkernels.ps1 -Target windows-arm64
+
+      - name: Build models
+        shell: pwsh
+        run: |
+          foreach ($p in 'LLM', 'Voz', 'Clips', 'Moderator', 'Title', 'Align', 'Who', 'Eye') {
+            Write-Host "== $p =="
+            swift build --target $p -c debug -Xswiftc -O
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build tests
+        shell: pwsh
+        run: swift build --build-tests -c debug -Xswiftc -O
+
+      - name: Test (per suite, timed)
+        timeout-minutes: 45
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($p in 'LLM', 'Voz', 'Moderator', 'ModelStore', 'ModelCatalog', 'Align', 'WhoNoRuntime', 'Eye') {
+            Write-Host "== $p == start $((Get-Date).ToString('HH:mm:ss'))"
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $log = "test-$p.log"
+            swift test --skip-build -c debug -Xswiftc -O --filter "$($p)Tests" 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            if (-not (Select-String -Path $log -Pattern 'Test run with [1-9]|Executed [1-9]' -Quiet)) {
+              Write-Host "::error::$p discovered no tests, so this run proves nothing"
+              $failed = $true
+            }
+            Remove-Item $log -ErrorAction SilentlyContinue
+            $sw.Stop()
+            Write-Host "== $p == done in $([int]$sw.Elapsed.TotalSeconds)s"
+          }
+          if ($failed) { exit 1 }
 
   # Preserve the existing required check while all builds live in the shared workflow.
   android:

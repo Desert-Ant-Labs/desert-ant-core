@@ -24,6 +24,15 @@ object CoreBridge {
      */
     @JvmStatic external fun post(host: Class<*>, url: ByteArray): String
 
+    /**
+     * Installs the callbacks against [host] and downloads [file] of [repo] at [revision] from [endpoint] into
+     * [cacheRoot] through the Swift ModelStore, which lists and fetches through the host's httpTree and
+     * httpDownload (all UTF-8). Returns "" when the file arrived and verified, else "error: ...".
+     */
+    @JvmStatic external fun storeDownload(
+        host: Class<*>, endpoint: ByteArray, cacheRoot: ByteArray, repo: ByteArray, revision: ByteArray, file: ByteArray,
+    ): String
+
     // Whether the Swift core accepts the license [token] under the `kid=key` lines in [keys] (both UTF-8).
     @JvmStatic external fun verifyLicense(host: Class<*>, token: ByteArray, keys: ByteArray): Boolean
 

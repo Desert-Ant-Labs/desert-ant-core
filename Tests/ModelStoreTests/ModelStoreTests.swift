@@ -78,6 +78,24 @@ final class SessionTransport: ModelTransport, @unchecked Sendable {
     func finishDownloads() async { lock.withLock { finishes += 1 } }
 }
 
+/// Lists only within a budget, and remembers the deadline it was given; the unbounded listing throws.
+final class BudgetedTreeTransport: ModelTransport, @unchecked Sendable {
+    let inner: MockTransport
+    private let lock = NSLock()
+    private var given: Double?
+    var listedWithin: Double? { lock.withLock { given } }
+
+    init(_ inner: MockTransport) { self.inner = inner }
+    func tree(_ url: String) async throws -> [RemoteEntry] { throw ModelStoreError.io("listed with no budget") }
+    func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
+        lock.withLock { given = budget.fetchSeconds }
+        return try await inner.tree(url)
+    }
+    func download(_ url: String, to path: String, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await inner.download(url, to: path, onBytes: onBytes)
+    }
+}
+
 /// Records every whole-file read, so a test can prove a weight file was hashed without one.
 final class ReadRecordingFileSystem: FileSystem, @unchecked Sendable {
     private let inner = FoundationFileSystem()
@@ -156,6 +174,104 @@ final class ModelStoreTests {
         ModelStore(transport: t, fileSystem: fs, endpoint: endpoint)
     }
 
+    @Test func upgradeRetiresOnlyReplacedManagedFiles() async throws {
+        var disks: [FileSystem] = [FoundationFileSystem(cacheRoot: tmp + "/foundation")]
+        #if canImport(Darwin) || canImport(Glibc)
+        disks.append(POSIXFileSystem(cacheRoot: tmp + "/posix"))
+        #endif
+        for disk in disks {
+            let repo = "desert-ant-labs/clear"
+            let old = ["clear-studio.mlmodelc/weights/weight.bin", "clear-studio.tflite"]
+            let weights = "ant/clear-studio.antk"
+            let files = Dictionary(uniqueKeysWithValues: (old + ["clear-natural.tflite", weights]).map { ($0, [UInt8(1)]) })
+            let s = store(MockTransport(files), disk)
+            func legacy(_ tag: String, directory: String? = nil) -> ModelSpec {
+                ModelSpec(repo: repo, revision: tag, files: ["clear-studio.mlmodelc/", old[1]], cacheDirectory: directory)
+            }
+            let previous = legacy("v0.9.0")
+            let current = legacy("v0.10.0")
+            let other = ModelSpec(repo: repo, revision: current.revision, files: ["clear-natural.tflite"])
+            let next = ModelSpec(repo: repo, revision: current.revision, files: [weights])
+            let custom = disk.defaultCacheRoot() + "/app"
+            let preserved = [other, legacy("main"), legacy("v0.11.0"), legacy("v0.8.0", directory: custom)]
+            for spec in [previous, current] + preserved { _ = try await s.download(spec) }
+            let note = s.location(of: previous) + "/notes"
+            try disk.write(note, [8])
+            let broken = store(MockTransport(files, shaOverride: "bad"), disk)
+            await #expect(throws: ModelStoreError.self) { try await broken.download(next) }
+            #expect(s.isDownloaded(previous))
+            #expect(s.isDownloaded(current))
+            _ = try await s.download(next)
+            _ = try await s.download(ModelSpec(repo: repo, revision: next.revision, files: [weights], cacheDirectory: custom))
+            for spec in preserved { #expect(s.isDownloaded(spec)) }
+            for spec in [previous, current] {
+                #expect(!s.isDownloaded(spec))
+                let stored = s.storedModel(for: spec)
+                for file in old { #expect(!stored.exists(file)) }
+            }
+            #expect(try disk.read(note) == [8])
+            #expect(s.isDownloaded(next))
+            #expect(!s.downloadedRevisions(repo: repo).contains(previous.revision))
+        }
+    }
+
+    @Test func editionsAndDraftHeadsKeepTheirSharedTokenizerUntilAllAreUpgraded() async throws {
+        let disk = FoundationFileSystem(cacheRoot: tmp)
+        let repo = "desert-ant-labs/gemma4-e2b"
+        let weights = ["ant/gemma4-e2b-nl4.antk", "ant/gemma4-e2b-silver.antk", "ant/gemma4-e2b-eagle3.antk"]
+        let files = weights + ["ant/tokenizer.json", "tokenizer.json"]
+        let s = store(MockTransport(Dictionary(uniqueKeysWithValues: files.map { ($0, [UInt8(1)]) })), disk)
+        let old = weights.map { ModelSpec(repo: repo, revision: "v0.1.0", files: [$0, "ant/tokenizer.json"]) }
+        for spec in old { _ = try await s.download(spec) }
+        for (index, weight) in weights.enumerated() {
+            let next = ModelSpec(repo: repo, revision: "v0.2.0", files: [weight, "tokenizer.json"])
+            _ = try await s.download(next)
+            #expect(s.isDownloaded(next))
+            let previous = s.storedModel(for: old[index])
+            #expect(!previous.exists(weight))
+            for sibling in old.dropFirst(index + 1) { #expect(s.isDownloaded(sibling)) }
+        }
+        let previousRoot = s.location(of: old[0])
+        #expect(!disk.exists(previousRoot))
+    }
+
+    @Test func upgradeRemovesTheOldCacheTreeAndSkipsSymlinks() async throws {
+        let disk = FoundationFileSystem(cacheRoot: tmp)
+        let repo = "desert-ant-labs/gist"
+        let old = ModelSpec(repo: repo, revision: "v2.2.0", files: ["en/gist.mlmodelc/"])
+        let new = ModelSpec(repo: repo, revision: "v2.3.0", files: ["ant/gist-en.antk"])
+        let s = store(MockTransport(["en/gist.mlmodelc/weights/weight.bin": [1], "ant/gist-en.antk": [2]]), disk)
+        _ = try await s.download(old)
+        let root = s.location(of: old)
+        try disk.makeDirectory(root + "/.antcompiled")
+        try disk.write(root + "/.antcompiled/model", [1])
+        #if !os(Windows)
+        let linked = ModelSpec(repo: repo, revision: "v2.1.0", files: old.files)
+        _ = try await s.download(linked)
+        let folder = s.location(of: linked) + "/en"
+        let outside = tmp + "/outside"
+        try FileManager.default.moveItem(atPath: folder, toPath: outside)
+        try FileManager.default.createSymbolicLink(atPath: folder, withDestinationPath: outside)
+        #endif
+        _ = try await s.download(new)
+        #expect(!disk.exists(root))
+        #if !os(Windows)
+        #expect(try disk.read(outside + "/gist.mlmodelc/weights/weight.bin") == [1])
+        #endif
+    }
+
+    @Test func movedSidecarsAreRetiredOnACompleteInstall() async throws {
+        let disk = FoundationFileSystem(cacheRoot: tmp)
+        let old = model(["ant/config.json", "old/model.onnx"], fs: disk)
+        let next = model(["config.json", "ant/model.antk"], fs: disk)
+        let s = store(MockTransport(["ant/config.json": [1], "old/model.onnx": [2], "config.json": [1], "ant/model.antk": [3]]), disk)
+        _ = try await s.download(old)
+        _ = try await s.download(next)
+        #expect(s.isDownloaded(next))
+        let previous = s.storedModel(for: old)
+        for file in old.files { #expect(!previous.exists(file)) }
+    }
+
     @Test func downloadVerifyAndOfflineReuse() async throws {
         let payload = ["redact.tflite": [UInt8](repeating: 0x41, count: 5000),
                        "redact.mlmodelc/weights/weight.bin": [UInt8](repeating: 0x7, count: 800),
@@ -176,6 +292,15 @@ final class ModelStoreTests {
         let offline = store(OfflineTransport())
         #expect(offline.isDownloaded(m))
         try await offline.download(m)
+    }
+
+    /// The file listing runs within the model's download budget, the one its files then share.
+    @Test func theListingRunsWithinTheModelsBudget() async throws {
+        let t = BudgetedTreeTransport(MockTransport(["redact.tflite": [UInt8](repeating: 0x41, count: 100)]))
+        let m = model(["redact.tflite"])
+        try await store(t).download(m)
+        #expect(t.listedWithin == DownloadLimits.fetchSeconds)
+        #expect(store(t).isDownloaded(m))
     }
 
     @Test func folderExpansion() async throws {
@@ -203,60 +328,66 @@ final class ModelStoreTests {
     }
 
     @Test func modelDistributionSelectsAndInstallsArtifacts() async throws {
-        let payload = ["model.tflite": [UInt8](repeating: 3, count: 8),
-                       "tokenizer.bin": [UInt8](repeating: 4, count: 5)]
-        let distribution = ModelDistribution(
-            repo: "desert-ant-labs/example",
-            revision: "v1",
-            files: [.current: ["model.tflite", "tokenizer.bin"]]
-        )
-        let fs = FoundationFileSystem()
-        let customStore = store(MockTransport(payload), fs)
-        let spec = ModelSpec(
-            repo: distribution.repo,
-            revision: distribution.revision,
-            files: try #require(distribution.currentFiles),
-            cacheDirectory: tmp
-        )
-        let files = try await customStore.download(spec)
-        #expect(files.path("model.tflite").hasSuffix("/model.tflite"))
-        #expect(try files.read("tokenizer.bin") == payload["tokenizer.bin"])
+        // The download machinery, with the platform default in the build (arm64 Windows has no LiteRT).
+        try await ModelRuntime.$outOfBuild.withValue([]) {
+            let payload = ["model.tflite": [UInt8](repeating: 3, count: 8),
+                           "tokenizer.bin": [UInt8](repeating: 4, count: 5)]
+            let distribution = ModelDistribution(
+                repo: "desert-ant-labs/example",
+                revision: "v1",
+                files: [.current: ["model.tflite", "tokenizer.bin"]]
+            )
+            let fs = FoundationFileSystem()
+            let customStore = store(MockTransport(payload), fs)
+            let spec = ModelSpec(
+                repo: distribution.repo,
+                revision: distribution.revision,
+                files: try #require(distribution.currentFiles),
+                cacheDirectory: tmp
+            )
+            let files = try await customStore.download(spec)
+            #expect(files.path("model.tflite").hasSuffix("/model.tflite"))
+            #expect(try files.read("tokenizer.bin") == payload["tokenizer.bin"])
 
-        let local = tmp + "/local"
-        try fs.makeDirectory(local)
-        try fs.write(local + "/model.tflite", payload["model.tflite"]!)
-        try fs.write(local + "/tokenizer.bin", payload["tokenizer.bin"]!)
-        let localFiles = try distribution.load(from: local)
-        #expect(localFiles.path("model.tflite") == local + "/model.tflite")
+            let local = tmp + "/local"
+            try fs.makeDirectory(local)
+            try fs.write(local + "/model.tflite", payload["model.tflite"]!)
+            try fs.write(local + "/tokenizer.bin", payload["tokenizer.bin"]!)
+            let localFiles = try distribution.load(from: local)
+            #expect(localFiles.path("model.tflite") == local + "/model.tflite")
 
-        fs.remove(local + "/tokenizer.bin")
-        do { _ = try distribution.load(from: local); Issue.record("expected missing local file") }
-        catch let error as ModelStoreError {
-            guard case .localFileMissing = error else { Issue.record("\(error)"); return }
+            fs.remove(local + "/tokenizer.bin")
+            do { _ = try distribution.load(from: local); Issue.record("expected missing local file") }
+            catch let error as ModelStoreError {
+                guard case .localFileMissing = error else { Issue.record("\(error)"); return }
+            }
         }
     }
 
     @Test func resolveAdoptsUserFilesButNotInterruptedDownloads() async throws {
-        let payload = ["model.tflite": [UInt8](repeating: 3, count: 8),
-                       "tokenizer.bin": [UInt8](repeating: 4, count: 5)]
-        let distribution = ModelDistribution(
-            repo: "desert-ant-labs/example", revision: "v1",
-            files: [.current: ["model.tflite", "tokenizer.bin"]]
-        )
-        let fs = FoundationFileSystem()
-        let dir = tmp + "/model"
-        try fs.makeDirectory(dir)
-        for (name, bytes) in payload { try fs.write(dir + "/" + name, bytes) }
+        // The download machinery, with the platform default in the build (arm64 Windows has no LiteRT).
+        try await ModelRuntime.$outOfBuild.withValue([]) {
+            let payload = ["model.tflite": [UInt8](repeating: 3, count: 8),
+                           "tokenizer.bin": [UInt8](repeating: 4, count: 5)]
+            let distribution = ModelDistribution(
+                repo: "desert-ant-labs/example", revision: "v1",
+                files: [.current: ["model.tflite", "tokenizer.bin"]]
+            )
+            let fs = FoundationFileSystem()
+            let dir = tmp + "/model"
+            try fs.makeDirectory(dir)
+            for (name, bytes) in payload { try fs.write(dir + "/" + name, bytes) }
 
-        // Files you placed (no `.dal-meta`) are adopted offline.
-        #expect(distribution.isAvailable(cacheDirectory: dir))
-        let files = try await distribution.resolve(cacheDirectory: dir)
-        #expect(try files.read("model.tflite") == payload["model.tflite"])
+            // Files you placed (no `.dal-meta`) are adopted offline.
+            #expect(distribution.isAvailable(cacheDirectory: dir))
+            let files = try await distribution.resolve(cacheDirectory: dir)
+            #expect(try files.read("model.tflite") == payload["model.tflite"])
 
-        // An interrupted download (a `.dal-meta` marker, no verified manifest)
-        // is not adopted as available.
-        try fs.makeDirectory(dir + "/" + ModelStore.metadataDirectory)
-        #expect(!distribution.isAvailable(cacheDirectory: dir))
+            // An interrupted download (a `.dal-meta` marker, no verified manifest)
+            // is not adopted as available.
+            try fs.makeDirectory(dir + "/" + ModelStore.metadataDirectory)
+            #expect(!distribution.isAvailable(cacheDirectory: dir))
+        }
     }
 
     @Test func failedDownloadIsNotCached() async throws {
@@ -420,7 +551,7 @@ final class ModelStoreTests {
         #expect(s.isDownloaded(m))
 
         try FoundationFileSystem().write(s.location(of: m) + "/redact.tflite", [UInt8](repeating: 0xFF, count: 4096))
-        #expect(!s.isDownloaded(m))   // always re-hashes
+        #expect(!s.isDownloaded(m))   // the rewrite changed the file's stamp, so it is hashed again
         try await s.download(m)
         #expect(t.downloadCount == 2)  // re-fetched
         #expect(s.isDownloaded(m))
@@ -440,7 +571,9 @@ final class ModelStoreTests {
 
         #expect(t.downloadCount == 1)
         #expect(s.isDownloaded(m))
-        #expect(fs.reads.allSatisfy { $0 == manifest }, "read whole: \(fs.reads)")
+        // Only the store's own bookkeeping (its manifest and stamps) is read whole, never a model file.
+        let meta = s.location(of: m) + "/" + ModelStore.metadataDirectory + "/"
+        #expect(fs.reads.allSatisfy { $0.hasPrefix(meta) }, "read whole: \(fs.reads)")
     }
 
     @Test func sizeMismatchIsRejected() async throws {

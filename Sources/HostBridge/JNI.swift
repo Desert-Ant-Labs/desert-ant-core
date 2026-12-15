@@ -31,6 +31,8 @@ private nonisolated(unsafe) var gCaseFold: jmethodID?
 private nonisolated(unsafe) var gNormalizeNfc: jmethodID?
 private nonisolated(unsafe) var gHttpTree: jmethodID?
 private nonisolated(unsafe) var gHttpDownload: jmethodID?
+private nonisolated(unsafe) var gStallSeconds: jmethodID?
+private nonisolated(unsafe) var gFetchSeconds: jmethodID?
 private nonisolated(unsafe) var gHttpRequest: jmethodID?
 private nonisolated(unsafe) var gPrefsGet: jmethodID?
 private nonisolated(unsafe) var gPrefsSet: jmethodID?
@@ -280,11 +282,11 @@ private func hostAudioDecode(_ path: UnsafePointer<CChar>?, _ bytes: UnsafePoint
     }
 }
 
-private func hostHttpTree(_ url: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+private func hostHttpTree(_ url: UnsafePointer<CChar>?, _ stallMs: Int64, _ remainingMs: Int64) -> UnsafeMutablePointer<CChar>? {
     withHostEnv { env in
         guard let u = hostMakeBytes(env, cStringBytes(url!)) else { return nil }
         defer { env.pointee!.pointee.DeleteLocalRef(env, u) }
-        let args = [jvalue(l: u)]
+        let args = [jvalue(l: u), jvalue(j: stallMs), jvalue(j: remainingMs)]
         let result = args.withUnsafeBufferPointer {
             env.pointee!.pointee.CallStaticObjectMethodA(env, gHostClass, gHttpTree, $0.baseAddress)
         }
@@ -292,22 +294,45 @@ private func hostHttpTree(_ url: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
     }
 }
 
-// The host downloads the whole file and writes it to dest_path; progress is not
-// forwarded here (the store still reports one total across files).
+// The host downloads the whole file and writes it to dest_path within the
+// stall and overall limits; progress is not forwarded here (the store still
+// reports one total across files). NULL when the file arrived, else why not.
 private func hostHttpDownload(_ url: UnsafePointer<CChar>?, _ dest: UnsafePointer<CChar>?,
+                              _ stallMs: Int64, _ remainingMs: Int64,
                               _ ctx: UnsafeMutableRawPointer?,
-                              _ progress: (@convention(c) (UnsafeMutableRawPointer?, Int64) -> Void)?) -> Int32 {
-    withHostEnv { env -> Int32? in
+                              _ progress: (@convention(c) (UnsafeMutableRawPointer?, Int64) -> Void)?) -> UnsafeMutablePointer<CChar>? {
+    let failed = { (why: String) in strdup(why) }
+    // Wrapped, because NULL is the success here: `withHostEnv` gives nil only when no JNI environment could be had,
+    // and a bare optional would read a file that arrived as that.
+    let outcome = withHostEnv { env -> HostDownloadOutcome? in
         guard let u = hostMakeBytes(env, cStringBytes(url!)),
-              let d = hostMakeBytes(env, cStringBytes(dest!)) else { return -1 }
+              let d = hostMakeBytes(env, cStringBytes(dest!)) else { return HostDownloadOutcome(why: failed("the download could not start")) }
         defer { env.pointee!.pointee.DeleteLocalRef(env, u); env.pointee!.pointee.DeleteLocalRef(env, d) }
-        let args = [jvalue(l: u), jvalue(l: d)]
-        let rc = args.withUnsafeBufferPointer {
-            env.pointee!.pointee.CallStaticIntMethodA(env, gHostClass, gHttpDownload, $0.baseAddress)
+        let args = [jvalue(l: u), jvalue(l: d), jvalue(j: stallMs), jvalue(j: remainingMs)]
+        let result = args.withUnsafeBufferPointer {
+            env.pointee!.pointee.CallStaticObjectMethodA(env, gHostClass, gHttpDownload, $0.baseAddress)
         }
-        if env.pointee!.pointee.ExceptionCheck(env) == JNI_TRUE { env.pointee!.pointee.ExceptionClear(env); return -1 }
-        return rc
-    } ?? -1
+        // An empty array is a file that arrived; null (the host threw) is a failure like any other.
+        guard let why = resultBytes(env, result) else { return HostDownloadOutcome(why: failed("the download failed in the host")) }
+        if why.pointee == 0 { free(why); return HostDownloadOutcome(why: nil) }
+        return HostDownloadOutcome(why: why)
+    }
+    guard let outcome else { return failed("the download could not reach the host") }
+    return outcome.why
+}
+
+/// What the host said about one download: `why` is nil when the file arrived.
+private struct HostDownloadOutcome { let why: UnsafeMutablePointer<CChar>? }
+
+// The host app's download limits (Kotlin's DesertAnt.stallSeconds and .fetchSeconds).
+private func hostDownloadLimits(_ stall: UnsafeMutablePointer<Double>?, _ fetch: UnsafeMutablePointer<Double>?) -> Int32 {
+    withHostEnv { env -> Int32? in
+        let s = env.pointee!.pointee.CallStaticDoubleMethodA(env, gHostClass, gStallSeconds, nil)
+        let f = env.pointee!.pointee.CallStaticDoubleMethodA(env, gHostClass, gFetchSeconds, nil)
+        if env.pointee!.pointee.ExceptionCheck(env) == JNI_TRUE { env.pointee!.pointee.ExceptionClear(env); return 0 }
+        stall?.pointee = s; fetch?.pointee = f
+        return 1
+    } ?? 0
 }
 
 // The host performs the request and returns status, length and body as one
@@ -438,10 +463,13 @@ public func installHostBridge(_ env: HostEnv, _ cls: jclass?) {
     gNormalize = env.pointee!.pointee.GetStaticMethodID(env, cls, "normalizeNfkc", "([B)[B")
     // Optional: NFC, beside the NFKC above.
     gNormalizeNfc = optionalStaticMethod(env, cls, "normalizeNfc", "([B)[B")
-    // Optional: only wired if the host class provides them (ModelStore download).
+    // Optional: only wired if the host class provides them. Case folding, which Voz compares words across windows
+    // with (without it Voz folds in Swift), and the tree listing and file download ModelStore fetches models with.
     gCaseFold = optionalStaticMethod(env, cls, "caseFold", "([B)[B")
-    gHttpTree = optionalStaticMethod(env, cls, "httpTree", "([B)[B")
-    gHttpDownload = optionalStaticMethod(env, cls, "httpDownload", "([B[B)I")
+    gHttpTree = optionalStaticMethod(env, cls, "httpTree", "([BJJ)[B")
+    gHttpDownload = optionalStaticMethod(env, cls, "httpDownload", "([B[BJJ)[B")
+    gStallSeconds = optionalStaticMethod(env, cls, "stallSeconds", "()D")
+    gFetchSeconds = optionalStaticMethod(env, cls, "fetchSeconds", "()D")
     // Optional: generic requests (the license requests).
     gHttpRequest = optionalStaticMethod(env, cls, "httpRequest", "([B[B[B[B[B)[B")
     // Optional: persistence via SharedPreferences.
@@ -471,6 +499,7 @@ public func installHostBridge(_ env: HostEnv, _ cls: jclass?) {
     if gNormalizeNfc != nil { host_set_normalize_nfc(hostNormalizeNfc) }
     if gHttpTree != nil { host_set_http_tree(hostHttpTree) }
     if gHttpDownload != nil { host_set_http_download(hostHttpDownload) }
+    if gStallSeconds != nil, gFetchSeconds != nil { host_set_download_limits(hostDownloadLimits) }
     if gHttpRequest != nil { host_set_http_request(hostHttpRequest) }
     if gPrefsGet != nil { host_set_prefs_get(hostPrefsGet) }
     if gPrefsSet != nil { host_set_prefs_set(hostPrefsSet) }

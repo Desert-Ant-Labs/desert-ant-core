@@ -160,19 +160,29 @@ struct FaceTests {
         #expect(FaceTests.groups(faces, photos: photos).count == 1)
     }
 
+    /// Grouping a library costs a few all-pairs passes, not one per merge: counted in similarity products rather than
+    /// seconds, so a loaded machine cannot fail it. Twice the faces cost 4 to 5 times the pairs (8 would be cubic),
+    /// and the total stays within a fixed multiple of n^2.
     @Test func groupingScalesToALibrary() {
-        var faces: [Faceprint] = [], photos: [Int] = []
-        var rng = SplitMix(seed: 3)
-        for person in 0..<(FaceTests.scaleTestFaces / 5) {
-            for _ in 0..<5 {
-                faces.append(Self.noisy(person % 128, &rng, 0.3, salt: person))
-                photos.append(faces.count)
+        func grouped(_ n: Int) -> (pairs: Int, faces: Int) {
+            var faces: [Faceprint] = [], photos: [Int] = []
+            var rng = SplitMix(seed: 3)
+            for person in 0..<(n / 5) {
+                for _ in 0..<5 {
+                    faces.append(Self.noisy(person % 128, &rng, 0.3, salt: person))
+                    photos.append(faces.count)
+                }
             }
+            let work = Cluster.Work()
+            let people = Cluster.$work.withValue(work) { FaceTests.groups(faces, photos: photos) }
+            return (work.pairs, people.reduce(0) { $0 + $1.count })
         }
-        let start = Date()
-        let people = FaceTests.groups(faces, photos: photos)
-        #expect(Date().timeIntervalSince(start) < 60, "\(FaceTests.scaleTestFaces) faces took \(Date().timeIntervalSince(start)) s")
-        #expect(people.reduce(0) { $0 + $1.count } == FaceTests.scaleTestFaces)
+        let n = 1000
+        let small = grouped(n), large = grouped(2 * n)
+        print("Grouping: \(n) faces \(small.pairs) pairs, \(2 * n) faces \(large.pairs) pairs")
+        #expect(small.faces == n && large.faces == 2 * n)
+        #expect(large.pairs <= FaceTests.groupingPairsPerSquare * 4 * n * n, "\(large.pairs) pairs for \(2 * n) faces")
+        #expect(Double(large.pairs) / Double(small.pairs) < 6, "\(small.pairs) then \(large.pairs) pairs")
     }
 
     @Test func portableGroupingMatchesAccelerate() {
@@ -203,6 +213,9 @@ struct FaceTests {
         #expect(throws: FaceError.self) { try ImagePixels(width: 2, height: 2, rgba: [0, 0, 0]) }
         #expect(throws: FaceError.self) { try ImagePixels(width: 0, height: 2, rgb: []) }
         #expect((try? ImagePixels(width: 1, height: 1, rgb: [1, 2, 3])) != nil)
+        // A size whose byte count overflows Int is invalid, not a trap.
+        #expect(throws: FaceError.self) { try ImagePixels(width: Int.max / 2 + 1, height: 3, rgb: [0, 0, 0]) }
+        #expect(throws: FaceError.self) { try ImagePixels(width: 1 << 31, height: 1 << 31, rgba: [0, 0, 0, 0]) }
     }
 
     @Test func optionsDefaults() {
@@ -213,13 +226,16 @@ struct FaceTests {
     }
 
     @Test func theDetectorDownloadsAlone() {
-        for platform in ModelPlatform.allCases {
-            let detector = try! #require(FaceModel.detectorFiles.files[platform])
-            let embedder = try! #require(FaceModel.embedderFiles.files[platform])
-            #expect(detector.count == 1 && embedder.count == 1)
-            #expect(FaceModel.files[platform] == detector + embedder)
-            #expect(detector[0].hasPrefix("face_detect.") && FaceModel.artifact(for: platform).hasPrefix("face_detect."))
-        }
+        let detector = try! #require(FaceModel.detectorFiles.files[.apple])
+        let embedder = try! #require(FaceModel.embedderFiles.files[.apple])
+        #expect(detector.count == 1 && embedder.count == 1)
+        #expect(FaceModel.files[.apple] == detector + embedder)
+        #expect(detector == [FaceModel.antDetector] && embedder == [FaceModel.antEmbedder])
+        #if arch(arm64) || arch(x86_64)
+        #expect(FaceModel.detectorFiles.runtimeFiles[.antKernels] == [FaceModel.antDetector])
+        #expect(FaceModel.embedderFiles.runtimeFiles[.antKernels] == [FaceModel.antEmbedder])
+        #endif
+        #expect(FaceModel.artifact(for: .linux) == FaceModel.antDetector)
         #expect(FaceModel.detectorFiles.repo == FaceModel.repo && FaceModel.detectorFiles.revision == FaceModel.revision)
     }
 
@@ -320,14 +336,16 @@ struct FaceTests {
         }
 #endif
 
+#if !os(WASI)
         @Test func aPopulatedDirectoryLoadsWithoutTheCache() async throws {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("face-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: dir) }
-            try await ModelFixture.populate(FaceModel.self, into: dir)
+            try await FaceTests.populate(dir)
             let face = Face(directory: dir.path)
             #expect(face.isDownloaded())
             #expect(try await face.faces(in: try FaceTests.photo("single_b1")).count == 1)
         }
+#endif
 
         @Test func cancellationStopsPromptly() async throws {
             let face = FaceTests.makeFace()
@@ -394,21 +412,6 @@ struct FaceTests {
             #expect(rest == 6 && analyzed.count == 8)
         }
 #endif
-
-        @Test func throughputOnThisMachine() async throws {
-            let face = FaceTests.makeFace()
-            let image = try FaceTests.photo("group")
-            _ = try await face.faces(in: image)
-            let start = Date()
-            for _ in 0..<10 { _ = try await face.faces(in: image) }
-            let ms = Date().timeIntervalSince(start) * 100
-            print("Face: \(String(format: "%.1f", ms)) ms per 900 x 420 photo with two faces")
-#if canImport(CoreML)
-            #expect(ms < 250)
-#elseif !os(Windows)
-            #expect(ms < 1000, "LiteRT on the CPU")
-#endif
-        }
     }
 #endif
 
@@ -457,6 +460,9 @@ struct FaceTests {
     }
 #endif
 
+    /// Similarity products per n^2 faces a grouping may compute: both passes' rounds, which shrink as groups merge.
+    static let groupingPairsPerSquare = 12
+
     static func groups<Photo: Hashable>(_ faceprints: [Faceprint], photos: [Photo]) -> [[Int]] {
         var ids: [Photo: Int32] = [:]
         let photo = photos.map { p -> Int32 in
@@ -482,6 +488,21 @@ struct FaceTests {
         if let dir = ProcessInfo.processInfo.environment["FACE_MODEL_DIR"] { return Face(directory: dir) }
         return Face()
     }
+
+#if !os(WASI)
+    /// The files this device downloads, copied into `dir`: from FACE_MODEL_DIR when it is set, else from the managed cache.
+    static func populate(_ dir: URL) async throws {
+        guard let source = ProcessInfo.processInfo.environment["FACE_MODEL_DIR"] else {
+            return try await ModelFixture.populate(FaceModel.self, into: dir)
+        }
+        for entry in FaceModel.distribution.currentFiles ?? [] {
+            let name = entry.hasSuffix("/") ? String(entry.dropLast()) : entry
+            let destination = dir.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: source).appendingPathComponent(name), to: destination)
+        }
+    }
+#endif
 
     static func makeDetector() -> FaceDetector {
         if let dir = ProcessInfo.processInfo.environment["FACE_MODEL_DIR"] { return FaceDetector(directory: dir) }

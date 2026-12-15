@@ -31,8 +31,57 @@ object DesertAnt {
     var logLevel: LogLevel = LogLevel.WARNING
 
     /**
+     * Seconds a model download may go without a byte before it fails, headers
+     * included. 30 by default; set it with [setDownloadLimits].
+     */
+    @JvmStatic
+    @Volatile
+    var stallSeconds: Double = 30.0
+        private set
+
+    /**
+     * Seconds a model's files may take to download in all before the download
+     * fails. 1800 by default; set it with [setDownloadLimits].
+     */
+    @JvmStatic
+    @Volatile
+    var fetchSeconds: Double = 1800.0
+        private set
+
+    /**
+     * Set how long a model download may wait, before a model downloads: either
+     * limit or both, in seconds above 0, or [Double.POSITIVE_INFINITY] for none.
+     * A value that isn't seconds above 0 throws [IllegalArgumentException], and
+     * neither limit changes.
+     *
+     * ```kotlin
+     * DesertAnt.setDownloadLimits(stallSeconds = 60.0, fetchSeconds = 3600.0)
+     * ```
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Synchronized
+    fun setDownloadLimits(stallSeconds: Double? = null, fetchSeconds: Double? = null) {
+        for ((name, value) in listOf("stallSeconds" to stallSeconds, "fetchSeconds" to fetchSeconds)) {
+            require(value == null || value > 0) {
+                "DesertAnt.setDownloadLimits: $name takes seconds above 0 (Infinity for no limit), not ${shown(value!!)}"
+            }
+        }
+        stallSeconds?.let { this.stallSeconds = it }
+        fetchSeconds?.let { this.fetchSeconds = it }
+    }
+
+    /** 30 rather than 30.0, as the Swift and JavaScript SDKs write it. */
+    private fun shown(value: Double): String = when {
+        value.isNaN() -> "NaN"
+        value.isInfinite() -> if (value > 0) "Infinity" else "-Infinity"
+        value == Math.rint(value) && Math.abs(value) < 1e15 -> value.toLong().toString()
+        else -> value.toString()
+    }
+
+    /**
      * Receives every message instead of logcat: the level, what wrote it
-     * (`core`, `http`, `litert`, a model id), and the message. Null (the
+     * (`core`, `http`, a model id), and the message. Null (the
      * default) writes to logcat under the `DesertAnt` tag. Called on whatever
      * thread logged, which may be a runtime's worker.
      */
@@ -42,8 +91,7 @@ object DesertAnt {
 
     /**
      * The last 256 model calls in this process, oldest first, each with the
-     * processors its graphs ran on: CPU, GPU, or both when LiteRT split a
-     * graph or a model runs several. Pass a catalog id (`"eye"`) to keep one
+     * processors its graphs ran on. Pass a catalog id (`"eye"`) to keep one
      * model's.
      *
      * Optional, and meant for debugging: nothing needs it to run a model. The
@@ -65,8 +113,7 @@ object DesertAnt {
      * (or to [logger]) as a warning, whatever [logLevel] says; a clean result
      * is logged as information, which [logLevel] can silence.
      *
-     * It checks that the APK carries LiteRT and the GPU accelerator for the
-     * ABI the app runs, that every model library is built for that ABI, that
+     * It checks that every model library is built for the ABI the app runs, that
      * [configure] set an API key, and that the app holds the INTERNET permission.
      *
      * Optional, and meant for debugging. It reads the APKs' zip directories,

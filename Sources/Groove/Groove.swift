@@ -2,12 +2,19 @@ import AudioIO
 import DesertAnt
 
 /// Errors thrown while loading or running the model.
-public enum GrooveError: MessageError, Sendable {
+public enum GrooveError: MessageError, Equatable, Sendable {
     case modelNotFound
     case invalidModel(String)
     case invalidAudio(String)
     case invalidOptions(String)
     case predictionFailed
+    /// The model file is newer than this SDK reads: the message names Groove,
+    /// the file and both versions. Updating the SDK fixes it.
+    case needsNewerSDK(String)
+    /// This device can't run Groove: the Ant Kernels can't run its file here
+    /// (a CPU whose self-test fails, a file that doesn't load), and no other
+    /// runtime stands in.
+    case unsupported(String)
 
     public var message: String {
         switch self {
@@ -16,6 +23,8 @@ public enum GrooveError: MessageError, Sendable {
         case .invalidAudio(let detail): "Invalid audio: \(detail)."
         case .invalidOptions(let detail): "Invalid options: \(detail)."
         case .predictionFailed: "Groove couldn't analyze the audio."
+        case .needsNewerSDK(let message): message
+        case .unsupported(let why): "Groove can't run on this device: \(why)"
         }
     }
 }
@@ -39,6 +48,7 @@ public enum GrooveError: MessageError, Sendable {
 /// `directory` is the folder for the model files. If the folder already holds
 /// the files, Groove runs offline. Otherwise the SDK downloads the files into
 /// the folder on first use. Without a `directory`, the SDK uses its own cache.
+/// On Apple platforms, use a writable folder for the Core ML program.
 public final class Groove: @unchecked Sendable {
     /// What you already know about the song. Leave a field nil and Groove
     /// estimates it.

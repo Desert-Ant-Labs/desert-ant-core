@@ -13,7 +13,7 @@ import AudioIO
 import DesertAnt
 
 /// Runs the pipeline: resample -> log-mel in Swift -> the detector through the
-/// shared `InferenceSession` (Core ML on Apple, LiteRT elsewhere) -> language
+/// shared `InferenceSession` (Core ML on Apple, the Ant Kernels elsewhere) -> language
 /// probabilities averaged across windows.
 final class Model: @unchecked Sendable {
     let languages: [String]
@@ -22,6 +22,8 @@ final class Model: @unchecked Sendable {
     private let outputName: String
     private let frontend: Frontend
     private let session: any InferenceSession
+    /// The input's shape: `[1, mels, frames]`, or `[1, 1, mels, frames]` for the Ant Kernels' file.
+    private let inputShape: [Int]
 
     private struct Meta: Decodable {
         struct Audio: Decodable { let sample_rate: Int }
@@ -35,12 +37,8 @@ final class Model: @unchecked Sendable {
             let affine: Affine
         }
         struct Affine: Decodable { let add: Float; let divide: Float }
-        /// What each runtime calls the tensors. Core ML takes the name it was
-        /// given at conversion; LiteRT takes its signature's, derived from the
-        /// graph. Reading them from the artifact keeps one constant from being
-        /// right on one platform and wrong on the other.
         struct IO: Decodable { let input: String; let output: String }
-        struct Artifacts: Decodable { let coreml: IO; let litert: IO }
+        struct Artifacts: Decodable { let coreml: IO }
         let audio: Audio
         let frontend: Frontend
         let artifacts: Artifacts
@@ -63,9 +61,16 @@ final class Model: @unchecked Sendable {
                 affineAdd: meta.frontend.affine.add,
                 affineDivide: meta.frontend.affine.divide),
             filterTable: assets.melFilters)
-        let io = ModelPlatform.current == .apple ? meta.artifacts.coreml : meta.artifacts.litert
-        inputName = io.input
-        outputName = io.output
+        let g = frontend.geometry
+        if assets.antKernels {
+            (inputName, outputName, inputShape) = ("image", "logits", [1, 1, g.mels, g.frames])
+            guard assets.session.inputWidth("image") == g.frames else {
+                throw EarError.unsupported("\(EarModel.antKernels) doesn't take \(g.mels) x \(g.frames) log-mel frames")
+            }
+        } else {
+            let io = meta.artifacts.coreml
+            (inputName, outputName, inputShape) = (io.input, io.output, [1, g.mels, g.frames])
+        }
         session = assets.session
     }
 
@@ -102,10 +107,8 @@ final class Model: @unchecked Sendable {
     }
 
     private func run(features: [Float]) async throws -> [Float] {
-        let geometry = frontend.geometry
         let out = try await session.run(
-            inputs: [inputName: Tensor(float32: features,
-                                       shape: [1, geometry.mels, geometry.frames])],
+            inputs: [inputName: Tensor(float32: features, shape: inputShape)],
             outputs: [outputName])[0]
         guard let logits = out.float32Values, logits.count == languages.count else {
             throw EarError.predictionFailed

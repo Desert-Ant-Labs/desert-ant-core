@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Run the Swift test suite on this host (Core ML on macOS, LiteRT on Linux and Windows)"
+#MISE description="Run the Swift test suite on this host (Core ML on macOS, the Ant Kernels on Linux and Windows)"
 #MISE dir="{{config_root}}"
 #MISE tools={swift={version="{{ vars.swift }}", os=["linux"]}}
 #USAGE arg "<model>" help="Model whose suite to run, or 'all'" default="all"
+#USAGE flag "--filter <regex>" help="Run only the tests this swift test --filter matches (still builds every test target)"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 dal_require_swift_packages
 
@@ -19,14 +20,19 @@ if [ "${usage_model:-all}" != all ]; then
     model=$(dal_select "$usage_model")
     filter=(--filter "$(dal_product "$model")Tests")
 fi
+[ -z "${usage_filter:-}" ] || filter=(--filter "$usage_filter")
 
-dal_vendor_litert
 dal_drop_stale_archives .build-host
-# Own port: the umbrella `test` runs this and test:wasi in parallel, and both
-# start an echo server. The suites read DAL_ECHO_PORT (8199 when unset).
-# DAL_SWIFT_ECHO_PORT moves it off a port something else on the host holds.
-export DAL_ECHO_PORT="${DAL_SWIFT_ECHO_PORT:-8199}"
-dal_start_echo_server "$DAL_ECHO_PORT"
+tree_before=$(dal_tree_state)
+# The run selects through a directory of its own, never the cache an app on this host uses, and checks that at the end.
+# Both live in the scratch path, emptied here, so a run that stops early leaves nothing behind elsewhere.
+selection_marker=.build-host/selection-marker
+rm -rf .build-host/selection && mkdir -p .build-host/selection && touch "$selection_marker"
+export DAL_SELECTION_DIR="${DAL_SELECTION_DIR:-$PWD/.build-host/selection}"
+# Own port: the echo server takes a free one and exports it as DAL_ECHO_PORT,
+# so this, test:wasi and any other run on the host never collide.
+# DAL_SWIFT_ECHO_PORT pins a port instead.
+dal_start_echo_server "${DAL_SWIFT_ECHO_PORT:-0}"
 
 # Own scratch dir: the Xcode toolchain's artifacts are incompatible with the
 # swift.org toolchain the wasm tasks use, so they must never share one.
@@ -46,6 +52,8 @@ if [ "$(dal_host_os)" = darwin ]; then
     # ~0.14 s each. This drops that harness; Swift Testing is unaffected.
     xcrun swift test --scratch-path .build-host -c release --disable-xctest \
         ${filter[@]+"${filter[@]}"}
+    dal_require_tree_unchanged "$tree_before"
+    dal_require_home_selection_untouched "$selection_marker"
 elif [ "$(dal_host_os)" = windows ]; then
     # Windows has no LD_LIBRARY_PATH: the loader takes libLiteRt.dll off PATH.
     # A POSIX entry is fine here, MSYS converts PATH for the native child.
@@ -61,30 +69,18 @@ elif [ "$(dal_host_os)" = windows ]; then
     # DAL_SWIFT_TEST_CONFIG=release re-checks whether a newer toolchain has
     # fixed the release path; the guard below still catches it if not.
     config="${DAL_SWIFT_TEST_CONFIG:-debug}"
-    eval "$(dal_litert_link_flags)"
-    dal_vendor_onnxruntime
-    eval "$(dal_onnxruntime_link_flags)"
-    # Build before running, so the products directory exists to stage
-    # onnxruntime.dll into. dal_stage_onnxruntime says why PATH will not do
-    # for that one: System32 ships a Windows ML copy that outranks it.
-    swift build --scratch-path .build-host -c "$config" --build-tests \
-        ${litert_flags[@]+"${litert_flags[@]}"} ${onnx_flags[@]+"${onnx_flags[@]}"}
-    case "$config" in
-        release) products=Release-windows-x86_64 ;;
-        *) products=Debug-windows-x86_64 ;;
-    esac
-    dal_stage_onnxruntime ".build-host/out/Products/$products"
+    swift build --scratch-path .build-host -c "$config" --build-tests
     log=$(mktemp)
     status=0
-    PATH="$PWD/$(dal_litert_dir):$PATH" \
-        swift test --scratch-path .build-host -c "$config" -Xswiftc -O --disable-xctest \
-        ${filter[@]+"${filter[@]}"} ${litert_flags[@]+"${litert_flags[@]}"} \
-        ${onnx_flags[@]+"${onnx_flags[@]}"} \
+    swift test --scratch-path .build-host -c "$config" -Xswiftc -O --disable-xctest \
+        ${filter[@]+"${filter[@]}"} \
         2>&1 | tee "$log" || status=$?
 
     # Before any exit below: SwiftPM copies every resource bundle into the
     # working directory as well as the scratch path. See dal_sweep_bundle_leaks.
     dal_sweep_bundle_leaks .build-host
+    dal_require_tree_unchanged "$tree_before" || exit 1
+    dal_require_home_selection_untouched "$selection_marker" || exit 1
 
     # In release, SwiftPM on Windows never links the test target into its own
     # runner: <Target>Tests.dll is built and then nothing imports it, so
@@ -107,8 +103,8 @@ elif [ "$(dal_host_os)" = windows ]; then
         exit 1
     fi
 else
-    litert=$(dal_litert_dir)
-    LD_LIBRARY_PATH="$litert${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        swift test --scratch-path .build-host -c release --disable-xctest \
-        ${filter[@]+"${filter[@]}"} -Xlinker "-L$litert"
+    swift test --scratch-path .build-host -c release --disable-xctest \
+        ${filter[@]+"${filter[@]}"}
+    dal_require_tree_unchanged "$tree_before"
+    dal_require_home_selection_untouched "$selection_marker"
 fi

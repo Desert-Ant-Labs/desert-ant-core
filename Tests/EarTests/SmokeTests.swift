@@ -66,7 +66,7 @@ struct SmokeTests {
 
         #if os(Linux)
         #expect(golden.revision == EarModel.revision)
-        #expect(golden.backend == "litert")
+        #expect(golden.backend == "antkernels")
         #expect(detection.windows == golden.windows)
         #expect(detection.isReliable == golden.isReliable)
         try #require(!golden.candidates.isEmpty)

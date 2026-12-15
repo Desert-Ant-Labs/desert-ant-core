@@ -10,7 +10,7 @@
 // consumer without the trait, and every Linux/Android/wasm build, keeps the
 // URLSession path.
 #if canImport(Xet)
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -18,6 +18,7 @@ import FoundationEssentials
 import Foundation
 #endif
 import Xet
+import PlatformSupport
 
 /// ``ModelTransport`` that downloads Xet-backed files through the CAS and falls
 /// back to ``FoundationTransport`` for everything else.
@@ -42,13 +43,22 @@ public final class XetTransport: ModelTransport {
 
     public func tree(_ url: String) async throws -> [RemoteEntry] { try await fallback.tree(url) }
 
+    public func tree(_ url: String, within budget: DownloadBudget) async throws -> [RemoteEntry] {
+        try await fallback.tree(url, within: budget)
+    }
+
     public func tags(_ url: String) async throws -> [String] { try await fallback.tags(url) }
 
     public func download(_ url: String, to destinationPath: String,
                          onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await download(url, to: destinationPath, expecting: nil, within: DownloadBudget(), onBytes: onBytes)
+    }
+
+    public func download(_ url: String, to destinationPath: String, expecting size: Int64?, within budget: DownloadBudget,
+                         onBytes: @escaping @Sendable (Int64) -> Void) async throws {
         guard let pointer = await pointer(for: url),
               let refreshURL = URL(string: pointer.refreshURL) else {
-            try await fallback.download(url, to: destinationPath, onBytes: onBytes)
+            try await fallback.download(url, to: destinationPath, expecting: size, within: budget, onBytes: onBytes)
             return
         }
         let downloader = await session.downloader(refreshURL: refreshURL, hubToken: hubToken)
@@ -57,10 +67,12 @@ public final class XetTransport: ModelTransport {
         // after the final count.
         let reported = HighWaterMark(onBytes)
         do {
-            let written = try await withProgressPolling(of: destinationPath, report: reported.report) {
+            let written = try await withLimits(url, size, budget, polling: destinationPath, report: reported.report) {
                 try await downloader.download(pointer.fileID, to: URL(fileURLWithPath: destinationPath))
             }
             reported.report(written)
+        } catch let limit as LimitPassed {
+            throw ModelStoreError.unreachable(limit.message)
         } catch is CancellationError {
             throw ModelStoreError.io("GET \(url): cancelled")
         } catch {
@@ -68,14 +80,10 @@ public final class XetTransport: ModelTransport {
             // the Hub behind the ordinary redirect. It reports through the same
             // high-water mark, so restarting the file does not walk progress
             // backwards for whoever is watching.
-            try await fallback.download(url, to: destinationPath, onBytes: reported.report)
+            try await fallback.download(url, to: destinationPath, expecting: size, within: budget, onBytes: reported.report)
         }
     }
 
-    /// Releases the CAS connections once the store has finished a model. Each
-    /// downloader owns an event-loop group and a pool of prewarmed connections,
-    /// which is why one is kept across a model's files and why it must not
-    /// outlive them.
     public func finishDownloads() async {
         await session.shutdown()
     }
@@ -104,26 +112,42 @@ public final class XetTransport: ModelTransport {
 
     /// swift-xet reports no progress, so poll the file it is writing. 250 ms is
     /// well under the store's own reporting granularity and costs one `stat`.
-    private func withProgressPolling<T>(
-        of path: String,
+    /// `body`, with the file's size polled as it grows: reported, and held to the budget. A file that stops growing
+    /// for the stall window, or outlives the deadline, ends `body` with ``LimitPassed``.
+    private func withLimits<T: Sendable>(
+        _ url: String, _ size: Int64?, _ budget: DownloadBudget,
+        polling path: String,
         report: @escaping @Sendable (Int64) -> Void,
-        _ body: () async throws -> T
-    ) async rethrows -> T {
-        let poll = Task {
-            while !Task.isCancelled {
-                try await Task.sleep(nanoseconds: 250_000_000)
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-                   let size = (attrs[.size] as? NSNumber)?.int64Value {
-                    report(size)
+        _ body: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await body() }
+            group.addTask {
+                var seen: Int64 = -1, last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    let now = (try? FileManager.default.attributesOfItem(atPath: path))
+                        .flatMap { ($0[.size] as? NSNumber)?.int64Value } ?? 0
+                    if now != seen { seen = now; last = .now; report(now) }
+                    let quiet = ContinuousClock.now - last
+                    if Double(quiet.components.seconds) + Double(quiet.components.attoseconds) / 1e18 >= budget.stallSeconds {
+                        throw LimitPassed(message: budget.stalled(url, at: max(seen, 0), of: size))
+                    }
+                    if budget.remainingSeconds <= 0 { throw LimitPassed(message: budget.tooLong(url, at: max(seen, 0), of: size)) }
                 }
+                return nil
             }
+            defer { group.cancelAll() }
+            while let next = try await group.next() {
+                if let value = next { return value }
+            }
+            throw CancellationError()
         }
-        defer { poll.cancel() }
-        return try await body()
     }
 }
 
-/// Forwards only values greater than every value forwarded before it.
+private struct LimitPassed: Error { let message: String }
+
 private final class HighWaterMark: @unchecked Sendable {
     private let lock = NSLock()
     private let onBytes: @Sendable (Int64) -> Void

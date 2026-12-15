@@ -55,5 +55,18 @@ import PlatformSupport
     @Test(arguments: 0..<filesystems.count) func missingFileThrows(_ i: Int) {
         #expect(throws: (any Error).self) { try Self.filesystems[i].digest("/nonexistent/nope") }
     }
+
+    /// A stored model's file by its repo-relative path, nested or not, through each backend; a missing one throws.
+    @Test(arguments: 0..<filesystems.count) func aStoredModelDigestsItsFileByRelativePath(_ i: Int) throws {
+        let root = NSTemporaryDirectory() + "/stored-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: root + "/ant", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let bytes = [UInt8]((0..<5000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        _ = FileManager.default.createFile(atPath: root + "/ant/model.antk", contents: Data(bytes))
+        let model = StoredModel(rootPath: root, fileSystem: Self.filesystems[i])
+        let d = try model.digest("ant/model.antk")
+        #expect(d.size == Int64(bytes.count) && d.sha256 == SHA256.hexDigest(bytes))
+        #expect(throws: (any Error).self) { try model.digest("ant/missing.antk") }
+    }
 }
 #endif

@@ -15,9 +15,9 @@ import Glibc
 // suites (see Ear's SmokeTests).
 #if !os(WASI)
 /// End-to-end suggestion through the downloaded model. On Apple this runs the
-/// Core ML artifact; on Linux/Windows the LiteRT artifact (via LiteRT). Both
-/// exports come from the same checkpoint and share one fixed-window signature, so
-/// the results match.
+/// Core ML artifact; on Linux and Windows the Ant Kernels' file. Both come from
+/// the same checkpoint and read the same fixed windows, so the rankings match
+/// within the golden's tolerance.
 @Suite(.serialized, .modelBacked)
 struct EmoModelTests {
     /// A suggester over the cached model (offline after the fixture's download).

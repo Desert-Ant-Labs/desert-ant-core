@@ -1,5 +1,6 @@
 package ai.desertant.clear
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 
@@ -138,12 +139,15 @@ class ClearException(message: String) : Exception(message)
  * @param directory the model's home. Files already there are adopted (so an app
  *   that ships the model just points at the folder it unpacked it into),
  *   otherwise the model is downloaded into it. Omit to use the app cache.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
-class Clear(
+class Clear @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ClearException, ClearNative)
+    private val model =
+        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::ClearException, ClearNative, null, computeUnits)
 
     companion object
 

@@ -1,44 +1,22 @@
 # @desert-ant-labs/clear
 
-On-device speech enhancement for JavaScript. Takes a noisy mono recording
-(laptop mic, untreated room, traffic) and returns podcast-ready 48 kHz audio:
-denoise and dereverb from a fine-tuned [DeepFilterNet 3][dfn], then loudness
-normalization to a delivery target. Everything runs locally, so the audio never
-leaves the device or browser.
+On-device speech enhancement for JavaScript, in the browser and in Node. Clear removes noise and room echo from a mono recording (a laptop mic, an untreated room, traffic) with a fine-tuned [DeepFilterNet 3][dfn], then normalizes the loudness to a delivery target, at 48kHz. The audio never leaves the device.
 
 [dfn]: https://github.com/Rikorose/DeepFilterNet
 
-Two entries share one `Clear` API:
+The package has two entries with the same `Clear` API:
 
-- **`@desert-ant-labs/clear`** (default): a WebAssembly pipeline with
-  [LiteRT.js](https://www.npmjs.com/package/@litertjs/core) inference
-  (XNNPACK-accelerated CPU by default, optional WebGPU), for the **browser**. It
-  has no native dependencies, so a single import builds cleanly for every target
-  of a multi-target bundler (Next.js, Remix, SvelteKit, Nuxt), including the
-  browser bundle and the Client-Component SSR pass those frameworks render in
-  Node. It is safe to *import* during server-side rendering, but LiteRT.js needs
-  a browser (or Web Worker) to initialize, so `Clear.load()` runs inference only
-  in the browser; calling it in plain Node throws an actionable error pointing
-  you to `/native`.
-- **`@desert-ant-labs/clear/native`**: a prebuilt native core (LiteRT on Linux,
-  Core ML on macOS), for **server-side inference** in Node. No `@litertjs/core`,
-  no build tools, no flags. Import it from server-only code (API routes, server
-  actions, plain Node scripts). Do not import it from a component that also
-  renders in the browser.
+- `@desert-ant-labs/clear`, the default entry, runs Clear in the browser on the Ant Kernels (`@desert-ant-labs/ant-web`). The entry has no native dependencies, so you can import it in code that Next.js, Remix, SvelteKit and Nuxt also render on the server. In plain Node, `Clear.load()` throws an error that points to `/native`.
+- `@desert-ant-labs/clear/native` runs Clear in Node on a prebuilt native core: Core ML on macOS and the Ant Kernels on Linux. Import it only from server code, such as an API route, a server action or a script.
 
 ```bash
-# Browser (default entry):
-npm i @desert-ant-labs/clear @litertjs/core
-
-# Server-side inference in Node (/native entry) needs no extra install:
 npm i @desert-ant-labs/clear
 ```
 
 ## Usage
 
 ```ts
-import { Clear } from "@desert-ant-labs/clear";           // browser
-// import { Clear } from "@desert-ant-labs/clear/native"; // server-side Node
+import { Clear } from "@desert-ant-labs/clear"; // or "@desert-ant-labs/clear/native" on a server
 
 const clear = await Clear.load();          // downloads and caches on first use
 const result = await clear.enhance(samples, 48_000);
@@ -119,8 +97,8 @@ await clear.enhance(samples, 48_000, { outputSampleRate: 44_100 });
 
 ```ts
 const clear = await Clear.load({
-  modelBaseUrl: "/assets/clear/",     // browser: serve the files yourself
   directory: "/var/cache/clear",      // Node: adopt or download here
+  // modelBaseUrl: "/assets/clear/",   // browser: serve the files yourself
   onProgress: (fraction) => console.log(fraction),
 });
 ```

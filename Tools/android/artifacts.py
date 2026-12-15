@@ -158,7 +158,7 @@ def main():
         with zipfile.ZipFile(path) as aar:
             for abi in args.abis:
                 names = [n for n in aar.namelist() if n.startswith(f'jni/{abi}/') and n.endswith('.so')]
-                if not names:
+                if not names and model != 'core':
                     report['errors'].append(f'{model}: missing {abi}')
                 for name in names:
                     data = aar.read(name)

@@ -1,4 +1,4 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
@@ -54,6 +54,14 @@ final class ArrayAudioStream: AudioStream {
     ) async throws -> Int {
         let n = Swift.min(count, samples.count - position)
         guard n > 0 else { return 0 }
+        // The first read takes the whole recording, sharing the caller's storage instead of copying it (copy on write,
+        // and the pipeline only ever replaces its buffer): more than asked, which the pipeline's reads allow. A copy
+        // costs a fresh mapping and its page faults, which add up when thousands of transcriptions run side by side.
+        if buffer.isEmpty, position == 0 {
+            buffer = samples
+            position = samples.count
+            return samples.count
+        }
         buffer.append(contentsOf: samples[position..<(position + n)])
         position += n
         return n
@@ -85,6 +93,8 @@ final class FileAudioStream: AudioStream {
                                          channels: 1, interleaved: false),
               let made = AVAudioConverter(from: inputFormat, to: output)
         else { throw VozError.invalidAudio("\(url.path) decoded to no audio") }
+        // Off, stereo to mono keeps the left channel.
+        made.downmix = true
         outputFormat = output
         converter = made
         chunkFrames = AVAudioFrameCount(chunkSeconds * inputFormat.sampleRate)

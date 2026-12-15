@@ -2,7 +2,6 @@ package ai.desertant.toxic
 
 import ai.desertant.androidtest.assertRecordsWhereItRan
 import ai.desertant.core.DesertAnt
-import ai.desertant.core.FallbackReason
 import ai.desertant.core.Processor
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
@@ -23,7 +22,7 @@ import kotlin.math.abs
 
 /**
  * Instrumented tests over the real on-device path: JNI, the Swift core, the
- * tokenizer and LiteRT. Expected scores are the reference goldens the Swift and
+ * tokenizer and Ant Kernels. Expected scores are the reference goldens the Swift and
  * Node suites check (Tests/ToxicTests/Resources, packaged as test assets). The
  * model is adopted from the test assets when a local export was packaged
  * (TOXIC_MODEL_DIR at build time), else downloaded at the pinned revision.
@@ -40,10 +39,10 @@ class ToxicTest {
 
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val directory = if ("litert-mixed" in assets.list("").orEmpty()) {
+        val directory = if ("toxic_meta.json" in assets.list("").orEmpty()) {
             File(context.cacheDir, "toxic-local").apply {
                 mkdirs()
-                for (name in listOf("litert-mixed/toxic.tflite", "litert-mixed/toxic_meta.json", "toxic_tokenizer.bin")) {
+                for (name in listOf("ant/toxic.antk", "toxic_meta.json", "toxic_tokenizer.bin")) {
                     val target = File(this, name)
                     target.parentFile?.mkdirs()
                     assets.open(name).use { src -> target.outputStream().use { src.copyTo(it) } }
@@ -100,11 +99,6 @@ class ToxicTest {
         assertTrue(error is IllegalArgumentException)
     }
 
-    /**
-     * Each call is recorded with where its graphs ran, and an emulator never
-     * gets the GPU: the accelerator is packaged here, as in every app, and on
-     * an emulator it would crash the process rather than fail.
-     */
     @Test fun recordsWhereItsGraphsRan() = runTest {
         DesertAnt.clearRecentRuns()
         toxic.analyze(golden.getJSONArray("texts").getString(0))
@@ -116,25 +110,8 @@ class ToxicTest {
         }
         assertTrue(run.succeeded)
         assertRecordsWhereItRan("toxic")
-        assertTrue("toxic asks for the GPU", run.graphs.any { Processor.GPU in it.requested })
-        val emulator = isVirtualDevice()
-        for (graph in run.graphs.filter { Processor.GPU in it.requested }) {
-            if (emulator) {
-                assertEquals(setOf(Processor.CPU), graph.processors)
-                assertEquals(FallbackReason.EMULATOR, graph.fallbackReason)
-            } else {
-                assertTrue("${graph.graph}: ${graph.fallbackReason}", graph.fallbackReason != FallbackReason.EMULATOR)
-            }
-        }
-    }
-
-    /** The shim's own test (detect_virtual_device in Sources/CLiteRt/shim.c), property for property. */
-    private fun isVirtualDevice(): Boolean {
-        fun property(name: String) =
-            Runtime.getRuntime().exec(arrayOf("getprop", name)).inputStream.bufferedReader().readText().trim()
-        return property("ro.kernel.qemu") == "1" || property("ro.boot.qemu") == "1" ||
-            property("ro.hardware") in setOf("goldfish", "ranchu", "vbox86", "cutf_cvm") ||
-            property("ro.product.manufacturer") == "Genymotion"
+        assertTrue("toxic asks for no GPU: ${run.graphs}", run.graphs.none { Processor.GPU in it.requested })
+        assertTrue("toxic runs on the CPU: ${run.graphs}", run.graphs.all { it.processors == setOf(Processor.CPU) })
     }
 
     /** The test APK carries what an app would, so the native checks find nothing missing. */

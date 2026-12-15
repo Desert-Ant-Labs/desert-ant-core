@@ -25,58 +25,39 @@ let wasmBuild = ProcessInfo.processInfo.environment["DAL_WASM_BUILD"] != nil
 let noJavaScriptKit = !wasmBuild
     || ProcessInfo.processInfo.environment["SWIFT_ANDROID_STATIC_BUILD"] != nil
 
-// MLX is opt-in for the same macro problem, but gated by a package trait rather than an
-// environment variable.
+// The Ant Kernels: CPU kernels for Voz's encoder and decode step, for image models and for Title, one build for every CPU
+// of an architecture: each instruction set's kernels are compiled with their own target attributes and picked at load.
+// Not on wasm, which has no threads or memory maps to run them on.
 //
-// `Title` is the one model here that does not run through `InferenceSession`: writing a title
-// is short autoregressive decode, which measured 5.7-8.3x faster on MLX/GPU than on the ANE
-// (commit `8e97532` benchmarked the Core ML path). So Title needs mlx-swift-lm.
+// Every target that links the Ant Kernels uses one of the two edges below, never its own platform list. The Swift Build
+// backend (Xcode, and SwiftPM's default from 6.4) flattens a target's transitive dependencies and keeps the first edge's
+// platform condition for a target it meets twice, so an edge naming fewer platforms can drop the Ant Kernels on the
+// others for every target that reaches both: an Apple-only edge on Title once dropped them on Linux, and a Linux-only
+// edge on Inference once dropped them on Apple.
 //
-// `MLXHuggingFace` exposes `#huggingFaceLoadModelContainer`, a macro, so it pulls swift-syntax
-// and host macro plugins exactly as JavaScriptKit does, and a package dependency cannot carry a
-// platform condition. Unconditional target edges would make every Linux and Android consumer
-// clone and build it for a target MLX cannot run on, and risk the same static-stdlib link
-// conflict recorded above.
-//
-// So: the `MLX` trait (SE-0450). SwiftPM prunes the mlx-swift-lm and swift-transformers
-// package dependencies whenever no enabled trait references them, so a consumer without the
-// trait never clones them, and the choice lives in the consumer's manifest rather than in the
-// process environment (which Xcode's resolver could only see via `launchctl setenv`).
-//
-// Not a default trait: default traits are enabled implicitly by every consumer, including the
-// Linux/Android/wasm pipelines, which would then need `--disable-default-traits` plumbed
-// through every build (including plugin invocations that may not forward trait flags).
-//
-// A consumer opts in with:  .package(url: ..., traits: ["MLX"])   (tools-version 6.1+)
-// and a build that forgets it fails compiling against the `Title` stub (its MLX API is behind
-// `#if MLX`) rather than mis-building.
-//
-// TODO: drop this guard once no build exports DAL_MLX_BUILD. A build that still does gets a
-// warning instead of silently building a Title stub.
-if ProcessInfo.processInfo.environment["DAL_MLX_BUILD"] != nil {
-    // A warning, not fatalError, which would block builds that harmlessly still export it.
-    FileHandle.standardError.write(Data(
-        "warning: DAL_MLX_BUILD is obsolete; use the 'MLX' package trait instead.\n".utf8))
-}
+// `antKernels` is for the targets that run them on Apple too (Title's Metal decoder and its CPU reference) and for any
+// target that reaches one of those: it goes first in that target's list. `antKernelsOffApple` is for the targets that
+// run them only on Linux, Android and Windows (Inference, Voz): on Apple, Swift metadata keeps the module alive past
+// dead-stripping, and an iOS app linking Voz alone grew 578KB with the Ant Kernels in it.
+let antKernelsApplePlatforms: [Platform] = [.macOS, .iOS, .tvOS, .visionOS]
+// WEB PROTOTYPE: DAL_WASM_SIMD=simd128 or relaxed builds the CPU kernels for wasm32 with that instruction
+// set and gives Voz the Ant Kernels on WASI; DAL_ANT_MAC=1 adds AntEncRun, the native encoder the wasm and WebGPU outputs
+// are checked against, and gives Voz the web engine on macOS for VozAntRun, the same pipeline on the native kernels.
+let wasmSimd = ProcessInfo.processInfo.environment["DAL_WASM_SIMD"]
+// The switch for the code that runs on the Ant Kernels in wasm: only DAL_WASM_SIMD's build has them. `canImport` alone
+// is no test, since a module elsewhere in the graph can be importable without its C half.
+let wasmAnt: [SwiftSetting] = wasmSimd != nil ? [.define("DAL_WASM_ANT")] : []
+let antMac = ProcessInfo.processInfo.environment["DAL_ANT_MAC"] != nil
+let wasiTestFilesEnabled = ProcessInfo.processInfo.environment["DAL_WASI_TEST_FILES"] != nil
+let androidBuild = ProcessInfo.processInfo.environment["SWIFT_ANDROID_STATIC_BUILD"] != nil
+let androidAbi = ProcessInfo.processInfo.environment["DAL_ANDROID_ABI"] ?? "arm64-v8a"
+let antKernelsOffApplePlatforms: [Platform] = [.linux, .android, .windows] + (wasmSimd != nil ? [.wasi] : [])
+let antKernelsPlatforms: [Platform] = antKernelsApplePlatforms + antKernelsOffApplePlatforms
+let antKernels: Target.Dependency = .target(name: "AntKernels", condition: .when(platforms: antKernelsPlatforms))
+let antCompile: Target.Dependency = .target(name: "AntCompile", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .watchOS]))
+let antKernelsOffApple: Target.Dependency = .target(name: "AntKernels", condition: .when(platforms: antKernelsOffApplePlatforms))
 
-let mlxDependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", from: "3.31.3"),
-    // swift-transformers is required even though no line of Title names it. The
-    // `#huggingFaceLoadModelContainer` macro expands into code referencing `HuggingFace`,
-    // `HubClient` and `Tokenizers`, so the dependency is invisible at the call site and shows up
-    // only as "cannot find 'HubClient' in scope" inside a macro expansion.
-    .package(url: "https://github.com/huggingface/swift-transformers.git", from: "1.3.3"),
-]
-// `MLX` itself is not a product of mlx-swift-lm -- it comes transitively from mlx-swift, which
-// is why `import MLX` works without declaring it. Declaring it fails resolution.
-let mlxProducts: [Target.Dependency] = [
-    .product(name: "Transformers", package: "swift-transformers", condition: .when(traits: ["MLX"])),
-    .product(name: "MLXLMCommon", package: "mlx-swift-lm", condition: .when(traits: ["MLX"])),
-    .product(name: "MLXLLM", package: "mlx-swift-lm", condition: .when(traits: ["MLX"])),
-    .product(name: "MLXHuggingFace", package: "mlx-swift-lm", condition: .when(traits: ["MLX"])),
-]
-
-// Xet is opt-in for the graph reason above, not the macro one: swift-xet is pure Swift with no
+// Xet is opt-in for the same graph reason, though not for a macro: swift-xet is pure Swift with no
 // plugin, but it pulls swift-nio, async-http-client and swift-nio-transport-services, and a
 // package dependency cannot carry a platform condition. Declared as a default trait it would
 // make every Linux, Android and wasm build clone and resolve the NIO stack for a transport only
@@ -109,46 +90,6 @@ let jsEventLoop: [Target.Dependency] = noJavaScriptKit ? [] : [
 let jsTestSupport: [Target.Dependency] = noJavaScriptKit ? [] : [
     .product(name: "JavaScriptEventLoopTestSupport", package: "JavaScriptKit", condition: .when(platforms: [.wasi])),
 ]
-
-// The ONNX Runtime C shim lives in its own package. Windows only, because that
-// is where the NPU execution providers live: Linux and Android stay on LiteRT,
-// and adding a second runtime there would ship two copies of the same
-// capability. SwiftPM resolves every declared package whatever the target, so
-// `#if os(Windows)` keeps it out of the graph entirely on macOS and Linux
-// hosts. That check is the host running the manifest, not the build target,
-// so the edges below also keep `.when(platforms: [.windows])` for a Windows
-// host building for another platform.
-//
-// The package links `-lonnxruntime` without saying where to look; the import
-// library and DLL are vendored under Vendor/onnxruntime by Tools/dal.sh, and
-// the headers in the shim must come from the same release (DAL_ORT_VERSION).
-//
-// Pinned to a revision because the repo has no tags yet. SwiftPM refuses a
-// revision (or branch) dependency under a package that is itself resolved by
-// version, so this has to become `from:` a tag before a release ships it.
-#if os(Windows)
-let onnxDependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/Desert-Ant-Labs/COnnxRuntime.git", from: "1.1.0"),
-]
-let onnxProducts: [Target.Dependency] = [
-    .product(name: "COnnxRuntime", package: "COnnxRuntime", condition: .when(platforms: [.windows])),
-]
-#else
-let onnxDependencies: [Package.Dependency] = []
-let onnxProducts: [Target.Dependency] = []
-#endif
-
-// The search path for a runtime Tools/dal.sh vendored on Windows, so a consumer
-// that takes this checkout by path links with a plain `swift build` instead of
-// passing /LIBPATH: itself. Only when the folder exists: SwiftPM rejects unsafe
-// flags in a package resolved by version, and a checkout fetched that way has
-// no Vendor/ (it is gitignored), so it never sees them. The DLLs still have to
-// be on PATH, or next to the executable, to run.
-func vendoredLibPath(_ runtime: String) -> [LinkerSetting] {
-    let dir = "\(Context.packageDirectory)/Vendor/\(runtime)/lib/windows-x64"
-    guard FileManager.default.fileExists(atPath: dir) else { return [] }
-    return [.unsafeFlags(["-Xlinker", "/LIBPATH:\(dir)"], .when(platforms: [.windows]))]
-}
 
 // This is the only SwiftPM model list. Target-specific differences live here.
 struct ModelPackage {
@@ -183,7 +124,7 @@ let models: [ModelPackage] = [
         name: "Uhm",
         dependencies: ["AudioIO", "AudioDSP"],
         testDependencies: ["AudioIO"],
-        testResources: [.copy("Resources/filler-uh.wav"), .copy("Resources/README.md")]
+        testResources: [.copy("Resources/filler-uh.wav"), .copy("Resources/filler-uh-attribution.md")]
     ),
     .init(
         name: "Groove",
@@ -199,11 +140,12 @@ let models: [ModelPackage] = [
     .init(
         name: "Ear",
         dependencies: ["AudioIO", "AudioDSP"],
-        testResources: [.copy("Resources/ear_frontend_golden.json"), .copy("Resources/ear-parity.json")]
+        testResources: [.copy("Resources/ear_frontend_golden.json"), .copy("Resources/ear-parity.json"),
+                        .copy("Resources/tiny_ear.antk")]
     ),
-    // Five graphs tiled over a recording: Core ML programs on Apple platforms; elsewhere one
-    // LiteRT file whose signatures are the graphs, so the wasm host's one model serves all five
-    // by signature. The frontend runs on Accelerate or on plain arithmetic.
+    // Five graphs tiled over a recording: Core ML programs on Apple platforms; elsewhere two
+    // Ant Kernels files, `who.antk` for the windows' graphs and `voice.antk` for the voice graph.
+    // The frontend runs on Accelerate or on plain arithmetic.
     .init(
         name: "Who",
         dependencies: ["AudioIO", .product(name: "RealModule", package: "swift-numerics")],
@@ -229,7 +171,7 @@ let models: [ModelPackage] = [
         name: "Shapes",
         dependencies: [.product(name: "RealModule", package: "swift-numerics")]
     ),
-    // One multifunction model (a Core ML function / LiteRT signature per task);
+    // One multifunction model (a Core ML or Ant Kernels function per task);
     // pure-Swift Pillow resampling, whose Lanczos and bicubic kernels need sin.
     // Faces come from Face's detector (and faceprints from its embedder), in
     // FaceCore, which Eye re-exports for the types it shares with Face.
@@ -242,8 +184,8 @@ let models: [ModelPackage] = [
             .copy("Resources/eye_tag_cases.json"),
         ]
     ),
-    // Image in, pure-Swift resampling (bit-exact with the Pillow eval pipeline),
-    // so it needs nothing beyond the core.
+    // Image in, pure-Swift resampling (bit-exact with the Pillow eval pipeline). On arm64 Linux and Android
+    // the Ant Kernels run it when the model directory has their file.
     .init(
         name: "Moderator",
         testResources: [
@@ -270,12 +212,16 @@ let models: [ModelPackage] = [
         ]
     ),
 ] + [
-    // Title uses MLX through the Apple trait, and LiteRT-LM only on Android.
+    // Title runs on the Ant Kernels everywhere. On Apple platforms Metal writes the replies where the runtime policy
+    // turns it on and its self-test holds; elsewhere Vulkan (CAntGPU, the decoder ops in AntGPU.swift) and on Linux
+    // CUDA (through the shim) where the policy turns them on; the CPU kernels write them everywhere else and for any
+    // text the GPU fails on. The CUDA shim and its fake build on Apple platforms too, for the fake's tests. In the
+    // browser its core is the CPU kernels' wasm build, relaxed SIMD and SIMD128 (build:wasm builds both).
     ModelPackage(name: "Title",
-                 dependencies: [.byName(name: "Transcript"),
-                                .target(name: "CTitleRuntime", condition: .when(platforms: [.android]))]
-                     + mlxProducts,
-                 web: false,
+                 dependencies: [.byName(name: "Transcript"), antKernels,
+                                .target(name: "CAntGPU", condition: .when(platforms: [.linux, .android, .windows])),
+                                .target(name: "CAntCUDAShim", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
+                 testDependencies: [.target(name: "CAntCUDAFake", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
                  nodeLibrary: false),
     // The SDK half of Face (the library, grouping, the bindings); the detector,
     // the embedder and the catalog are FaceCore's (see `faceCoreTargets`).
@@ -303,11 +249,9 @@ let modelDependencies: [Target.Dependency] = models.map { .byName(name: $0.name)
 
 // Tongue is a pure model: a 2 MB int8 head plus a frozen normalizer/router
 // specification, no inference runtime and no model download; the weights ship
-// as target resources. It lives outside the `models` list (no
-// NativeBindings, no Web product, no Node/Android dynamic products); unlike
-// every other model its Kotlin and JavaScript SDKs are direct ports of the same
-// frozen spec (packages/tongue-kotlin, packages/tongue-node), locked to this
-// target by the shared golden vectors in Tests/TongueTests/Resources.
+// as target resources. It lives outside the `models` list and on the base core
+// alone. Its Kotlin and JavaScript SDKs run this same code, through the
+// compiled cores TongueAndroid and TongueWeb.
 // What Face shares with Eye: the catalog, the detector and the embedder, and the
 // types both return. Not a model (check:isolation lets two models share it), so
 // Eye reaches Face's detector without carrying the Face SDK. It is
@@ -325,18 +269,98 @@ let faceCoreTargets: [Target] = [
 let tongueProducts: [Product] = [
     .library(name: "Tongue", targets: ["Tongue"]),
 ]
+// Tongue's compiled cores for Android and JavaScript: the model and the base
+// core. A dynamic library cannot link for wasm32 and the wasm entry needs
+// JavaScriptKit, so the two follow the same gate as every model's.
++ (noJavaScriptKit
+    ? [.library(name: "TongueAndroid", type: .dynamic, targets: ["TongueNative"])]
+    : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
+
+let antKernelsVersion = "v0.1.0"
+let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
+let antKernelsXCFrameworkChecksum = "447e68b5ebf313dfede990b764a398b01b7369d02b380e88f15548d02e9d74b4"
+
+#if os(macOS)
+let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
+#else
+let useAppleBinaryAntKernels = false
+#endif
+
+let antKernelsHasDiffusionGemma = true
+
+let antKernelsLLM: [Target.Dependency] = useAppleBinaryAntKernels
+    ? []
+    : [.target(name: "AntKernelsLLM", condition: .when(platforms: antKernelsOffApplePlatforms))]
+
+// Unified LLM runtime product (Hybrid, Inkling, Qwen3.5, Gemma 4, DiffusionGemma) sharing AntKernels inside one SDK.
+let llmProducts: [Product] = [
+    .library(name: "LLM", targets: ["LLM"]),
+]
+
+let llmSwiftSettings: [SwiftSetting] = antKernelsHasDiffusionGemma ? [.define("ANTKERNELS_HAS_DIFFUSION_GEMMA")] : []
+
+let llmTargets: [Target] = [
+    .target(
+        name: "LLM",
+        dependencies: [
+            antKernels,
+        ] + antKernelsLLM + [
+            "ModelStore",
+            .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+        ],
+        swiftSettings: llmSwiftSettings
+    ),
+    .testTarget(
+        name: "LLMTests",
+        dependencies: [
+            "LLM",
+            antKernels,
+        ] + antKernelsLLM + [
+            .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+        ],
+        swiftSettings: llmSwiftSettings
+    ),
+]
 
 let tongueTargets: [Target] = [
+    // The model: the catalog entry, the pipeline and the license calls, with no
+    // file system and no Foundation, so it compiles for Android and wasm. It is
+    // `Sources/Tongue` itself, so `Sources/Tongue/Catalog.swift` stays where
+    // every tool that reads a model's catalog looks, as FaceCore does.
+    .target(
+        name: "TongueCore",
+        dependencies: [.byName(name: "DesertAntBase"), .byName(name: "Regex"), .byName(name: "TextNormalization")],
+        path: "Sources/Tongue",
+        exclude: ["SDK", "Web", "Native"]
+    ),
+    // What an app imports: TongueCore, the bundled weights and the loaders that read files.
     .target(
         name: "Tongue",
-        dependencies: [.byName(name: "DesertAnt")],
+        dependencies: [.byName(name: "TongueCore")],
+        path: "Sources/Tongue/SDK",
         resources: [
             .copy("Resources/tongue_int8.bin"),
             .copy("Resources/tongue_meta.json"),
             // No privacy manifest here: licensing's is `UsagePrivacy`'s,
-            // which Tongue reaches through DesertAnt -> Usage like every model.
+            // which Tongue reaches through DesertAntBase -> Usage like every model.
         ]
     ),
+    .target(
+        name: "TongueNative",
+        dependencies: [.byName(name: "TongueCore"), .byName(name: "BaseBindings")],
+        path: "Sources/Tongue/Native"
+    ),
+] + (noJavaScriptKit ? [] : [
+    .executableTarget(
+        name: "TongueWeb",
+        dependencies: [.byName(name: "TongueCore")] + jsWasi + jsEventLoop,
+        path: "Sources/Tongue/Web",
+        // `Bridge.swift` declares this module's exported JS surface with BridgeJS,
+        // as `VozWeb` does.
+        swiftSettings: [.enableExperimentalFeature("Extern")],
+        plugins: [.plugin(name: "BridgeJS", package: "JavaScriptKit")]
+    ),
+]) + [
     .testTarget(
         name: "TongueTests",
         dependencies: ["Tongue", "TestSupport"],
@@ -352,6 +376,7 @@ let tongueTargets: [Target] = [
 // Keep arrays typed separately to avoid manifest type-checker timeouts.
 let products: [Product] = [
         .library(name: "DesertAnt", targets: ["DesertAnt"]),
+        .library(name: "DesertAntBase", targets: ["DesertAntBase"]),
         .library(name: "Regex", targets: ["Regex"]),
         .library(name: "JSON", targets: ["JSON"]),
         .library(name: "TextNormalization", targets: ["TextNormalization"]),
@@ -401,26 +426,147 @@ let modelWasmTargets: [Target] = noJavaScriptKit ? [] : models.filter { $0.web }
         dependencies: [
             .byName(name: model.name),
             .byName(name: "WasmBindings"),
-        ] + jsWasi + jsEventLoop,
-        path: "Sources/\(model.name)/Web"
+        ] + (wasmSimd != nil ? [.byName(name: "AntKernels"), .byName(name: "CAntKernels"), .byName(name: "WasmAntBindings")] : [])
+            + jsWasi + jsEventLoop,
+        path: "Sources/\(model.name)/Web",
+        // A core on the Ant Kernels (Title's) has a body only under DAL_WASM_ANT, which build:wasm sets for it.
+        swiftSettings: wasmAnt,
+        // WEB PROTOTYPE: the Ant Kernels' memory layout, as VozWeb's.
+        linkerSettings: wasmSimd != nil
+            ? [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=16777216", "-Xlinker", "--global-base=41943040"])] : []
     )
 }
+
+// WEB PROTOTYPE: antAlloc and antRegister, for a core that loads an Ant Kernels file the page streams
+// into its memory. Only DAL_WASM_SIMD's build has the target, so the shipping cores' exports stay js/index.d.ts' WasmCore.
+let wasmAntTargets: [Target] = noJavaScriptKit || wasmSimd == nil ? [] : [
+    .target(name: "WasmAntBindings", dependencies: ["Inference"] + jsWasi, path: "Tools/web-gpu/WasmAntBindings",
+            swiftSettings: [.enableExperimentalFeature("Extern")] + wasmAnt,
+            plugins: [.plugin(name: "BridgeJS", package: "JavaScriptKit")]),
+    // VozWeb's own (Voz does not link WasmBindings): loadAnt and the GPU port's exports.
+    .target(name: "VozWebAnt", dependencies: ["Voz", "CAntKernels"] + jsWasi, path: "Tools/web-gpu/VozWebAnt",
+            swiftSettings: [.enableExperimentalFeature("Extern")] + wasmAnt,
+            plugins: [.plugin(name: "BridgeJS", package: "JavaScriptKit")]),
+]
 
 let modelTargets: [Target] = models.map { model in
     .target(
         name: model.name,
-        dependencies: [.byName(name: "DesertAnt"), .byName(name: "NativeBindings")]
-            + model.dependencies,
+        // The model's own edges first, so a model's own platform conditions win over the shared targets' when Swift
+        // Build flattens the graph (see antKernels).
+        dependencies: model.dependencies + [.byName(name: "DesertAnt"), .byName(name: "NativeBindings")],
         path: model.path ?? "Sources/\(model.name)",
         // Only models with a wasm entry point have a `Web/` directory to exclude. An exclude
         // naming a path that does not exist is a warning today and could become an error.
         exclude: !model.web || model.path != nil ? [] : ["Web"],
-        resources: model.resources
+        resources: model.resources,
+        swiftSettings: (antMac && ["Clips", "Title"].contains(model.name) ? [.define("DAL_ANT_NATIVE")] : []) + wasmAnt
     )
-} + modelWasmTargets
+} + modelWasmTargets + wasmAntTargets
+
+// The Ant Kernels' own targets; antKernelsPlatforms and the antKernels edge are at the top.
+// Where Vulkan is the GPU API: the GPU kernels load it at run time and fall back to the CPU kernels without it.
+let antGPUPlatforms: [Platform] = [.linux, .android, .windows]
+// Where the CUDA shim builds: Linux, the one platform that loads libantcuda.so, and Android, where it fails cleanly. Not
+// Windows, which has no pthreads for its device-listing deadline, and not Apple platforms, which have no CUDA: there
+// CUDARuntime (gated on the shim) would only add code an app can never run.
+let antCUDAShimPlatforms: [Platform] = [.linux, .android]
+// Precompiled AntKernels binary artifacts pinned in kernels.lock.json (public Desert-Ant-Labs/kernels).
+// Apple platforms consume AntKernels.xcframework.zip directly via SwiftPM .binaryTarget (zero raw shaders or
+// unsafeFlags). Non-Apple platforms link the SHA-256-verified static libraries vendored into Vendor/antkernels/.
+
+let antKernelsVendorRoot = "\(Context.packageDirectory)/Vendor/antkernels"
+
+#if os(Linux)
+#if arch(arm64)
+let linuxAntKernelsLibDir = "\(antKernelsVendorRoot)/linux-arm64/lib"
+#else
+let linuxAntKernelsLibDir = "\(antKernelsVendorRoot)/linux-x86_64/lib"
+#endif
+#else
+let linuxAntKernelsLibDir = "\(antKernelsVendorRoot)/linux-x86_64/lib"
+#endif
+
+#if os(Windows)
+#if arch(arm64)
+let windowsAntKernelsLibDir = "\(antKernelsVendorRoot)/windows-arm64/lib"
+#else
+let windowsAntKernelsLibDir = "\(antKernelsVendorRoot)/windows-x64/lib"
+#endif
+#else
+let windowsAntKernelsLibDir = "\(antKernelsVendorRoot)/windows-x64/lib"
+#endif
+
+let androidAntKernelsLibDir = "\(antKernelsVendorRoot)/android-\(androidAbi)/lib"
+let wasmAntKernelsLibDir = "\(antKernelsVendorRoot)/wasm32/lib/\(wasmSimd ?? "simd128")"
+let wasmAntKernelsLibFlag = wasiTestFilesEnabled ? "-lantkernels_test" : "-lantkernels"
+
+let cAntKernelsLinkerSettings: [LinkerSetting] = useAppleBinaryAntKernels ? [] : [
+    .unsafeFlags(["-L\(linuxAntKernelsLibDir)", "-lantkernels"], .when(platforms: [.linux])),
+    .linkedLibrary("m", .when(platforms: [.linux])),
+    .unsafeFlags(["-L\(androidAntKernelsLibDir)", "-lantkernels"], .when(platforms: [.android])),
+    .unsafeFlags(["-Xlinker", "/LIBPATH:\(windowsAntKernelsLibDir)"], .when(platforms: [.windows])),
+    .linkedLibrary("antkernels", .when(platforms: [.windows])),
+    .linkedLibrary("Synchronization", .when(platforms: [.windows])),
+] + (wasmSimd != nil ? [
+    .unsafeFlags(["-L\(wasmAntKernelsLibDir)", wasmAntKernelsLibFlag], .when(platforms: [.wasi])),
+] : [])
+
+let cAntGPULinkerSettings: [LinkerSetting] = useAppleBinaryAntKernels ? [] : [
+    .unsafeFlags(["-L\(linuxAntKernelsLibDir)", "-lantgpu"], .when(platforms: [.linux])),
+    .unsafeFlags(["-L\(androidAntKernelsLibDir)", "-lantgpu"], .when(platforms: [.android])),
+    .unsafeFlags(["-Xlinker", "/LIBPATH:\(windowsAntKernelsLibDir)"], .when(platforms: [.windows])),
+    .linkedLibrary("antgpu", .when(platforms: [.windows])),
+    .linkedLibrary("dl", .when(platforms: [.linux, .android])),
+]
+
+let antKernelsTarget: Target = useAppleBinaryAntKernels
+    ? .binaryTarget(
+        name: "AntKernels",
+        url: antKernelsXCFrameworkURL,
+        checksum: antKernelsXCFrameworkChecksum
+    )
+    : .target(
+        name: "AntKernels",
+        dependencies: [
+            .target(name: "CAntKernels", condition: .when(platforms: antKernelsPlatforms)),
+            .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+        ]
+    )
+
+// Keep LLM runners in their own target off Apple so specialist models (Title, Voz, etc.)
+// do not compile or link the LLM Vulkan shaders and runners into their binaries.
+let antKernelsLLMTargets: [Target] = useAppleBinaryAntKernels
+    ? []
+    : [
+        .target(
+            name: "AntKernelsLLM",
+            dependencies: [
+                antKernels,
+                .target(name: "CAntKernels", condition: .when(platforms: antKernelsPlatforms)),
+                .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+            ]
+        ),
+    ]
+
+let cpuKernelTargets: [Target] = [
+    .target(name: "CAntKernels", linkerSettings: cAntKernelsLinkerSettings),
+    .target(name: "CAntGPU", linkerSettings: cAntGPULinkerSettings),
+    antKernelsTarget,
+] + antKernelsLLMTargets + [
+    // libantcuda.so loaded at run time on Linux; elsewhere every call fails cleanly.
+    .target(name: "CAntCUDAShim", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
+    // The tests' fake libantcuda.so, one injected failure at a time.
+    .target(name: "CAntCUDAFake", dependencies: ["CAntCUDAShim"], path: "Tests/CAntCUDAFake"),
+    // Builds Core ML models from an Ant Kernels file on Apple devices, so only the file ships.
+    .target(name: "AntCompile"),
+    .testTarget(name: "AntCompileTests", dependencies: ["AntCompile"]),
+]
 
 let modelTestTargets: [Target] = [
-    .target(name: "TestSupport", dependencies: ["DesertAnt"], path: "Tests/TestSupport"),
+    .target(name: "TestSupport", dependencies: ["DesertAnt", "SelectionTestSupport", antCompile], path: "Tests/TestSupport"),
+    // Its own empty selection directory per test, apart from TestSupport so InferenceTests needs no model.
+    .target(name: "SelectionTestSupport", dependencies: ["Inference"], path: "Tests/SelectionTestSupport"),
 ] + models.map { model in
     .testTarget(
         name: "\(model.name)Tests",
@@ -433,26 +579,40 @@ let modelTestTargets: [Target] = [
     )
 }
 
-let libraryTargets: [Target] = [
-        .target(name: "CTitleRuntime", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.android]))]),
+let inferenceDependencies: [Target.Dependency] =
+    (antMac ? [.byName(name: "AntKernels")] : []) + [
+        "ModelStore", "Usage", "CStrings",
+        // AntSession and AntDecoder use them on Linux, Android and Windows only (`#if os(...)`).
+        antKernelsOffApple,
+        // Unconditional even though JSHost is empty off wasm: PackageToJS
+        // walks target dependencies to collect the BridgeJS skeletons it
+        // must generate glue from, and a platform-conditional edge is
+        // invisible to that walk, so the module would import "JSHost"
+        // functions the JS side was never told to supply.
+        "JSHost",
+    ] + jsWasi + jsEventLoop
+let inferenceSwiftSettings: [SwiftSetting] = (antMac ? [.define("DAL_ANT_NATIVE")] : []) + wasmAnt
+let jsHostSwiftSettings: [SwiftSetting] = (noJavaScriptKit ? [] : [.enableExperimentalFeature("Extern")]) + wasmAnt
+let jsHostPlugins: [Target.PluginUsage] = noJavaScriptKit ? [] : [.plugin(name: "BridgeJS", package: "JavaScriptKit")]
+let wasmBindingsDependencies: [Target.Dependency] =
+    ["DesertAnt"] + (wasmSimd != nil ? [.byName(name: "AntKernels")] : []) + jsWasi + jsEventLoop
+
+let coreLibraryTargets: [Target] = [
+        // The base core: what every model loads (licensing, the API key, the
+        // install and device ids, logging). No model store, no inference runtime.
+        .target(
+            name: "DesertAntBase",
+            dependencies: ["PlatformSupport", "Usage", "JSON", "FFIBuffer", "HostBridge"]
+        ),
+        // The base core plus the layer for models that download files and run on
+        // an inference runtime.
         .target(
             name: "DesertAnt",
             dependencies: [
-                "Regex", "JSON", "TextNormalization",
-                "PlatformSupport", "Usage",
+                "DesertAntBase",
+                "Regex", "TextNormalization",
                 "ModelCatalog", "ModelStore", "Inference",
-                "FFIBuffer", "HostBridge",
             ]
-        ),
-        .target(
-            name: "CLiteRt",
-            linkerSettings: [
-                .linkedLibrary("LiteRt"),
-                // The shim owns a surfaceless EGL context on Android so the
-                // GPU accelerator's GL tensor buffers can be created and
-                // host-mapped (see dal_egl_create in shim.c).
-                .linkedLibrary("EGL", .when(platforms: [.android])),
-            ] + vendoredLibPath("litert")
         ),
         .target(
             name: "CBCrypt",
@@ -463,18 +623,9 @@ let libraryTargets: [Target] = [
         .target(name: "CStrings"),
         .target(
             name: "Inference",
-            dependencies: [
-                "ModelStore", "Usage", "CStrings",
-                .target(name: "CLiteRt", condition: .when(platforms: [.linux, .android, .windows])),
-                // Unconditional even though JSHost is empty off wasm: PackageToJS
-                // walks target dependencies to collect the BridgeJS skeletons it
-                // must generate glue from, and a platform-conditional edge is
-                // invisible to that walk, so the module would import "JSHost"
-                // functions the JS side was never told to supply.
-                "JSHost",
-            ] + jsWasi + jsEventLoop + onnxProducts,
-            // COnnxRuntime links onnxruntime without saying where it lives.
-            linkerSettings: vendoredLibPath("onnxruntime")
+            // DAL_ANT_MAC's edge first (WEB PROTOTYPE: the web models' native reference on this Mac's kernels).
+            dependencies: inferenceDependencies,
+            swiftSettings: inferenceSwiftSettings
         ),
         .target(
             name: "Regex",
@@ -507,9 +658,8 @@ let libraryTargets: [Target] = [
             // therefore gets an empty source
             // file, and nothing off wasm imports this module.
             sources: noJavaScriptKit ? ["Empty.swift"] : ["Host.swift"],
-            swiftSettings: noJavaScriptKit ? [] : [.enableExperimentalFeature("Extern")],
-            plugins: noJavaScriptKit
-                ? [] : [.plugin(name: "BridgeJS", package: "JavaScriptKit")]
+            swiftSettings: jsHostSwiftSettings,
+            plugins: jsHostPlugins
         ),
         .target(
             name: "TextNormalization",
@@ -518,17 +668,27 @@ let libraryTargets: [Target] = [
                 .target(name: "CHostBridge", condition: .when(platforms: [.android])),
             ] + jsWasi
         ),
+]
+
+let supportLibraryTargets: [Target] = [
         // Transcript vocabulary: words, sentences, clips, and time spans. No
         // dependencies, so every platform splits a transcript identically.
         .target(name: "Transcript"),
         .target(name: "FFIBuffer"),
-        .target(name: "NativeBindings", dependencies: ["DesertAnt", "CStrings"]),
+        // The Android entry points a library on the base core alone needs.
+        .target(name: "BaseBindings", dependencies: ["DesertAntBase"]),
+        .target(name: "NativeBindings", dependencies: ["DesertAnt", "BaseBindings", "CStrings"]),
+        // Bitcoin Core's SHA-256 (Sources/CSHA256/bitcoin), compiled through the wrappers beside it, Linux and Android only.
+        // shim/ fills in the two C++20 headers Amazon Linux 2's libstdc++ lacks, for the Linux native cores.
+        .target(name: "CSHA256", exclude: ["bitcoin", "shim"], cxxSettings: [.headerSearchPath("shim"), .headerSearchPath("bitcoin")]),
         .target(
             name: "PlatformSupport",
             dependencies: [
                 "CStrings",
                 .target(name: "CBCrypt", condition: .when(platforms: [.windows])),
                 .target(name: "CHostBridge", condition: .when(platforms: [.android])),
+                // SHA-256 where the OS has no hash to call.
+                .target(name: "CSHA256", condition: .when(platforms: [.linux, .android])),
             ] + jsWasi + jsEventLoop,
             // Log's default sink on Android is logcat (liblog).
             linkerSettings: [.linkedLibrary("log", .when(platforms: [.android]))]
@@ -558,7 +718,7 @@ let libraryTargets: [Target] = [
         // what it implements to be reachable from another language.
         .target(
             name: "ModelCatalog",
-            dependencies: ["ModelStore", "Usage", "PlatformSupport", "FFIBuffer"]
+            dependencies: ["ModelStore", "Usage", "PlatformSupport", "FFIBuffer", antCompile]
         ),
         // Pure-Swift DSP (STFT/ISTFT, windows, mel, framing, vector ops);
         // Accelerate-backed on Apple via canImport, so no explicit dependency.
@@ -602,10 +762,9 @@ let libraryTargets: [Target] = [
         // plugin to apply.
         .target(
             name: "WasmBindings",
-            dependencies: ["DesertAnt"] + jsWasi + jsEventLoop,
-            swiftSettings: noJavaScriptKit ? [] : [.enableExperimentalFeature("Extern")],
-            plugins: noJavaScriptKit
-                ? [] : [.plugin(name: "BridgeJS", package: "JavaScriptKit")]
+            dependencies: wasmBindingsDependencies,
+            swiftSettings: jsHostSwiftSettings,
+            plugins: jsHostPlugins
         ),
         .target(
             name: "UnicodeAndroidTests",
@@ -613,9 +772,11 @@ let libraryTargets: [Target] = [
         ),
         .target(
             name: "CoreAndroidTests",
-            dependencies: ["HostBridge", "PlatformSupport", "Regex", "JSON", "TextNormalization", "Usage"]
+            dependencies: ["HostBridge", "ModelStore", "PlatformSupport", "Regex", "JSON", "TextNormalization", "Usage"]
         ),
 ]
+
+let libraryTargets: [Target] = coreLibraryTargets + supportLibraryTargets
 
 let testTargets: [Target] = [
         .testTarget(name: "HTTPTests", dependencies: ["PlatformSupport"] + jsWasi),
@@ -625,16 +786,16 @@ let testTargets: [Target] = [
             resources: [.copy("Resources/license_vectors.json")]
         ),
         .testTarget(name: "LicenseE2ETests", dependencies: ["Usage", "Emo"]),
-        .testTarget(name: "PlatformSupportTests", dependencies: ["PlatformSupport"]),
-        .testTarget(name: "ModelStoreTests", dependencies: ["ModelStore", "PlatformSupport"]),
+        .testTarget(name: "PlatformSupportTests", dependencies: ["PlatformSupport", "TestSupport", .target(name: "CSHA256", condition: .when(platforms: [.linux, .android]))]),
+        .testTarget(name: "ModelStoreTests", dependencies: ["ModelStore", "PlatformSupport"] + jsWasi),
         .testTarget(
             name: "BindingsTests",
-            dependencies: [.byName(name: "DesertAnt"), .byName(name: "TestSupport")]
+            dependencies: [antKernels, .byName(name: "DesertAnt"), .byName(name: "TestSupport")]
                 + modelDependencies
         ),
         .testTarget(
             name: "ModelCatalogTests",
-            dependencies: [.byName(name: "DesertAnt"), "Tongue"] + modelDependencies
+            dependencies: [antKernels, antCompile, .byName(name: "DesertAnt"), "Tongue", "TestSupport"] + modelDependencies
         ),
         .testTarget(name: "TextNormalizationTests", dependencies: ["TextNormalization"]),
         .testTarget(name: "TranscriptTests", dependencies: ["Transcript"]),
@@ -642,9 +803,8 @@ let testTargets: [Target] = [
         .testTarget(name: "JSONTests", dependencies: ["JSON"]),
         .testTarget(
             name: "InferenceTests",
-            dependencies: ["Inference"],
-            resources: [.copy("Resources/testmodel.tflite"),
-                        .copy("Resources/testmodel.onnx")]
+            dependencies: ["Inference", "SelectionTestSupport", antKernelsOffApple,
+                           .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms))]
         ),
         .testTarget(name: "AudioDSPTests", dependencies: ["AudioDSP"]),
         .testTarget(name: "AudioIOTests", dependencies: ["AudioIO", "TestSupport"]),
@@ -652,9 +812,9 @@ let testTargets: [Target] = [
 ]
 
 
-// Voz runs on Apple (Core ML), Android/Linux (LiteRT), Windows (ONNX Runtime
-// on DirectML), and in the browser and Node (VozWeb, wasm). It bundles
-// nothing: its models are downloaded on demand via Sources/Voz/Catalog.swift.
+// Voz runs on Apple (Core ML), Android, Linux and Windows (the Ant Kernels),
+// and in the browser and Node (VozWeb, wasm). It bundles nothing: its models
+// are downloaded on demand via Sources/Voz/Catalog.swift.
 // It drives each runtime directly rather than going through
 // `InferenceSession`, because preallocated buffers, output binding and a
 // lane-batched decode loop are not expressible through a generic
@@ -682,25 +842,44 @@ let vozDependencies: [Target.Dependency] = [
     .byName(name: "NativeBindings"),
     .byName(name: "CStrings"),
     .target(name: "CHostBridge", condition: .when(platforms: [.android])),
-    .target(name: "CLiteRt", condition: .when(platforms: [.linux, .android])),
-] + onnxProducts
-// AudioIO for the portable WAV decoder the ONNX end-to-end test reads its
-// fixture with; COnnxRuntime so `canImport` can gate that test.
+    // Voz's whole pipeline off Apple (Engine+Ant.swift): the mel, encoder and decode step, and the CPU profile their
+    // slots and lanes follow. SwiftPM counts Android apart from Linux.
+    antKernelsOffApple,
+    // CUDA's backend (CUDARuntime.swift): the shim fails cleanly where it doesn't load the library (see antCUDAShimPlatforms).
+    .target(name: "CAntCUDAShim", condition: .when(platforms: antCUDAShimPlatforms)),
+]
+// AudioIO for the portable WAV decoder the end-to-end tests read their fixtures with.
 let vozTestDependencies: [Target.Dependency] = [
-    "Voz", "DesertAnt", "TestSupport", "AudioIO",
-] + onnxProducts
+    "Voz", "DesertAnt", "TestSupport", "AudioIO", antCompile,
+    .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+    .target(name: "CAntCUDAFake", condition: .when(platforms: antCUDAShimPlatforms)),
+]
 
-let vozTargets: [Target] = [
+let vozLibraryDependencies: [Target.Dependency] =
+    (antMac ? ["AntKernels", "CAntKernels"] : []) + vozDependencies
+let vozLibrarySwiftSettings: [SwiftSetting] = (antMac ? [.define("DAL_ANT_NATIVE")] : []) + wasmAnt
+let vozWebDependencies: [Target.Dependency] =
+    [.byName(name: "Voz")]
+    + (wasmSimd != nil ? [.byName(name: "AntKernels"), .byName(name: "CAntKernels"), .byName(name: "VozWebAnt")] : [])
+    + jsWasi + jsEventLoop
+let vozWebSwiftSettings: [SwiftSetting] = [.enableExperimentalFeature("Extern")] + wasmAnt
+let vozWebLinkerSettings: [LinkerSetting] = wasmSimd != nil
+    ? [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=16777216", "-Xlinker", "--global-base=41943040"])] : []
+
+let vozBaseTargets: [Target] = [
     .target(
         name: "Voz",
-        dependencies: vozDependencies,
+        // DAL_ANT_MAC's edges first: Swift Build keeps the first condition it meets for a target (see antKernels).
+        dependencies: vozLibraryDependencies,
         // The wasm entry point is excluded from the library for the same reason
         // every other model's is: it is an executable target of its own, and a
         // `main.swift` inside a library target turns it into an executable.
-        exclude: ["Web"]
+        exclude: ["Web"],
+        swiftSettings: vozLibrarySwiftSettings
     ),
     .testTarget(name: "VozTests", dependencies: vozTestDependencies),
-] + (noJavaScriptKit ? [] : [
+]
+let vozWebTargets: [Target] = noJavaScriptKit ? [] : [
     .executableTarget(
         name: "VozWeb",
         // No WasmBindings, unlike every other model's web entry. That module's
@@ -708,22 +887,35 @@ let vozTargets: [Target] = [
         // not use: linking it would make a consumer supply an import Voz never
         // calls (the generated instantiator asks for it unconditionally) and
         // carry the FFI plumbing in the binary for nothing.
-        dependencies: [.byName(name: "Voz")]
-            + jsWasi + jsEventLoop,
+        dependencies: vozWebDependencies,
         path: "Sources/Voz/Web",
         // `Bridge.swift` declares this module's exported JS surface with
         // BridgeJS (`@JS`), so it needs the `Extern` feature the generated glue
         // uses and the plugin that generates it, exactly as `WasmBindings`
         // does. Unconditional because this target only exists when
         // JavaScriptKit is in the graph.
-        swiftSettings: [.enableExperimentalFeature("Extern")],
+        swiftSettings: vozWebSwiftSettings,
+        // WEB PROTOTYPE: a 16MB stack for the kernels' scratch, and the core's data from 40MB up, so the page's kernel
+        // module (Tools/web-gpu/antpar.c) owns [1KB, 40MB) of the shared memory for its data and its threads' stacks.
+        linkerSettings: vozWebLinkerSettings,
         plugins: [.plugin(name: "BridgeJS", package: "JavaScriptKit")]
     ),
-])
+]
+let vozMacPrototypeTargets: [Target] = antMac ? [
+    // WEB PROTOTYPE: the encoder on this CPU's kernels, the reference for the wasm and WebGPU outputs.
+    .executableTarget(name: "AntEncRun", dependencies: ["AntKernels"], path: "Tools/web-gpu/AntEncRun"),
+    // The browser's pipeline (Engine+AntWeb.swift) on the native kernels: the per-stage reference for the web profile.
+    .executableTarget(name: "VozAntRun", dependencies: ["Voz", "AudioIO"], path: "Tools/web-gpu/VozAntRun"),
+    // WEB PROTOTYPE: Clips and Title on this Mac's Ant Kernels through AntSession, the web models' reference.
+    .executableTarget(name: "ModelAntRun", dependencies: ["Clips", "Title", "Moderator", "DesertAnt"], path: "Tools/web-gpu/ModelAntRun",
+                      swiftSettings: [.define("DAL_ANT_NATIVE")]),
+] : []
+
+let vozTargets: [Target] = vozBaseTargets + vozWebTargets + vozMacPrototypeTargets
 
 let coreTargets: [Target] =
-    libraryTargets + testTargets + modelTargets + modelTestTargets
-    + faceCoreTargets + tongueTargets + vozTargets
+    libraryTargets + testTargets + modelTargets + modelTestTargets + cpuKernelTargets
+    + faceCoreTargets + tongueTargets + llmTargets + vozTargets
 
 // On wasm every test target is its own runner (SwiftPM 6.4 builds one
 // `<Target>-test-runner.wasm` per test target), so each needs JavaScriptKit's
@@ -736,40 +928,39 @@ for target in coreTargets where target.type == .test {
 
 let package = Package(
     name: "DesertAnt",
-    // The package floor is the lowest any product supports, not the highest any product
-    // needs. Models that need more declare it themselves with `@available` rather than
-    // dragging every other model up with them:
-    //
-    //   Clips  iOS 18 / macOS 15 / tvOS 18 / visionOS 2. `clips.mlmodelc` is a multifunction
-    //          package and multifunction is an iOS 18 feature. Read off the compiled artifact:
-    //          specificationVersion 9. iOS 17 was measured, not assumed: the graph converts at
-    //          spec 8, but two fixed-shape packages cost 562 MB against 284, and one
-    //          enumerated-shape package cannot use the Neural Engine and ran ~20x slower
-    //          (833 ms/batch at 128 against 40 ms).
-    //   Title  iOS 17 / macOS 14, MLX's own floor.
-    //
-    // The one case where the package floor must move is MLX, because a dependency's platform
-    // requirement is a manifest-level constraint that `@available` cannot satisfy: SwiftPM
-    // refuses to resolve `MLXLLM` (macOS 14) into a macOS 13 package, and `platforms` cannot
-    // vary by trait. So the iOS 17 / macOS 14 floor is unconditional. That costs iOS 16 /
-    // macOS 13 for Apple consumers that never enable MLX: no known Apple consumer sits below
-    // iOS 17, and Linux/Android/wasm ignore Apple floors entirely.
+    // The package floor lets apps use Title's CPU kernels and Tongue on older systems.
+    // Building Core ML programs and running Title's Metal decoder require iOS 18, macOS 15,
+    // tvOS 18 or visionOS 2. ModelOSFloorTests checks the catalog against these floors.
+    // WEB PROTOTYPE: the native reference builds (DAL_ANT_MAC) take the Ant sessions, which need Mutex (macOS 15).
     platforms: [.iOS(.v17), .macOS(.v14), .tvOS(.v16), .visionOS(.v1)],
-    products: products + modelProducts + tongueProducts + vozProducts,
+    products: products + modelProducts + tongueProducts + llmProducts + vozProducts,
     traits: [
-        .trait(
-            name: "MLX",
-            description: "MLX-backed generation (the Title model). Apple platforms only; "
-                + "pulls mlx-swift-lm and swift-transformers into the graph."
-        ),
         .trait(
             name: "Xet",
             description: "Download model weights over Hugging Face's Xet protocol. Apple "
                 + "platforms only; pulls swift-xet and the NIO stack into the graph."
         ),
     ],
-    dependencies: jsDependencies + mlxDependencies + xetDependencies + onnxDependencies + [
+    dependencies: jsDependencies + xetDependencies + [
         .package(url: "https://github.com/apple/swift-numerics", from: "1.0.0"),
     ],
-    targets: coreTargets
+    targets: coreTargets,
+    // CSHA256's vendored Bitcoin Core sources are C++20.
+    cxxLanguageStandard: .cxx20
 )
+
+// WEB PROTOTYPE: DAL_ANT_MAC's native reference builds Title and Voz's web paths, which use Synchronization's Mutex
+// (macOS 15). Only that build raises the floor; the shipping platforms line above stays as it is.
+if antMac { package.platforms = [.iOS(.v17), .macOS(.v15), .tvOS(.v16), .visionOS(.v1)] }
+
+// A wasm build keeps the checkout's absolute path out of its binaries. The map alone doesn't make two checkouts of one
+// commit build the same bytes: Swift 6.4.1 still takes withoutActuallyEscaping's file-name length from the unmapped
+// path. Tools/web-gpu/build-web.sh builds from one fixed path for that.
+if wasmBuild {
+    let map = "\(Context.packageDirectory)=."
+    for target in package.targets where [.regular, .executable, .test].contains(target.type) {
+        target.swiftSettings = (target.swiftSettings ?? [])
+            + [.unsafeFlags(["-file-prefix-map", map, "-debug-prefix-map", map], .when(platforms: [.wasi]))]
+        target.cSettings = (target.cSettings ?? []) + [.unsafeFlags(["-ffile-prefix-map=\(map)"], .when(platforms: [.wasi]))]
+    }
+}

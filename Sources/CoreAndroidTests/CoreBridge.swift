@@ -6,7 +6,8 @@
 //
 // `runChecks` installs the bridge, exercises the host-backed paths (Regex, JSON
 // decode, NFKC, NFC), and returns a failure summary; an empty string means every
-// check passed. `post` sends one request through the real HTTP transport.
+// check passed. `post` sends one request through the real HTTP transport, and
+// `storeDownload` one model file through the ModelStore.
 // `verifyLicense` checks a license token through the host's java.security
 // verifier. Android-only; empty elsewhere.
 
@@ -17,6 +18,7 @@ import HostBridge
 import PlatformSupport
 import Regex
 import JSON
+import ModelStore
 import TextNormalization
 import Usage
 
@@ -80,6 +82,27 @@ public func coreBridgePost(_ env: HostEnv, _ clazz: jclass?, _ host: jclass?, _ 
         } catch {
             outcome.text = "error: \(error)"
         }
+        done.signal()
+    }
+    done.wait()
+    return outcome.text.withCString { env.pointee!.pointee.NewStringUTF(env, $0) }
+}
+
+// One model file through the Android ModelStore, the path an app's first load takes: the host's httpTree lists it,
+// httpDownload fetches it, and the store verifies and keeps it. "" when it arrived, else "error: ...".
+@_cdecl("Java_ai_desertant_core_androidtest_CoreBridge_storeDownload")
+public func coreBridgeStoreDownload(
+    _ env: HostEnv, _ clazz: jclass?, _ host: jclass?, _ endpoint: jbyteArray?, _ cacheRoot: jbyteArray?,
+    _ repo: jbyteArray?, _ revision: jbyteArray?, _ file: jbyteArray?
+) -> jstring? {
+    installHostBridge(env, host)
+    let text = { (a: jbyteArray?) in String(decoding: hostCopyBytes(env, a) ?? [], as: UTF8.self) }
+    let store = ModelStore(cacheRoot: text(cacheRoot), endpoint: text(endpoint))
+    let model = ModelSpec(repo: text(repo), revision: text(revision), files: [text(file)])
+    let outcome = Outcome()
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        do { _ = try await store.download(model) } catch { outcome.text = "error: \(error)" }
         done.signal()
     }
     done.wait()

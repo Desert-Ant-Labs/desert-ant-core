@@ -1,8 +1,10 @@
 package ai.desertant.eye
 
+import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiReader
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
+import ai.desertant.core.Pixels
 import android.graphics.Bitmap
 import org.json.JSONObject
 
@@ -168,14 +170,17 @@ class EyeException(message: String) : Exception(message)
  * @param directory the model's home. Files already there are adopted, otherwise
  *   the model is downloaded into it. Omit to use the app cache.
  * @param faceprints give every face its [Faceprint][Face.faceprint], which downloads Face's embedder too.
+ * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
  */
 class Eye @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
     faceprints: Boolean = false,
+    computeUnits: ComputeUnits = ComputeUnits.ALL,
 ) : AutoCloseable {
-    private val model = LoadedModel(if (faceprints) "$MODEL_ID/faceprints" else MODEL_ID, MODEL_NAME, context, directory,
-        ::EyeException, EyeNative)
+    private val model =
+        LoadedModel(if (faceprints) "$MODEL_ID/faceprints" else MODEL_ID, MODEL_NAME, context, directory,
+            ::EyeException, EyeNative, null, computeUnits)
 
     /** Whether the model is available with no network. */
     fun isDownloaded(): Boolean = model.isDownloaded()
@@ -183,38 +188,23 @@ class Eye @JvmOverloads constructor(
     /** Download the model ahead of time so the first [analyze] is instant. */
     suspend fun download() = model.download()
 
-    /** Analyze a [Bitmap], upright (any config; hardware bitmaps are copied to software first). */
-    suspend fun analyze(bitmap: Bitmap, options: Options = Options()): Analysis {
-        val source = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
-            else bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                ?: throw EyeException("the bitmap could not be read")
-        val width = source.width
-        val height = source.height
-        val argb = IntArray(width * height)
-        source.getPixels(argb, 0, width, 0, 0, width, height)
-        if (source !== bitmap) source.recycle()
-        val rgb = ByteArray(argb.size * 3)
-        for (i in argb.indices) {
-            val c = argb[i]
-            rgb[i * 3] = (c shr 16).toByte()
-            rgb[i * 3 + 1] = (c shr 8).toByte()
-            rgb[i * 3 + 2] = c.toByte()
-        }
-        return analyze(rgb, width, height, options)
-    }
+    /**
+     * Analyze a [Bitmap], upright (any config; hardware bitmaps are copied to software first). Alpha is ignored and
+     * color read straight; a bitmap of more than 2^25 pixels is reduced to fit, keeping its aspect ratio.
+     */
+    suspend fun analyze(bitmap: Bitmap, options: Options = Options()): Analysis =
+        analyze(Pixels.payload(bitmap) ?: throw EyeException("the bitmap could not be read"), options)
 
     /**
      * Analyze raw pixels: `width * height` RGB or RGBA bytes, row-major from the
      * top-left, upright. Alpha is ignored.
      */
-    suspend fun analyze(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): Analysis {
-        val channels = if (width > 0 && height > 0) pixels.size / (width * height) else 0
-        require((channels == 3 || channels == 4) && pixels.size == width * height * channels) {
-            "pixels must hold ${width}x$height RGB or RGBA bytes, got ${pixels.size}"
-        }
+    suspend fun analyze(pixels: ByteArray, width: Int, height: Int, options: Options = Options()): Analysis =
+        analyze(Pixels.payload(pixels, width, height), options)
+
+    // The input payload must match Sources/Eye/Binding.swift.
+    private suspend fun analyze(input: ByteArray, options: Options): Analysis {
         require(options.maxFaces >= 0) { "maxFaces must not be negative" }
-        // Payloads must match Sources/Eye/Binding.swift.
-        val input = FfiWriter().int(width).int(height).int(channels).blob(pixels).done()
         val opts = FfiWriter().int(options.parts.fold(0) { bits, p -> bits or p.bit }).int(options.maxFaces).done()
         return model.run(input, opts, failureMessage = "analysis failed", decode = ::decodeAnalysis)
     }

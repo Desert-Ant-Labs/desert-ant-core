@@ -27,6 +27,58 @@ public protocol BoundModel: AnyObject {
     /// `options` is separate because an empty payload means "all defaults", a
     /// contract every SDK relies on. Returning `nil` reports failure as a NULL buffer.
     func run(input: FFIReader, options: FFIReader) async -> [UInt8]?
+
+    /// `run`, throwing why it failed instead of returning `nil`, for a host that reports the reason (the Kotlin SDK's
+    /// typed exceptions). The default throws `ModelFailure.Kind.failed` for `run`'s `nil`.
+    func runThrowing(input: FFIReader, options: FFIReader) async throws -> [UInt8]
+
+    /// The kind of failure `error` is, for an error only this model knows. `nil` leaves it to the shared mapping:
+    /// cancellation, and the model store's missing files and versions.
+    func failure(for error: any Error) -> ModelFailure?
+
+    /// The system is low on memory (Android's onTrimMemory, through the Kotlin SDK): release what the model can load
+    /// again later. Called beside a run, never instead of one. The default releases nothing.
+    func memoryWarning()
+}
+
+public extension BoundModel {
+    func runThrowing(input: FFIReader, options: FFIReader) async throws -> [UInt8] {
+        guard let bytes = await run(input: input, options: options) else { throw ModelFailure(.failed, "") }
+        return bytes
+    }
+
+    func failure(for error: any Error) -> ModelFailure? { nil }
+
+    func memoryWarning() {}
+}
+
+/// Why a run or a download failed, as a host reads it: a kind it maps to its own error types, and the message.
+public struct ModelFailure: Error, Equatable, Sendable, CustomStringConvertible {
+    public enum Kind: UInt32, Sendable {
+        case failed = 0
+        /// The caller cancelled the run.
+        case cancelled = 1
+        /// The model folder is missing, or it holds files that aren't this model's.
+        case invalidModel = 2
+        /// The input can't be run, such as empty audio.
+        case invalidInput = 3
+        /// The model version the SDK asks for isn't available to download.
+        case modelUnavailable = 4
+        /// The model couldn't be downloaded: no network, or the server failed.
+        case unreachable = 5
+        /// The model's runtime can't run on this device, such as a CPU the Ant Kernels' self-test fails on.
+        case unsupported = 6
+    }
+
+    public let kind: Kind
+    public let message: String
+
+    public init(_ kind: Kind, _ message: String) {
+        self.kind = kind
+        self.message = message
+    }
+
+    public var description: String { message }
 }
 
 

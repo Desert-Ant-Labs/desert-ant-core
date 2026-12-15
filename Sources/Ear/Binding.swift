@@ -1,4 +1,5 @@
 import DesertAnt
+import NativeBindings
 
 extension Ear: BoundModel {
     /// Input payload: `f32Array` samples (mono), then `f64 sampleRate`.
@@ -22,12 +23,16 @@ extension Ear: BoundModel {
     /// Every group is appended, never reordered, so a host built against an
     /// earlier schema keeps reading the prefix it knows.
     public func run(input: FFIReader, options: FFIReader) async -> [UInt8]? {
+        try? await runThrowing(input: input, options: options)
+    }
+
+    public func runThrowing(input: FFIReader, options: FFIReader) async throws -> [UInt8] {
         var input = input
         var options = options
 
         let samples = input.f32Array()
         let sampleRate = input.f64()
-        guard !samples.isEmpty, sampleRate > 0 else { return nil }
+        guard !samples.isEmpty, sampleRate > 0 else { throw EarError.invalidAudio("no samples, or no sample rate") }
 
         var windows = Ear.defaultWindows
         if !options.isEmpty {
@@ -35,10 +40,7 @@ extension Ear: BoundModel {
             if requested > 0 { windows = requested }
         }
 
-        guard let detection = try? await identify(samples: samples, sampleRate: sampleRate,
-                                                  windows: windows) else {
-            return nil
-        }
+        let detection = try await identify(samples: samples, sampleRate: sampleRate, windows: windows)
 
         var w = FFIWriter()
         w.u32(detection.candidates.count)
@@ -50,13 +52,27 @@ extension Ear: BoundModel {
         w.f64(detection.isReliable ? 1 : 0)
         return w.bytes
     }
+
+    public func failure(for error: any Error) -> ModelFailure? {
+        switch error as? EarError {
+        case .needsNewerSDK(let message)?: ModelFailure(.invalidModel, message)
+        case .unsupported(let why)?: ModelFailure(.unsupported, EarError.unsupported(why).message)
+        case .invalidAudio(let why)?: ModelFailure(.invalidInput, EarError.invalidAudio(why).message)
+        case let error?: ModelFailure(.failed, error.message)
+        case nil: nil
+        }
+    }
 }
 
 /// How the generic bindings construct Ear.
-public enum EarBinding: ModelBinding {
+public enum EarBinding: ComputeUnitsBinding {
     public static let id = EarModel.id
 
     public static func make(cacheRoot: String?, directory: String?) -> any BoundModel {
         Ear(directory: directory, cacheRoot: cacheRoot)
+    }
+
+    public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
+        Ear(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
     }
 }

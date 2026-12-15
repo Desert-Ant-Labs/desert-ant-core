@@ -1,14 +1,14 @@
-// The universal entry: import-safe for an SSR pass, and an honest refusal when a model is asked for.
+// On-device Align for JavaScript: the universal entry. Runs in the browser on
+// the Ant Kernels (@desert-ant-labs/ant-web: WebAssembly SIMD in a Web Worker)
+// and server-side in Node via `@desert-ant-labs/align/native`.
+import * as platform from "#platform";
+import { createAntSdk } from "@desert-ant-labs/core";
+import { MODEL_ID, PACKAGE_NAME } from "./codec.js";
 import { makeAlign } from "./align.js";
-import { PACKAGE_NAME } from "./codec.js";
 export { DesertAnt } from "@desert-ant-labs/core";
 
-// No version argument: the number lives in package.json, which only the native entry may read.
-export const Align = makeAlign({
-  open() {
-    throw new Error(
-      `${PACKAGE_NAME} has no browser/WebAssembly build: word-timestamp refinement runs a `
-      + `two-graph cascade and the wasm host compiles one model per module. `
-      + `On a server, import "${PACKAGE_NAME}/native".`);
-  },
-});
+export const Align = makeAlign(createAntSdk({
+  model: MODEL_ID,
+  packageName: PACKAGE_NAME,
+  ant: platform.ant,
+}));

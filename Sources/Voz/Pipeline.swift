@@ -1,10 +1,17 @@
-#if os(Android)
+#if os(Android) || os(WASI)
 // Do not import Foundation on Android: it pulls in the full ICU payload.
 // Use FoundationEssentials to keep ICU out of the SDK.
 import FoundationEssentials
+#if os(Android)
 import Android
 #else
+import WASILibc
+#endif
+#else
 import Foundation
+#endif
+#if canImport(Dispatch) && !os(Android)
+import Dispatch
 #endif
 import DesertAnt
 
@@ -124,7 +131,7 @@ final class Pipeline: @unchecked Sendable {
     /// (each window's encoder output is ~240 KB) and gives progress somewhere to
     /// be reported from, while staying long enough that the decoder's lanes stay
     /// full for all but the last group.
-    private static let batchWindows =
+    static let batchWindows =
         Int(ProcessInfo.processInfo.environment["VOZ_BATCH_WINDOWS"] ?? "") ?? 64
 
     #if canImport(Darwin)
@@ -132,38 +139,113 @@ final class Pipeline: @unchecked Sendable {
     private let decodeWorker = DecodeWorker()
     #endif
 
-    private let engine: Engine
+    let engine: Engine
     private let buffers: PipelineBuffers
-    private var embed: Buffer { buffers.embed }
-    private var hIn: Buffer { buffers.hIn }
-    private var cIn: Buffer { buffers.cIn }
-    private var encStep: Buffer { buffers.encStep }
-    private var logitsOut: Buffer { buffers.logitsOut }
-    private var hOut: Buffer { buffers.hOut }
-    private var cOut: Buffer { buffers.cOut }
+    /// Where the last run encoded each window (Engine.encodedOn), in window order; empty when the engine has one place.
+    private(set) var placements: [String] = []
     /// The current transcription's vocabulary bias, set by `Voz`.
     var booster: Booster?
     var vocabulary: [String] { assets.vocabulary }
-    /// Filled by an engine that reduces in the graph; empty otherwise.
-    private var tok: [Int32] = []
-    private var dur: [Int32] = []
+    /// The engine's device decode and device transcriber that have thrown: that one stays off for this pipeline, and the
+    /// CPU decodes or windows run the usual way while the engine has no other. Kept by identity, so a GPU the engine's
+    /// selection opens after the failed one (the plan's next entry) is used again.
+    private var failedDecoder: ObjectIdentifier?, failedTranscriber: ObjectIdentifier?
+    /// The engine's device transcriber, unless it is the one that failed.
+    private var liveTranscriber: DeviceTranscriber? {
+        guard let d = engine.deviceTranscriber, ObjectIdentifier(d) != failedTranscriber else { return nil }
+        return d
+    }
+    /// A pipeline that only transcribes on the device (``sibling()``): where a window would run any other way, run throws
+    /// DeviceRequired instead, so it never touches the engine's CPU slots or the shared buffers.
+    private(set) var deviceOnly = false
+    /// The vocabulary's pieces as timedWords reads them, worked out once a pipeline.
+    private lazy var pieces = VocabularyPieces(assets.vocabulary)
+    /// What a device-only pipeline throws when a window can't run on the device.
+    struct DeviceRequired: Error {}
+
+    /// Another pipeline on the same engine for a transcription beside this one's, on the device only: its buffers are this
+    /// one's, and a device-only run never reads or writes them.
+    func sibling() -> Pipeline {
+        let p = Pipeline(sharing: self)
+        p.deviceOnly = true
+        // This one's pieces, worked out once: a thousand siblings made in a pool's first pass would each build them again.
+        p.pieces = pieces
+        return p
+    }
+    /// The device's executor for side-by-side host work (DeviceTranscriber.hostExecutor).
+    var hostExecutor: AnyObject? { engine.deviceTranscriber?.hostExecutor }
+    /// Whether a run without a vocabulary bias would put every window on the device's mel, encoder and decode: then runs
+    /// on siblings can go side by side, and the device gathers their windows into shared calls.
+    var transcribesOnDevice: Bool {
+        guard let device = liveTranscriber else { return false }
+        return !device.melOnly
+    }
+
+    #if !os(WASI)
+    /// The engine's shared window queue, when it takes the windows of several transcriptions at once
+    /// (Engine.sharesWindows): this pipeline and every sibling encode and decode through it, and nothing else touches the
+    /// buffers. Off under GPUTestHooks.split mel, whose device fills the projections itself.
+    let windowQueue: WindowQueue?
+    #endif
 
     init(assets: Assets, engine: Engine, buffers: PipelineBuffers) {
         self.assets = assets
         self.engine = engine
         self.buffers = buffers
-        if engine.reducesInGraph {
-            let lanes = engine.decodeLanes
-            tok = [Int32](repeating: 0, count: lanes * assets.configuration.decodeWidth)
-            dur = tok
-        }
+        #if !os(WASI)
+        windowQueue = engine.sharesWindows && !engine.reducesInGraph && GPUTestHooks.split != .mel
+            ? WindowQueue(engine: engine, buffers: buffers, assets: assets) : nil
+        #endif
     }
+
+    private init(sharing p: Pipeline) {
+        assets = p.assets
+        engine = p.engine
+        buffers = p.buffers
+        #if !os(WASI)
+        windowQueue = p.windowQueue
+        #endif
+        // The pieces worked out once, as sibling() shares them: a sibling is made for every transcription.
+        pieces = p.pieces
+    }
+
+    #if !os(WASI)
+    /// Another pipeline on the same engine and window queue, for a transcription beside this one's: its windows share
+    /// the queue's slots and lanes with every other transcription's.
+    func sharedSibling() -> Pipeline? {
+        windowQueue == nil ? nil : Pipeline(sharing: self)
+    }
+
+    /// `samples` transcribed off the caller's actor, so transcriptions beside each other do their host work (boundaries,
+    /// retries, the splice) in parallel rather than in turn on it.
+    @concurrent func runShared(samples: [Float], progress: @Sendable (Double) -> Void) async throws -> (String, [Word]) {
+        windowQueue?.enter()
+        defer { windowQueue?.leave() }
+        return try await run(stream: ArrayAudioStream(samples), progress: progress)
+    }
+    #endif
 
     // MARK: - Frontend
 
     /// Mel frames that hold audio. NeMo's centered STFT gives `samples / hop + 1`.
     private static func validMelFrames(sampleCount: Int, configuration: Configuration) -> Int {
         max(1, min(configuration.validFrames, sampleCount / configuration.hopLength + 1))
+    }
+
+    /// The mel frames a window's normalization covers, and whether it is staged as silence.
+    ///
+    /// Normalization statistics must be taken over the frames that actually hold audio. A window is a fixed 15 s, so
+    /// a five-second clip is two thirds padding, and including it drags the mean down and squashes the speech: the
+    /// frontend then agrees with the reference implementation to 2.7 dB rather than 140 dB, and short clips lose
+    /// accuracy badly.
+    ///
+    /// Under one hop of audio (a clip under 10ms, or the tail of a recording just past a window) makes one frame, and
+    /// a standard deviation over one frame is 0/0: a mel graph gives NaN, and every encoder after it gives NaN or
+    /// nothing. NeMo takes that deviation as 0, which makes the frame's features 0. Silence over two frames normalizes
+    /// to exactly those zeros in every engine's mel, and keeps the one encoder frame.
+    static func stagedMelFrames(sampleCount: Int, configuration: Configuration) -> (frames: Int, silent: Bool) {
+        let frames = validMelFrames(sampleCount: sampleCount, configuration: configuration)
+        return frames < 2 ? (min(2, configuration.validFrames), true) : (frames, false)
     }
 
     /// Encoder frames that hold audio. Subsampling rounds up, so an exact
@@ -193,8 +275,8 @@ final class Pipeline: @unchecked Sendable {
     /// the geometric tail `preemph^(j+1) * x[-1]` rather than zeros, which is
     /// what makes in-graph preemphasis agree with NeMo's preemphasise-then-pad
     /// order across the boundary.
-    private func frame(_ window: ArraySlice<Float>, lane: Int,
-                       into slot: PipelineBuffers.Frontend) {
+    private static func frame(_ window: ArraySlice<Float>, lane: Int,
+                              into slot: PipelineBuffers.Frontend, configuration: Configuration) {
         let stride = configuration.hopLength * configuration.nRows
         let out = slot.rows.ptr + lane * stride
         out.update(repeating: 0, count: stride)
@@ -218,16 +300,11 @@ final class Pipeline: @unchecked Sendable {
 
     /// Lay one window into lane `lane` of a slot's frontend buffers, with its
     /// masks.
-    private func stage(window: ArraySlice<Float>, lane: Int,
-                       into slot: PipelineBuffers.Frontend) {
-        let c = configuration
-        frame(window, lane: lane, into: slot)
-        // Normalization statistics must be taken over the frames that actually
-        // hold audio. A window is a fixed 15 s, so a five-second clip is two
-        // thirds padding, and including it drags the mean down and squashes the
-        // speech: the frontend then agrees with the reference implementation to
-        // 2.7 dB rather than 140 dB, and short clips lose accuracy badly.
-        let melValid = Self.validMelFrames(sampleCount: window.count, configuration: c)
+    static func stage(window: ArraySlice<Float>, lane: Int,
+                      into slot: PipelineBuffers.Frontend, configuration c: Configuration) {
+        let staged = Self.stagedMelFrames(sampleCount: window.count, configuration: c)
+        frame(staged.silent ? window.prefix(0) : window, lane: lane, into: slot, configuration: c)
+        let melValid = staged.frames
         let melBase = slot.melMask.ptr + lane * c.validFrames
         melBase.update(repeating: 1, count: melValid)
         for i in melValid..<c.validFrames { melBase[i] = 0 }
@@ -237,6 +314,27 @@ final class Pipeline: @unchecked Sendable {
         let keyBase = slot.keyBias.ptr + lane * c.encFrames
         keyBase.update(repeating: 0, count: attended)
         for i in attended..<c.encFrames { keyBase[i] = Element(-40000) }
+    }
+
+    /// Windows `first..<first + count` were encoded `on` (nil: the engine doesn't say).
+    private func place(_ first: Int, _ count: Int, _ on: String?) {
+        guard let on else { return }
+        if placements.count < first + count { placements += Array(repeating: "", count: first + count - placements.count) }
+        for w in first..<(first + count) { placements[w] = on }
+    }
+
+    /// What a window the device ran end to end (or its mel and encoder, under GPUTestHooks.split mel) is recorded as:
+    /// the entry that loaded, named as the encoder names a GPU window ("gpu-cuda-lut").
+    private var devicePlacement: String { "gpu-" + engine.loadEntry.replacing(".", with: "-") }
+
+    /// `placements` as runs of windows: "0-3 cpu-opening, 4-63 gpu-vulkan-exact". nil when there are none.
+    static func summary(_ placements: [String]) -> String? {
+        var runs: [String] = [], start = 0
+        for w in placements.indices where w == placements.count - 1 || placements[w + 1] != placements[w] {
+            runs.append((start == w ? "\(w)" : "\(start)-\(w)") + " " + (placements[w].isEmpty ? "unknown" : placements[w]))
+            start = w + 1
+        }
+        return runs.isEmpty ? nil : runs.joined(separator: ", ")
     }
 
     /// One batch of windows through the frontend and the encoder, laid out
@@ -250,9 +348,12 @@ final class Pipeline: @unchecked Sendable {
     private func encode(windows: [ArraySlice<Float>], slot: Int,
                         into destination: UnsafeMutablePointer<Element>,
                         isolation: isolated (any Actor)? = #isolation) async throws {
+        // A cancelled transcription stops here, between batches, whatever the engine: Core ML's async calls would
+        // throw on their own, but the Ant Kernels run synchronously and never look.
+        try Task.checkCancellation()
         let frontend = buffers.slots[slot]
         for (lane, window) in windows.enumerated() {
-            stage(window: window, lane: lane, into: frontend)
+            Self.stage(window: window, lane: lane, into: frontend, configuration: configuration)
         }
         try await engine.encode(slot: slot, lanes: windows.count, buffers: buffers,
                                 isolation: isolation)
@@ -285,6 +386,157 @@ final class Pipeline: @unchecked Sendable {
         result.ends = emitEnds
     }
 
+    /// The audio a device call carries for `chunk`, windows of one buffer, and each window's offset in it: one slice of
+    /// the buffer from the first window to the furthest end when that is no longer than the windows together (they
+    /// overlap or abut), else the windows packed one after another, so a call never carries a gap.
+    static func deviceSpan(_ chunk: ArraySlice<ArraySlice<Float>>, cover: (Range<Int>) -> ArraySlice<Float>)
+        -> (span: ArraySlice<Float>, starts: [Int]) {
+        let first = chunk.map(\.startIndex).min()!, last = chunk.map(\.endIndex).max()!
+        let total = chunk.reduce(0) { $0 + $1.count }
+        if last - first <= total { return (cover(first..<last), chunk.map { $0.startIndex - first }) }
+        var packed = [Float](); packed.reserveCapacity(total)
+        var starts: [Int] = []
+        for w in chunk { starts.append(packed.count); packed += w }
+        return (packed[...], starts)
+    }
+
+    /// Windows through the engine's device transcriber, `batchWindows` a call with `depth` calls in flight. The windows
+    /// are slices of one buffer, and `cover` gives the buffer's slice over any range of its indices; `landed(i)` for
+    /// each window in order as they arrive. `alone` runs here once the calls are on their way, while the device works,
+    /// when nothing else was on the device: host work a lone transcription can hide behind its call, where side by side
+    /// it would take time the others' feeding needs. nil when the device failed: it stays off for this pipeline, and
+    /// the caller runs the windows the usual way.
+
+    private func transcribeOnDevice(_ device: DeviceTranscriber, windows: [ArraySlice<Float>],
+                                    cover: (Range<Int>) -> ArraySlice<Float>, landed: (Int) -> Void,
+                                    alone: () -> Void = {},
+                                    isolation: isolated (any Actor)? = #isolation) async
+        -> (tokens: [[Int]], frames: [[Int]], ends: [[Int]])? {
+        if windows.isEmpty { return ([], [], []) }
+        let batch = Swift.max(1, GPUTestHooks.callWindows ?? device.batchWindows)
+        let chunks = (windows.count + batch - 1) / batch
+        var out = [AntGPUTokens?](repeating: nil, count: windows.count)
+        let isAlone = device.isIdle
+        do {
+            if chunks == 1 {
+                // One call: awaited here, with no child task to make, schedule and join for it, unless this task has
+                // `alone` to do while the call runs.
+                let (span, starts) = Self.deviceSpan(windows[...], cover: cover)
+                let r: [AntGPUTokens]
+                if isAlone {
+                    async let call = device.transcribe(span: span, starts: starts, samples: windows.map(\.count))
+                    alone()
+                    r = try await call
+                } else {
+                    r = try await device.transcribe(span: span, starts: starts, samples: windows.map(\.count))
+                }
+                guard r.count == windows.count else {
+                    throw VozError.invalidModel("the device returned \(r.count) windows for \(windows.count)")
+                }
+                for (k, t) in r.enumerated() { out[k] = t; landed(k) }
+            } else {
+            try await withThrowingTaskGroup(of: (Int, [AntGPUTokens]).self) { calls in
+                var issued = 0, running = 0, announced = 0, waited = false
+                while issued < chunks || running > 0 {
+                    while running < Swift.max(1, device.depth), issued < chunks {
+                        // One span of the streaming buffer from the chunk's first window to its
+                        // furthest end: consecutive windows overlap, so it crosses once and no window
+                        // is copied. Windows far apart (a long file's retries) would make that span
+                        // longer than the windows themselves, so those go packed one after another.
+                        let b = issued, low = b * batch, high = Swift.min(windows.count, low + batch)
+                        let chunk = windows[low..<high]
+                        let (span, starts) = Self.deviceSpan(chunk, cover: cover)
+                        let samples = chunk.map(\.count)
+                        calls.addTask { (b, try await device.transcribe(span: span, starts: starts, samples: samples)) }
+                        issued += 1
+                        running += 1
+                    }
+                    if isAlone, !waited { alone() }
+                    waited = true
+                    guard let (b, r) = try await calls.next() else { break }
+                    running -= 1
+                    let low = b * batch, n = Swift.min(batch, windows.count - low)
+                    guard r.count == n else {
+                        throw VozError.invalidModel("the device returned \(r.count) windows for \(n)")
+                    }
+                    for (k, t) in r.enumerated() { out[low + k] = t }
+                    while announced < windows.count, out[announced] != nil { landed(announced); announced += 1 }
+                }
+            }
+            }
+        } catch {
+            failedTranscriber = ObjectIdentifier(device)
+            Log.warning("The GPU's mel, encoder and decode failed (\(error)), so the usual path runs from here.", source: VozModel.id)
+            return nil
+        }
+        let done = out.map { $0! }
+        let ends = done.map { window in zip(window.frames, window.durations).map { frame, duration in frame + duration } }
+        return (done.map(\.tokens), done.map(\.frames), ends)
+    }
+
+    /// The fewest new windows a staging takes at once while the boundaries are found: enough for the device's mel to
+    /// fill the GPU, few enough that it starts while the rest are found.
+    private static let stageGroup = 4
+
+    /// The device's staging of the whole recording (DeviceTranscriber.stage) when the pipeline holds all of it from the
+    /// first read and every window will go to one device call in the first group: then the audio and the windows' mel
+    /// go up while the boundaries are found. nil otherwise.
+    private func stage(total: Int?, origin: Int, buffer: [Float]) -> DeviceStaging? {
+        let c = configuration
+        guard booster == nil, let device = liveTranscriber, !device.melOnly, let total, origin == 0, buffer.count == total,
+              total > c.nSamples else { return nil }
+        // Each boundary falls at least window - search after the one before, which bounds the windows from above.
+        let step = c.nSamples - Int(Self.boundarySearch * Double(c.sampleRate))
+        let most = step > 0 ? 1 + (total - c.nSamples + step - 1) / step : Int.max
+        guard most <= Swift.min(Self.batchWindows, Swift.max(1, GPUTestHooks.callWindows ?? device.batchWindows)) else { return nil }
+        return device.stage(span: buffer[...])
+    }
+
+    /// The windows of a staged recording (stage), its windows all given to the staging: transcribeOnDevice's result, with
+    /// `alone` run while the device works. nil when the device failed: it stays off for this pipeline, and the caller
+    /// runs the windows the usual way.
+    private func transcribeStaged(_ staged: DeviceStaging, _ device: DeviceTranscriber, starts: [Int], windows: [ArraySlice<Float>],
+                                  landed: (Int) -> Void, alone: () -> Void, isolation: isolated (any Actor)? = #isolation) async
+        -> (tokens: [[Int]], frames: [[Int]], ends: [[Int]])? {
+        do {
+            async let call = staged.transcribe(starts: starts, samples: windows.map(\.count))
+            alone()
+            let r = try await call
+            guard r.count == windows.count else { throw VozError.invalidModel("the device returned \(r.count) windows for \(windows.count)") }
+            for k in r.indices { landed(k) }
+            let ends = r.map { window in zip(window.frames, window.durations).map { frame, duration in frame + duration } }
+            return (r.map(\.tokens), r.map(\.frames), ends)
+        } catch {
+            failedTranscriber = ObjectIdentifier(device)
+            Log.warning("The GPU's mel, encoder and decode failed (\(error)), so the usual path runs from here.", source: VozModel.id)
+            return nil
+        }
+    }
+
+    /// Windows' projections through the device's mel and encoder (GPUTestHooks.split mel), into `out` laid out as the
+    /// encoder slots lay them ([window][joint][frames]); false when the device failed, which turns it off.
+    private func projectOnDevice(_ device: DeviceTranscriber, windows: [ArraySlice<Float>], cover: (Range<Int>) -> ArraySlice<Float>,
+                                 into out: UnsafeMutablePointer<Element>, isolation: isolated (any Actor)? = #isolation) async -> Bool {
+        let c = configuration, width = c.jointHidden, frames = c.encFrames
+        let batch = Swift.max(1, device.batchWindows)
+        do {
+            for low in Swift.stride(from: 0, to: windows.count, by: batch) {
+                let chunk = windows[low..<Swift.min(windows.count, low + batch)]
+                let (span, starts) = Self.deviceSpan(chunk, cover: cover)
+                let r = try device.project(span: span, starts: starts, samples: chunk.map(\.count))
+                for (i, p) in r.enumerated() {
+                    let dst = out + (low + i) * width * frames, k = p.count / width
+                    for t in 0..<Swift.min(k, frames) { for d in 0..<width { dst[d * frames + t] = Element(p[t * width + d]) } }
+                }
+            }
+            return true
+        } catch {
+            failedTranscriber = ObjectIdentifier(device)
+            Log.warning("The GPU's mel and encoder failed (\(error)), so the usual path runs from here.", source: VozModel.id)
+            return false
+        }
+    }
+
     // MARK: - Decode
 
     /// Greedy TDT decode of several independent windows in the lanes of one call.
@@ -308,212 +560,55 @@ final class Pipeline: @unchecked Sendable {
                         isReady: (Int) async -> Bool = { _ in true },
                         isolation: isolated (any Actor)? = #isolation) async throws {
         let c = configuration
-        let width = c.decodeWidth
-        let lanes = engine.decodeLanes
-        let joint = c.jointHidden
         let total = c.encFrames
-        let vocab = c.vocabSize
-        let blank = c.blankIdx
-        let logitCount = vocab + 1 + c.durations.count
-        let stride = joint * total
-        let hidden = c.predLayers * c.predHidden
-
-        var pending = 0
-        var slot = [Int](repeating: -1, count: lanes)
-        var position = [Int](repeating: 0, count: lanes)
-        var label = [Int](repeating: blank, count: lanes)
-        var emitted = [Int](repeating: 0, count: lanes)
-        var limit = [Int](repeating: 0, count: lanes)
+        let stride = c.jointHidden * total
         // An engine that reduces in the graph hands over no logits to bias.
         let booster = engine.reducesInGraph ? nil : self.booster
-        var boost = [Booster.State](repeating: [], count: lanes)
-        // Lane state from before a biased choice, kept until its word ends. If
-        // the word is abandoned the lane restores it and redecides that point
-        // without the bias (`veto`).
-        struct Trial {
-            var position: Int, label: Int, emitted: Int, count: Int
-            var h: [Element], c: [Element], boost: Booster.State, frame: Int
-            var atWordEnd: Bool
+        if booster == nil, let device = engine.deviceDecoder, ObjectIdentifier(device) != failedDecoder {
+            // The whole group on the device once its windows are encoded: not bit-exact to the CPU step.
+            for w in 0..<valids.count { await awaitWindow(w) }
+            do {
+                let r = try device.decode(projections: projections, frames: total, valid: valids, blank: c.blankIdx, durations: c.durations)
+                tokens = r.tokens; frames = r.frames; ends = r.ends
+                return
+            } catch {
+                // The projections are intact: this group and every later one decode on the CPU.
+                failedDecoder = ObjectIdentifier(device)
+                Log.warning("The GPU decode failed (\(error)), so the CPU decodes.", source: VozModel.id)
+            }
         }
-        var trial = [Trial?](repeating: nil, count: lanes)
-        var veto = [(frame: Int, count: Int)](repeating: (-1, -1), count: lanes)
-        hIn.zero(); cIn.zero(); embed.zero(); encStep.zero()
-
+        let lanes = LaneDecode(engine: engine, buffers: buffers, assets: assets)
+        var pending = 0
         func admit(_ lane: Int) async {
-            guard pending < valids.count else { slot[lane] = -1; return }
+            guard pending < valids.count else { return }
             await awaitWindow(pending)
-            slot[lane] = pending
-            position[lane] = 0
-            label[lane] = blank
-            emitted[lane] = 0
-            boost[lane] = []
-            trial[lane] = nil
-            veto[lane] = (-1, -1)
-            limit[lane] = max(1, min(total, valids[pending]))
-            (hIn.ptr + lane * hidden).update(repeating: 0, count: hidden)
-            (cIn.ptr + lane * hidden).update(repeating: 0, count: hidden)
+            lanes.admit(lane, id: pending, projections: projections + pending * stride, valid: valids[pending], booster: booster)
             pending += 1
         }
-        func rollBack(_ lane: Int, _ window: Int) {
-            guard let saved = trial[lane] else { return }
-            position[lane] = saved.position
-            label[lane] = saved.label
-            emitted[lane] = saved.emitted
-            boost[lane] = saved.boost
-            tokens[window].removeLast(tokens[window].count - saved.count)
-            frames[window].removeLast(frames[window].count - saved.count)
-            ends[window].removeLast(ends[window].count - saved.count)
-            assert(frames[window].count == tokens[window].count
-                   && ends[window].count == tokens[window].count)
-            (hIn.ptr + lane * hidden).update(from: saved.h, count: hidden)
-            (cIn.ptr + lane * hidden).update(from: saved.c, count: hidden)
-            veto[lane] = (saved.frame, saved.count)
-            trial[lane] = nil
-        }
         func fill() async {
-            for lane in 0..<lanes where slot[lane] < 0 && pending < valids.count {
+            for lane in 0..<lanes.count where lanes.isFree(lane) && pending < valids.count {
                 let eager = Self.eagerThroughout || valids.count - pending <= Self.eagerTail
                 guard eager else { await admit(lane); continue }
                 guard await isReady(pending) else { break }
                 await admit(lane)
             }
-            if !slot.contains(where: { $0 >= 0 }), pending < valids.count,
-               let lane = slot.firstIndex(of: -1) {
+            if !lanes.anyActive, pending < valids.count, let lane = lanes.firstFree {
                 await admit(lane)
             }
         }
+        WebWhere.mark("fill")
         await fill()
+        WebWhere.mark("filled")
 
-        while slot.contains(where: { $0 >= 0 }) {
-            assets.withEmbedding { table in
-                for lane in 0..<lanes where slot[lane] >= 0 {
-                    (embed.ptr + lane * c.predHidden)
-                        .update(from: table.baseAddress! + label[lane] * c.predHidden,
-                                count: c.predHidden)
-                    let span = min(width, limit[lane] - position[lane])
-                    let base = projections + slot[lane] * stride
-                    for channel in 0..<joint {
-                        let destination = encStep.ptr + (lane * joint + channel) * width
-                        destination.update(from: base + channel * total + position[lane],
-                                           count: span)
-                        if span < width {
-                            (destination + span).update(repeating: 0, count: width - span)
-                        }
-                    }
-                }
-            }
-            try await engine.runDecodeStep(
-                embed: embed, hIn: hIn, cIn: cIn, encStep: encStep,
-                logits: logitsOut, tok: &tok, dur: &dur, hOut: hOut, cOut: cOut,
-                activeLanes: (0..<lanes).filter { slot[$0] >= 0 }, isolation: isolation)
-
-            for lane in 0..<lanes where slot[lane] >= 0 {
-                let window = slot[lane]
-                let span = min(width, limit[lane] - position[lane])
-                let laneLogits = logitsOut.ptr + lane * logitCount * width
-                var offset = 0
-                var didEmit = false
-                while offset < span {
-                    // Either the engine reduced the logits or it handed them
-                    // over whole; see `Engine.reducesInGraph`.
-                    var best = 0
-                    var bestDuration = 0
-                    var argmax = 0
-                    if engine.reducesInGraph {
-                        best = Int(tok[lane * width + offset])
-                        bestDuration = Int(dur[lane * width + offset])
-                    } else {
-                        var bestValue = Float(laneLogits[offset])
-                        for k in 1...vocab {
-                            let value = Float(laneLogits[k * width + offset])
-                            if value > bestValue { bestValue = value; best = k }
-                        }
-                        argmax = best
-                        if let booster, best != blank,
-                           veto[lane] != (position[lane] + offset, tokens[window].count) {
-                            // Biases which token is written, never whether one is.
-                            let floor = bestValue - booster.margin
-                            var bestScore = bestValue
-                            let maxBonus = booster.maxBonus
-                            for k in 0..<vocab where k != blank {
-                                let value = Float(laneLogits[k * width + offset])
-                                guard value >= floor, value + maxBonus > bestScore else { continue }
-                                let bonus = booster.step(boost[lane], token: k, chosen: argmax).bonus
-                                if value + bonus > bestScore { bestScore = value + bonus; best = k }
-                            }
-                        }
-                        var bestDurationValue = Float(laneLogits[(vocab + 1) * width + offset])
-                        for k in 1..<c.durations.count {
-                            let value = Float(laneLogits[(vocab + 1 + k) * width + offset])
-                            if value > bestDurationValue {
-                                bestDurationValue = value
-                                bestDuration = k
-                            }
-                        }
-                    }
-                    guard bestDuration < c.durations.count else {
-                        throw VozError.invalidModel("decode step returned duration index \(bestDuration)")
-                    }
-                    let duration = c.durations[bestDuration]
-                    if best != blank, let booster {
-                        let step = booster.step(boost[lane], token: best, chosen: argmax)
-                        if let open = trial[lane] {
-                            switch booster.verdict(after: best, step, atWordEnd: open.atWordEnd) {
-                            case .abandoned:
-                                rollBack(lane, window)
-                                didEmit = true
-                            case .confirmed:
-                                trial[lane] = nil
-                            case .pending:
-                                trial[lane]?.atWordEnd = step.finishedWord
-                            }
-                            if didEmit { break }
-                        }
-                        if best != argmax && trial[lane] == nil {
-                            trial[lane] = Trial(
-                                position: position[lane], label: label[lane], emitted: emitted[lane],
-                                count: tokens[window].count,
-                                h: Array(UnsafeBufferPointer(start: hIn.ptr + lane * hidden, count: hidden)),
-                                c: Array(UnsafeBufferPointer(start: cIn.ptr + lane * hidden, count: hidden)),
-                                boost: boost[lane], frame: position[lane] + offset,
-                                atWordEnd: step.finishedWord)
-                        }
-                        boost[lane] = step.next
-                    }
-                    if best != blank {
-                        tokens[window].append(best)
-                        frames[window].append(position[lane] + offset)
-                        // How many frames the recogniser says this token spans.
-                        // It predicts one per token and the decode loop uses it
-                        // to advance; kept here because it is also the only
-                        // acoustic evidence available for where a word ends.
-                        ends[window].append(position[lane] + offset + duration)
-                        (hIn.ptr + lane * hidden).update(from: hOut.ptr + lane * hidden, count: hidden)
-                        (cIn.ptr + lane * hidden).update(from: cOut.ptr + lane * hidden, count: hidden)
-                        label[lane] = best
-                        emitted[lane] += 1
-                        var step = duration
-                        // TDT may predict a zero duration; force progress so a
-                        // lane cannot emit forever on one frame.
-                        if step == 0 && emitted[lane] >= 10 { step = 1; emitted[lane] = 0 }
-                        position[lane] += offset + step
-                        didEmit = true
-                        break
-                    }
-                    emitted[lane] = 0
-                    offset += duration > 0 ? duration : 1
-                }
-                if !didEmit { position[lane] += max(offset, 1) }
-                if position[lane] >= limit[lane] {
-                    // Window ended mid-trial: keep the word only if complete.
-                    if let open = trial[lane], let booster,
-                       booster.verdictAtEnd(atWordEnd: open.atWordEnd) == .abandoned {
-                        rollBack(lane, window)
-                    } else {
-                        trial[lane] = nil
-                        slot[lane] = -1
-                    }
-                }
+        var turn = 0
+        var failed: [LaneDecode.Failed] = []
+        while lanes.anyActive {
+            await Self.unwind(&turn)
+            WebWhere.mark("decode step")
+            for f in try await lanes.step(failed: &failed) {
+                tokens[f.id] = f.tokens
+                frames[f.id] = f.frames
+                ends[f.id] = f.ends
             }
             await fill()
         }
@@ -523,6 +618,20 @@ final class Pipeline: @unchecked Sendable {
     /// are already encoded rather than waiting, so the decode catches up while
     /// the encoder is still busy and finishes on the narrow steps.
     static let eagerTail = 8
+
+    /// Swift on wasm has no tail calls yet, so an await that completes without suspending nests the stack instead of
+    /// replacing its frame (swiftwasm/swift#5568), and a loop of them grows it for as long as the loop runs. With an
+    /// engine whose calls never suspend (a synchronous host, the tests' engines) a long file overflowed wasm's stack
+    /// and overwrote the heap. Each loop here calls this once a turn; every `unwindEvery` turns the task yields to its
+    /// executor, which unwinds the stack. Elsewhere it does nothing.
+    static let unwindEvery = 16
+    @inline(__always)
+    static func unwind(_ turn: inout Int) async {
+        #if os(WASI)
+        turn &+= 1
+        if turn % unwindEvery == 0 { WebWhere.mark("yield"); await Task.yield(); WebWhere.mark("yielded") }
+        #endif
+    }
 
     /// Whether that holds for the whole group. Measured over a 10-minute clip:
     /// +3.5% on an M1, level on an M3 Ultra and M5, 15-20% slower on an
@@ -623,20 +732,60 @@ final class Pipeline: @unchecked Sendable {
     /// Only ever looks inside `[start, start + nSamples]`, which is what lets a
     /// long file be walked with a sliding buffer instead of being held whole.
     private func nextBoundary(after start: Int, audio: (Int) -> Float) -> Int {
+        nextBoundary(after: start) { low, high, sum in for i in low..<high { sum += audio(i) * audio(i) } }
+    }
+    /// The same search with each frame's sum of squares from `squares(low, high, &sum)`, which adds samples low..<high in
+    /// order.
+    private func nextBoundary(after start: Int, squares: (Int, Int, inout Float) -> Void) -> Int {
+        let (from, frame, count) = boundaryFrames(after: start)
+        var sums = [Float](repeating: 0, count: count)
+        for k in 0..<count { squares(from + k * frame, from + (k + 1) * frame, &sums[k]) }
+        return boundary(after: start, sums: sums)
+    }
+    /// The same search on the pipeline's buffer in place (`samples`, whose first float is sample `origin`): each frame's
+    /// sum of squares still adds its samples in order, the same bits, but eight frames' sums run side by side instead of
+    /// one after another.
+    private func nextBoundary(after start: Int, samples p: UnsafeBufferPointer<Float>, origin: Int) -> Int {
+        let (from, frame, count) = boundaryFrames(after: start)
+        var sums = [Float](repeating: 0, count: count)
+        let base = p.baseAddress! + (from - origin)
+        var k = 0
+        while k + 8 <= count {
+            let x = base + k * frame
+            var s0: Float = 0, s1: Float = 0, s2: Float = 0, s3: Float = 0, s4: Float = 0, s5: Float = 0, s6: Float = 0, s7: Float = 0
+            for i in 0..<frame {
+                let v0 = x[i], v1 = x[frame + i], v2 = x[2 * frame + i], v3 = x[3 * frame + i]
+                let v4 = x[4 * frame + i], v5 = x[5 * frame + i], v6 = x[6 * frame + i], v7 = x[7 * frame + i]
+                s0 += v0 * v0; s1 += v1 * v1; s2 += v2 * v2; s3 += v3 * v3
+                s4 += v4 * v4; s5 += v5 * v5; s6 += v6 * v6; s7 += v7 * v7
+            }
+            sums[k] = s0; sums[k + 1] = s1; sums[k + 2] = s2; sums[k + 3] = s3
+            sums[k + 4] = s4; sums[k + 5] = s5; sums[k + 6] = s6; sums[k + 7] = s7
+            k += 8
+        }
+        for f in k..<count {
+            var sum: Float = 0
+            for i in 0..<frame { let v = base[f * frame + i]; sum += v * v }
+            sums[f] = sum
+        }
+        return boundary(after: start, sums: sums)
+    }
+    /// Where the search after `start` looks: its first sample, the frame's length and how many whole frames fit.
+    private func boundaryFrames(after start: Int) -> (from: Int, frame: Int, count: Int) {
+        let c = configuration
+        let search = Int(Self.boundarySearch * Double(c.sampleRate))
+        let frame = max(1, Int(Self.boundaryFrame * Double(c.sampleRate)))
+        let from = start + c.nSamples - search
+        return (from, frame, search >= frame ? (start + c.nSamples - from) / frame : 0)
+    }
+    /// The boundary from each frame's sum of squares, frames from boundaryFrames.
+    private func boundary(after start: Int, sums: [Float]) -> Int {
         let c = configuration
         let window = c.nSamples
         let search = Int(Self.boundarySearch * Double(c.sampleRate))
-        let frame = max(1, Int(Self.boundaryFrame * Double(c.sampleRate)))
-        let from = start + window - search
-        var scores: [(at: Int, energy: Float)] = []
-        var at = from
-        while at + frame <= start + window {
-            var sum: Float = 0
-            for i in at..<(at + frame) { sum += audio(i) * audio(i) }
-            scores.append((at + frame / 2, sum / Float(frame)))
-            at += frame
-        }
-        guard !scores.isEmpty else { return start + window }
+        let (from, frame, _) = boundaryFrames(after: start)
+        guard !sums.isEmpty else { return start + window }
+        let scores = sums.indices.map { k in (at: from + k * frame + frame / 2, energy: sums[k] / Float(frame)) }
         var bestAt = start + window
         let floorEnergy = Swift.max(scores.map(\.energy).min() ?? 0, 1e-9)
         let admissible = scores.filter { $0.energy <= Self.nearFloor * floorEnergy }
@@ -667,6 +816,7 @@ final class Pipeline: @unchecked Sendable {
         let stride = c.jointHidden * frames
         let window = c.nSamples
 
+        placements = []
         var buffer: [Float] = []
         var origin = 0                    // absolute index of buffer[0]
         var exhausted = false
@@ -676,7 +826,9 @@ final class Pipeline: @unchecked Sendable {
         nonisolated(nonsending) func ensure(through absolute: Int) async throws {
             while !exhausted && available < absolute {
                 let wanted = Swift.max(absolute - available, c.sampleRate * 4)
+                let had = buffer.count
                 if try await stream.read(wanted, into: &buffer) == 0 { exhausted = true }
+                try Voz.requireFinite(buffer[had...], from: origin + had)
             }
         }
         /// Release audio behind `absolute`; it is never looked at again.
@@ -685,6 +837,9 @@ final class Pipeline: @unchecked Sendable {
         /// capacity, so the storage would stay as large as the largest span ever
         /// held and none of this would give memory back.
         func release(before absolute: Int) {
+            // A stream that handed over the caller's whole recording (ArrayAudioStream) holds no copy to give back, and
+            // rebuilding the rest would copy it.
+            if origin == 0, let total = stream.totalSamples, buffer.count == total { return }
             let drop = Swift.min(Swift.max(absolute - origin, 0), buffer.count)
             guard drop > 0 else { return }
             buffer = Array(buffer[drop...])
@@ -702,12 +857,27 @@ final class Pipeline: @unchecked Sendable {
             return Swift.min(1, Double(at + window) / Double(total))
         }
 
+        StageClock.mark(nil)
+        var lapT = StageClock.now()
+        StageClock.ranOnce()
         var words: [Word] = []
         var futileRetries = 0
         var starts: [Int] = [0]
         var processed = 0
+        var turn = 0
+        // A recording the device stages (stage): its audio goes up, and the windows' mel runs as the boundaries below
+        // find them, so the device call after them starts at the encoder. `sent` windows went to it so far.
+        var staging: DeviceStaging?, sent = 0, stageTried = false
+        defer { staging?.cancel() }
+        func stageWindows(through end: Int) {
+            guard let staging, end > sent, let total else { return }
+            let first = sent, run = Array(starts[first..<end])
+            staging.mel(first: first, starts: run, samples: run.map { Swift.min($0 + window, total) - $0 })
+            sent = end
+        }
 
         while true {
+            await Self.unwind(&turn)
             // Extend the boundary list to fill a batch, reading only as far as
             // each decision needs. This has to happen before the loop decides
             // it is finished: checking `processed < starts.count` first would stop
@@ -716,10 +886,19 @@ final class Pipeline: @unchecked Sendable {
             while starts.count - processed < Self.batchWindows {
                 let last = starts[starts.count - 1]
                 try await ensure(through: last + window + 1)
+                if !stageTried {
+                    stageTried = true
+                    staging = stage(total: total, origin: origin, buffer: buffer)
+                }
                 guard available > last + window else { break }
-                starts.append(nextBoundary(after: last) { buffer[$0 - origin] })
+                let o = origin
+                starts.append(buffer.withUnsafeBufferPointer { p in nextBoundary(after: last, samples: p, origin: o) })
+                if staging != nil, starts.count - sent >= Self.stageGroup { stageWindows(through: starts.count) }
             }
+            stageWindows(through: starts.count)
             guard processed < starts.count else { break }
+            StageClock.mark("boundaries and reads")
+            StageClock.lap(&lapT, "run: boundaries and reads")
             let group = processed..<Swift.min(processed + Self.batchWindows, starts.count)
             // Everything before this batch is finished with. Releasing here
             // rather than after the batch matters: by then the boundary list
@@ -727,14 +906,6 @@ final class Pipeline: @unchecked Sendable {
             // and the buffer would grow with the file (5.8 MB per minute of audio).
             release(before: starts[group.lowerBound])
             try await ensure(through: starts[group.upperBound - 1] + window)
-            // Shared between the two threads for the length of the group, so it
-            // is allocated rather than held in an array whose buffer only one
-            // of them may borrow at a time.
-            let projections = UnsafeMutablePointer<Element>.allocate(
-                capacity: group.count * stride)
-            projections.initialize(repeating: 0, count: group.count * stride)
-            defer { projections.deallocate() }
-
             // Window lengths are arithmetic on the boundary list, not model
             // work, so they are settled before either thread starts and neither
             // has to write to them.
@@ -744,12 +915,80 @@ final class Pipeline: @unchecked Sendable {
                 return Self.validEncoderFrames(sampleCount: high - low, configuration: c)
             }
 
+            // Mel, encoder and decode on the device when the engine has them
+            // and no vocabulary bias needs the decode's logits: only the audio
+            // goes over and only the tokens come back. A failure leaves the
+            // device off for this pipeline and the group runs the usual way.
+            let decoded = DecodeResult()
+            var onDevice = false
+            // Each window's frame energies for its word ends, worked out while the device runs: they depend only on the
+            // audio.
+            var energies: [FrameEnergies] = []
+            var onQueue = false
+            // The staging holds the whole recording's windows, so it serves only a first group of all of them.
+            let staged = staging
+            staging = nil
+            let stagedHere = staged != nil && group == 0..<starts.count && sent == starts.count
+            // Whatever runs below, the stream goes back (cancel after transcribe does nothing).
+            defer { staged?.cancel() }
+            if booster == nil, let device = liveTranscriber, !device.melOnly {
+                StageClock.mark("group setup")
+                let windows = group.map { w in slice(starts[w], Swift.min(starts[w] + c.nSamples, available)) }
+                let early = GPUTestHooks.energiesEarly
+                func landed(_ k: Int) { progress(reported(starts[group.lowerBound + k])) }
+                func alone() {
+                    guard early else { return }
+                    let t = StageClock.now()
+                    energies = windows.map { FrameEnergies($0, sampleRate: Double(c.sampleRate)) }
+                    StageClock.add("word energies beside the device", seconds: StageClock.now() - t)
+                }
+                let result = if stagedHere, let staged {
+                    await transcribeStaged(staged, device, starts: Array(starts[group]), windows: windows, landed: landed, alone: alone)
+                } else {
+                    await transcribeOnDevice(device, windows: windows, cover: { buffer[$0] }, landed: landed, alone: alone)
+                }
+                if let r = result {
+                    decoded.tokens = r.tokens; decoded.frames = r.frames; decoded.ends = r.ends
+                    onDevice = true
+                    place(group.lowerBound, group.count, devicePlacement)
+                    StageClock.mark("mel, encoder and decode on the device")
+                    StageClock.lap(&lapT, "run: waiting for the device")
+                }
+            }
+            if !onDevice, deviceOnly { throw DeviceRequired() }
+            #if !os(WASI)
+            // Alone on the engine (WindowQueue.beginAlone), the group and any retry of it run the serial way below.
+            var ownsEngine = false
+            if !onDevice, let queue = windowQueue { ownsEngine = await queue.beginAlone() }
+            defer { if ownsEngine { windowQueue?.endAlone() } }
+            // Through the engine's shared window queue, beside every other transcription's windows.
+            if !onDevice, !ownsEngine, let queue = windowQueue {
+                StageClock.mark("group setup")
+                let windows = group.map { w in slice(starts[w], Swift.min(starts[w] + c.nSamples, available)) }
+                let out = try await queue.transcribe(windows: windows, valids: valids, booster: booster) {
+                    progress(reported(starts[group.lowerBound + $0 - 1]))
+                }
+                decoded.tokens = out.tokens; decoded.frames = out.frames; decoded.ends = out.ends
+                for (i, on) in out.placements.enumerated() { place(group.lowerBound + i, 1, on) }
+                onQueue = true
+                StageClock.mark("mel, encoder and decode on the window queue")
+            }
+            #endif
+            if !onDevice && !onQueue {
+            // Shared between the two threads for the length of the group, so it
+            // is allocated rather than held in an array whose buffer only one
+            // of them may borrow at a time.
+            let projections = UnsafeMutablePointer<Element>.allocate(
+                capacity: group.count * stride)
+            projections.initialize(repeating: 0, count: group.count * stride)
+            defer { projections.deallocate() }
+
             // The decode consumes windows as the encoder produces them. Where
             // the two are on different processors this halves the group's cost;
             // where they are not, `decodeRunsBesideEncoder` is false and the
             // work item runs here once encoding is done.
+            StageClock.mark("group setup")
             let gate = WindowGate()
-            let decoded = DecodeResult()
             // Detached, so it does not inherit the actor `Voz` calls from and
             // can genuinely run while the encoder holds the calling thread. What
             // makes that safe is disjoint buffers: the encoder writes rows,
@@ -758,7 +997,14 @@ final class Pipeline: @unchecked Sendable {
             let shared = Projections(base: projections)
             let count = group.count
             #if os(WASI)
-            let decodeTask: Task<Void, Never>? = nil
+            // One thread: the decode runs while the encoder awaits the GPU (AntWebEngine's port of the layers),
+            // taking turns at each await, and not at all otherwise.
+            let decodeTask: Task<Void, Never>? = !engine.decodeRunsBesideEncoder ? nil : Task.detached {
+                await self.decodeGroup(projections: shared, valids: valids,
+                                       count: count, into: decoded,
+                                       awaitWindow: { await gate.wait(for: $0) },
+                                       isReady: { await gate.isReady($0) })
+            }
             #else
             // Detaching drops the task-locals, so the run recorder is carried
             // over by hand, or the decoder's graph would be missing from the
@@ -797,7 +1043,17 @@ final class Pipeline: @unchecked Sendable {
                 // early waits for its predecessors before the gate is told its
                 // windows exist.
                 let batch = Swift.max(1, engine.encodeBatch)
-                let batches = (group.count + batch - 1) / batch
+                // GPUTestHooks.split mel: the device's mel and encoder fill the projections, and the CPU decodes them.
+                var projected = false
+                if let device = liveTranscriber, device.melOnly {
+                    let windows = group.map { w in slice(starts[w], Swift.min(starts[w] + c.nSamples, available)) }
+                    projected = await projectOnDevice(device, windows: windows, cover: { buffer[$0] }, into: shared.base)
+                    if projected {
+                        place(group.lowerBound, group.count, devicePlacement)
+                        for i in 0..<group.count { await gate.produced(); progress(reported(starts[group.lowerBound + i])) }
+                    }
+                }
+                let batches = projected ? 0 : (group.count + batch - 1) / batch
                 let depth = Swift.min(engine.encodeDepth, batches)
                 func lanes(of b: Int) -> Int { Swift.min(batch, group.count - b * batch) }
                 // A batch's audio, read out of the streaming buffer before the
@@ -822,46 +1078,81 @@ final class Pipeline: @unchecked Sendable {
                     // dispatch from and a child task per batch would buy
                     // nothing but its own bookkeeping.
                     for b in 0..<batches {
+                        await Self.unwind(&turn)
+                        WebWhere.mark("encode \(b)/\(batches)")
                         try await encode(windows: audio(of: b), slot: 0,
                                          into: shared.base + b * batch * stride)
+                        WebWhere.mark("encoded \(b)/\(batches)")
+                        place(group.lowerBound + b * batch, lanes(of: b), engine.encodedOn(slot: 0))
                         for lane in 0..<lanes(of: b) {
                             await gate.produced()
                             progress(progressAt(b, lane))
                         }
                     }
                 } else {
-                    var landed = [Bool](repeating: false, count: batches)
+                    // Windows are handed out from a cursor, `batch` to a GPU slot and the engine's cpuBatch to a CPU
+                    // slot beside the GPU (cpuSlotsFrom): one window when the CPU has threads of its own, so it never
+                    // holds work the GPU would have finished first. Calls finish in any order; the decode is told of
+                    // their windows in order.
+                    var landed = [Bool](repeating: false, count: group.count)
                     var announced = 0
                     // Slots are lent out and handed back, not computed from the
-                    // batch index: batches finish in any order, so `b % depth`
-                    // would hand a slot to a second batch while the first was
+                    // call index: calls finish in any order, so `issued % depth`
+                    // would hand a slot to a second call while the first was
                     // still writing it.
-                    var free = Array(0..<depth)
-                    try await withThrowingTaskGroup(of: (batch: Int, slot: Int).self) { encodes in
+                    // GPU slots are lent first (popLast): a child task runs to its first await in the order it was
+                    // added, and a CPU slot's window can hold the thread until it is done.
+                    let cpuFrom = engine.cpuSlotsFrom.map { Swift.min($0, depth) } ?? depth
+                    var free = Array(cpuFrom..<depth) + Array(0..<cpuFrom).reversed()
+                    let split = engine.fixedSplit
+                    try await withThrowingTaskGroup(of: (low: Int, count: Int, slot: Int, on: String?).self) { encodes in
+                        var next = 0
                         var issued = 0
                         var running = 0
-                        while issued < batches || running > 0 {
-                            while running < depth, issued < batches, let slot = free.popLast() {
-                                let b = issued
-                                let windows = audio(of: b)
+                        while next < group.count || running > 0 {
+                            await Self.unwind(&turn)
+                            while running < depth, next < group.count {
+                                // A fixed split (the policy's cpuEvery) waits for a slot of the call's own kind.
+                                let slot: Int
+                                var take = batch
+                                if let s = split, depth > s.gpuSlots {
+                                    let cpu = issued % s.every == s.every - 1
+                                    guard let i = free.lastIndex(where: { cpu ? $0 >= s.gpuSlots : $0 < s.gpuSlots }) else { break }
+                                    slot = free.remove(at: i)
+                                } else if cpuFrom < depth {
+                                    if let i = free.lastIndex(where: { $0 < cpuFrom }) {
+                                        slot = free.remove(at: i)
+                                    } else if group.count - next > engine.cpuTail, let i = free.lastIndex(where: { $0 >= cpuFrom }) {
+                                        slot = free.remove(at: i)
+                                        take = Swift.max(1, engine.cpuBatch)
+                                    } else { break }
+                                } else {
+                                    guard let f = free.popLast() else { break }
+                                    slot = f
+                                }
+                                let low = next, count = Swift.min(take, group.count - next)
+                                let windows = (0..<count).map { lane in
+                                    let first = starts[group.lowerBound + low + lane]
+                                    return slice(first, Swift.min(first + c.nSamples, available))
+                                }
                                 let out = shared
                                 encodes.addTask { [self] in
                                     try await encode(windows: windows, slot: slot,
-                                                     into: out.base + b * batch * stride)
-                                    return (b, slot)
+                                                     into: out.base + low * stride)
+                                    return (low, count, slot, engine.encodedOn(slot: slot))
                                 }
+                                next += count
                                 issued += 1
                                 running += 1
                             }
                             guard let finished = try await encodes.next() else { break }
                             running -= 1
                             free.append(finished.slot)
-                            landed[finished.batch] = true
-                            while announced < batches, landed[announced] {
-                                for lane in 0..<lanes(of: announced) {
-                                    await gate.produced()
-                                    progress(progressAt(announced, lane))
-                                }
+                            place(group.lowerBound + finished.low, finished.count, finished.on)
+                            for w in finished.low..<(finished.low + finished.count) { landed[w] = true }
+                            while announced < group.count, landed[announced] {
+                                await gate.produced()
+                                progress(reported(starts[group.lowerBound + announced]))
                                 announced += 1
                             }
                         }
@@ -873,15 +1164,20 @@ final class Pipeline: @unchecked Sendable {
                 await decodeTask?.value
                 throw error
             }
+            StageClock.mark("mel and encoder (wall)")
             if let decodeTask {
                 await decodeTask.value
             } else {
                 // Not overlapping, so it runs here, once the encoder is done.
                 // `gate.wait` would be a deadlock rather than a wait.
+                WebWhere.mark("decode group")
                 await decodeGroup(projections: shared, valids: valids,
                                   count: count, into: decoded, awaitWindow: { _ in })
+                WebWhere.mark("decoded group")
             }
             if let error = decoded.error { throw error }
+            StageClock.mark("decode after the encoder")
+            }
 
             var tokens = decoded.tokens
             var emitFrames = decoded.frames
@@ -958,10 +1254,8 @@ final class Pipeline: @unchecked Sendable {
                 defer { retryProjections.deallocate() }
                 var retryValids = [Int](repeating: frames, count: refused.count)
                 var retryStarts = [Int](repeating: 0, count: refused.count)
+                var retryWindows: [ArraySlice<Float>] = []
                 do {
-                    let retryBatch = Swift.max(1, engine.encodeBatch)
-                    var pending: [ArraySlice<Float>] = []
-                    var pendingFirst = 0
                     for (slot, entry) in refused.enumerated() {
                         let windowStart = starts[entry.element]
                         // Where to run the window again. A window that produced
@@ -1004,21 +1298,39 @@ final class Pipeline: @unchecked Sendable {
                         // six of one file's twenty-one encoder calls). They keep
                         // to one call at a time on slot zero: there are rarely
                         // more than a handful, off the path a healthy file takes.
-                        if pending.isEmpty { pendingFirst = slot }
-                        pending.append(slice(low, shortened))
-                        let last = slot == refused.count - 1
-                        guard pending.count == retryBatch || last else { continue }
-                        try await encode(windows: pending, slot: 0,
-                                         into: retryProjections + pendingFirst * stride)
-                        pending.removeAll(keepingCapacity: true)
+                        retryWindows.append(slice(low, shortened))
                     }
                 }
                 var retryTokens = [[Int]](repeating: [], count: refused.count)
                 var retryFrames = [[Int]](repeating: [], count: refused.count)
                 var retryEnds = [[Int]](repeating: [], count: refused.count)
-                try await decode(projections: retryProjections, valids: retryValids,
-                                 ends: &retryEnds,
-                                 tokens: &retryTokens, frames: &retryFrames)
+                // On the device when the first pass ran there, else (or once it
+                // fails) encoded a batch at a time on slot zero and decoded.
+                var retried = false
+                if onDevice, let device = liveTranscriber,
+                   let r = await transcribeOnDevice(device, windows: retryWindows, cover: { buffer[$0] }, landed: { _ in }) {
+                    retryTokens = r.tokens; retryFrames = r.frames; retryEnds = r.ends
+                    retried = true
+                }
+                if !retried, deviceOnly { throw DeviceRequired() }
+                #if !os(WASI)
+                if !retried, !ownsEngine, let queue = windowQueue {
+                    let out = try await queue.transcribe(windows: retryWindows, valids: retryValids, booster: booster)
+                    retryTokens = out.tokens; retryFrames = out.frames; retryEnds = out.ends
+                    retried = true
+                }
+                #endif
+                if !retried {
+                    let retryBatch = Swift.max(1, engine.encodeBatch)
+                    for first in Swift.stride(from: 0, to: retryWindows.count, by: retryBatch) {
+                        let batch = Array(retryWindows[first..<Swift.min(retryWindows.count, first + retryBatch)])
+                        await Self.unwind(&turn)
+                        try await encode(windows: batch, slot: 0, into: retryProjections + first * stride)
+                    }
+                    try await decode(projections: retryProjections, valids: retryValids,
+                                     ends: &retryEnds,
+                                     tokens: &retryTokens, frames: &retryFrames)
+                }
                 for (slot, entry) in refused.enumerated() {
                     if tokens[entry.offset].isEmpty {
                         // Nothing to keep, so the rerun replaces it.
@@ -1039,6 +1351,20 @@ final class Pipeline: @unchecked Sendable {
                 }
             }
 
+            StageClock.mark("retries")
+            // Each window's timed words, then joined in order. One at a time: run side by side they took no less CPU,
+            // and on a GPU host with a CPU quota the extra threads cost the next run its share.
+            let buf = buffer, org = origin, avail = available, vocab = pieces
+            func timed(_ t: [Int], _ f: [Int], _ e: [Int], at low: Int, energies: FrameEnergies?) -> [Word] {
+                refineEnds(timedWords(tokens: t, frames: f, ends: e, pieces: vocab, secondsPerFrame: c.secondsPerFrame,
+                                      timeOffset: Double(low) / Double(c.sampleRate)),
+                           samples: buf[(low - org)..<(Swift.min(low + c.nSamples, avail) - org)],
+                           windowStart: Double(low) / Double(c.sampleRate), sampleRate: Double(c.sampleRate), energies: energies)
+            }
+            let producedAll = group.enumerated().map { i, w in
+                timed(tokens[i], emitFrames[i], emitEnds[i], at: starts[w], energies: i < energies.count ? energies[i] : nil)
+            }
+            StageClock.mark("timed words")
             for (i, w) in group.enumerated() {
                 // The window's position in the file is how much audio precedes
                 // it, not how many encoder frames do. Subsampling rounds up --
@@ -1049,17 +1375,7 @@ final class Pipeline: @unchecked Sendable {
                 // Every word the window produced is kept, including the part
                 // past the next boundary: consecutive windows overlap, and that
                 // tail is what lets the splice align them (see `spliceOverlap`).
-                let low = starts[w]
-                let high = Swift.min(low + c.nSamples, available)
-                let produced = refineEnds(
-                    timedWords(tokens: tokens[i], frames: emitFrames[i],
-                               ends: emitEnds[i],
-                               vocabulary: assets.vocabulary,
-                               secondsPerFrame: c.secondsPerFrame,
-                               timeOffset: Double(low) / Double(c.sampleRate)),
-                    samples: slice(low, high),
-                    windowStart: Double(low) / Double(c.sampleRate),
-                    sampleRate: Double(c.sampleRate))
+                let produced = producedAll[i]
                 func join(_ produced: [Word], at sample: Int) {
                     if words.isEmpty {
                         words = produced
@@ -1082,8 +1398,127 @@ final class Pipeline: @unchecked Sendable {
                 }
             }
             processed = group.upperBound
+            StageClock.mark("words and splice")
+            StageClock.lap(&lapT, "run: retries, words and splice")
         }
         words = clampMonotonic(words)
+        StageClock.dump()
         return (words.map(\.text).joined(separator: " "), words)
+    }
+}
+
+#if canImport(Dispatch) && !os(Android)
+/// VOZ_STAGES=1: wall time between the run's marks, and times added from other threads, logged at the end of a run.
+enum StageClock {
+    /// VOZ_STAGES=1: each run's stages, printed at its end (one transcription at a time). VOZ_STAGES=2: every run's
+    /// stages summed over the whole process, each run timing itself (laps), printed once at exit: for transcriptions
+    /// side by side.
+    static let mode = ProcessInfo.processInfo.environment["VOZ_STAGES"] ?? ""
+    static let on = mode == "1" || mode == "2" || mode == "3"
+    /// VOZ_STAGES=3: as 2, with the process's CPU time in place of the wall clock (one transcription at a time).
+    static let summed = mode == "2" || mode == "3"
+    static let cpu = mode == "3"
+    nonisolated(unsafe) private static var last = 0.0
+    nonisolated(unsafe) private static var sums: [(String, Double)] = []
+    nonisolated(unsafe) private static var runs = 0
+    private static let lock = NSLock()
+    static func now() -> Double {
+        // The process's CPU time where the C library has clock_gettime; Windows' hasn't, so VOZ_STAGES=3 times the wall
+        // clock there, as 2 does.
+        #if canImport(Glibc) || canImport(Musl) || canImport(Darwin)
+        if cpu { var t = timespec(); clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return Double(t.tv_sec) + Double(t.tv_nsec) * 1e-9 }
+        #endif
+        return Double(DispatchTime.now().uptimeNanoseconds) * 1e-9
+    }
+    /// VOZ_STAGES=2: the time since `t` under `name`, and `t` moves to now.
+    static func lap(_ t: inout Double, _ name: String) {
+        guard summed else { return }
+        let n = now()
+        add(name, seconds: n - t)
+        t = n
+    }
+    /// VOZ_STAGES=2: one more run; the first registers the report at exit.
+    static func ranOnce() {
+        guard summed else { return }
+        lock.lock(); defer { lock.unlock() }
+        if runs == 0 { atexit { StageClock.report() } }
+        runs += 1
+    }
+    static func report() {
+        lock.lock(); defer { lock.unlock() }
+        let line = sums.map { String(format: "%@ %.1fms (%.3fms a run)", $0.0, $0.1 * 1000, $0.1 * 1000 / Double(max(1, runs))) }
+            .joined(separator: "\n  ")
+        FileHandle.standardError.write("stages summed over \(runs) runs:\n  \(line)\n".data(using: .utf8)!)
+    }
+    /// The time since the previous mark under `name`; nil starts the run.
+    static func mark(_ name: String?) {
+        guard on, !summed else { return }
+        let t = now()
+        lock.lock(); defer { lock.unlock() }
+        if let name { add(name, t - last) } else { sums = [] }
+        last = t
+    }
+    static func add(_ name: String, _ s: Double, locked: Bool = true) {
+        if let i = sums.firstIndex(where: { $0.0 == name }) { sums[i].1 += s } else { sums.append((name, s)) }
+    }
+    static func add(_ name: String, seconds s: Double) {
+        guard on else { return }
+        lock.lock(); defer { lock.unlock() }
+        add(name, s)
+    }
+    static func dump() {
+        guard on, !summed else { return }
+        lock.lock(); defer { lock.unlock() }
+        let line = sums.map { String(format: "%@ %.1fms", $0.0, $0.1 * 1000) }.joined(separator: " | ")
+        FileHandle.standardError.write(("stages: " + line + "\nwindows by backend: " + WindowProof.take() + "\n").data(using: .utf8)!)
+    }
+}
+
+/// Which backend ran each window: counts per backend for the run, printed with the stages (VOZ_STAGES=1), and one line a
+/// batch on stderr with VOZ_WINDOW_LOG=1, so every GPU result carries its proof.
+enum WindowProof {
+    static let log = ProcessInfo.processInfo.environment["VOZ_WINDOW_LOG"] == "1"
+    nonisolated(unsafe) private static var counts: [(String, Int)] = []
+    private static let lock = NSLock()
+    static func note(_ windows: Int, _ backend: String) {
+        guard log || StageClock.on else { return }
+        lock.lock(); defer { lock.unlock() }
+        if let i = counts.firstIndex(where: { $0.0 == backend }) { counts[i].1 += windows } else { counts.append((backend, windows)) }
+        if log { FileHandle.standardError.write("windows: \(windows) on \(backend)\n".data(using: .utf8)!) }
+    }
+    /// The run's counts, cleared.
+    static func take() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let line = counts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        counts = []
+        return line
+    }
+}
+#else
+/// No stage timer where Foundation's locks and Dispatch's clock are missing (Android's FoundationEssentials, WASI).
+enum StageClock {
+    static let on = false
+    static let summed = false
+    static func now() -> Double { 0 }
+    static func lap(_ t: inout Double, _ name: String) {}
+    static func ranOnce() {}
+    static func mark(_ name: String?) {}
+    static func add(_ name: String, seconds s: Double) {}
+    static func dump() {}
+}
+enum WindowProof {
+    static func note(_ windows: Int, _ backend: String) {}
+}
+#endif
+
+
+/// WEB PROTOTYPE: the pipeline's last step and how many, for a page finding where a transcription stalls (antWhere).
+@_spi(VozWeb) public enum WebWhere {
+    nonisolated(unsafe) public static var last = ""
+    nonisolated(unsafe) public static var count = 0
+    @inline(__always) public static func mark(_ s: @autoclosure () -> String) {
+        #if os(WASI)
+        last = s(); count &+= 1
+        #endif
     }
 }

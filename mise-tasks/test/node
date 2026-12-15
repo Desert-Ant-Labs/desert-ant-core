@@ -28,22 +28,32 @@ esac
 npm_args=()
 [ "$(dal_host_os)" = windows ] && npm_args=(--script-shell=bash)
 
+# Native inference records its compute unit checks. Keep them out of the app cache that test:swift watches.
+if [ -z "${DAL_SELECTION_DIR:-}" ]; then
+    selection=$(mktemp -d)
+    trap 'rm -rf "$selection"' EXIT
+    DAL_SELECTION_DIR=$selection
+    if command -v cygpath > /dev/null; then DAL_SELECTION_DIR=$(cygpath -m "$selection"); fi
+    export DAL_SELECTION_DIR
+fi
+
 for model in $(dal_select "${usage_model:-all}" node); do
     dir="packages/$model-node"
-    # A pure package has no native or wasm core; its suite is self-contained.
+    # A pure package has no native core: its model runs in its wasm core, on
+    # Node too. With a stub core the suite skips and says so.
     if dal_node_pure "$model"; then
+        [ -d "$(dal_wasm_dist "$model")" ] || {
+            echo "error: $(dal_wasm_dist "$model") is missing; run 'mise run build:wasm $model' (or build:wasm-stub) first" >&2
+            exit 1
+        }
         echo "== $model (pure) =="
         ( cd "$dir" && npm test ${npm_args[@]+"${npm_args[@]}"} )
         continue
     fi
-    # A wasm-only package has no native core to test against; its suite runs the
-    # same core a browser does, so all it needs is dist.
+    # A wasm-only package has no native core to test against: it runs in the
+    # browser on @desert-ant-labs/ant-web, and its suite runs on fakes.
     if dal_node_wasm_only "$model"; then
-        [ -d "$dir/dist" ] || {
-            echo "error: $dir/dist is missing; run 'mise run build:wasm $model' first" >&2
-            exit 1
-        }
-        echo "== $model (wasm core) =="
+        echo "== $model (browser only) =="
         ( cd "$dir" && npm test ${npm_args[@]+"${npm_args[@]}"} )
         continue
     fi
@@ -51,10 +61,13 @@ for model in $(dal_select "${usage_model:-all}" node); do
         echo "error: $dir/native/$key is missing; run 'mise run build:node-native $model' first" >&2
         exit 1
     }
-    [ -d "$dir/dist" ] || {
-        echo "error: $dir/dist is missing; run 'mise run build:wasm $model' first" >&2
-        exit 1
-    }
+    # A package whose browser path is the Ant Kernels has no wasm dist of its own.
+    if grep -q '"./wasm"' "$dir/package.json"; then
+        [ -d "$dir/dist" ] || {
+            echo "error: $dir/dist is missing; run 'mise run build:wasm $model' first" >&2
+            exit 1
+        }
+    fi
     echo "== $model =="
     ( cd "$dir" && npm test ${npm_args[@]+"${npm_args[@]}"} )
 done

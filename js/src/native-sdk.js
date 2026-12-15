@@ -9,7 +9,7 @@
 //
 // Node-only (loadNative uses node:* + koffi).
 import { flushNative, loadNative } from "./native.js";
-import { registerFlush } from "./configure.js";
+import { registerFlush, registerRunHistory } from "./configure.js";
 import { readyModel } from "./sdk.js";
 
 const NATIVE_STARTED = Symbol.for("desert-ant-labs.native-started");
@@ -56,11 +56,12 @@ function bridgeHostIdentity() {
 export function createNativeSdk({ here, packageName, modelId, coreName }) {
   // The prebuilt native for this host lives in native/<platform>-<arch>/ next to
   // the package's node.js (built by `mise run build:node-native`): the self-contained
-  // model-specific Swift library plus the LiteRT runtime it links. The ABI is
+  // model-specific Swift library. The ABI is
   // the same for every model apart from the `<modelId>_create` constructor, so
   // no symbol is named here.
   const native = loadNative({ here, packageName, coreName, modelId });
   const { lib, callAsync, decodeResult, withCallGroup } = native;
+  const runHistory = { read: native.recentRuns, clear: native.clearRecentRuns };
 
   const isDownloaded = (handle) => lib.isDownloaded(handle) !== 0;
 
@@ -118,6 +119,7 @@ export function createNativeSdk({ here, packageName, modelId, coreName }) {
       globalThis[NATIVE_STARTED] = true;
       // Registered at the first load: a flush must not load the library of a package that has no model yet.
       registerFlush(core.flushLicenses);
+      registerRunHistory(runHistory);
       return readyModel({ core, packageName, handle, onProgress });
     },
   };

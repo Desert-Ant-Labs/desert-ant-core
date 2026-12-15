@@ -11,18 +11,25 @@ mise.local.toml
 # own scratch dir (dal_default_scratch), and `.build/` would not match a link.
 .build
 .build-wasm-pkg/
+.build-wasm-ant-relaxed/
+.build-wasm-ant-simd128/
+.build-wasm-cores/
 .build-wasi/
+.build-antpar/
 .build-browser/
 .build-host/
 .build-universal/
 .build-android/
 .build-androidtest/
 .build-floor/
-.build-mlx/
 .build-xet/
 .swiftpm/
 Package.resolved
-Vendor/
+# The wasm build's pins (Tools/web-gpu/build-web.sh): the browser cores ship the dependency versions they were tested with.
+!/Tools/web-gpu/Package.resolved
+# The runtimes Tools/dal.sh vendors at the root (Vendor/<runtime>/lib), anchored: a case-insensitive disk would
+# otherwise also ignore source folders named vendor (Sources/CAntGPU/vendor, packages/ant-web/src/vendor).
+/Vendor/
 
 # Provisioned toolchains and SDK locations
 .android-sdk/
@@ -63,8 +70,8 @@ packages/*/test/.model-cache/
 packages/*/src/main/jniLibs/
 packages/*/src/main/assets/
 packages/*/src/main/resources/
-# Tongue's jar resources are source, not build output: the bundled model is the
-# artifact itself, checked in like the copies in Sources/Tongue/Resources and
+# Tongue's AAR resources are source, not build output: the bundled model is the
+# artifact itself, checked in like the copies in Sources/Tongue/SDK/Resources and
 # packages/tongue-node/src.
 !packages/tongue-kotlin/src/main/resources/
 kotlin/src/main/jniLibs/

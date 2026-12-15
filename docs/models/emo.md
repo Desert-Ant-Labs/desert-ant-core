@@ -9,11 +9,11 @@ Multilingual on-device emoji suggestion.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows, Browser, Node |
 | **Languages** | 22 |
-| **Weights** | [v0.7.0](https://huggingface.co/desert-ant-labs/emo/tree/v0.7.0) |
+| **Weights** | [v0.8.0](https://huggingface.co/desert-ant-labs/emo/tree/v0.8.0) |
 | **Demo** | https://desertant.com/models/emo/ |
 <!-- model:end -->
 
-Type a word or a sentence and get the emoji that fits. Emo is tuned for to-dos, calendar entries, notes, and message drafts across **22 languages** (including CJK, Arabic, Thai, Hindi, and more). The model and tokenizer together are small (**5MB** on Apple via Core ML, **11MB** via LiteRT elsewhere) and runs in well under 2ms on device.
+Type a word or a sentence and get the emoji that fits. Emo is tuned for to-dos, calendar entries, notes, and message drafts across **22 languages** (including CJK, Arabic, Thai, Hindi, and more). The model and tokenizer together take about **11MB** to download.
  > `"Dentist appointment"` → 🦷 · `"réserver un vol pour Tokyo"` → ✈️ · `"犬の散歩"` → 🐕 · `"จองโรงแรม"` → 🏨
 
 <!-- model-install:start -->
@@ -22,7 +22,7 @@ Type a word or a sentence and get the emoji that fits. Emo is tuned for to-dos, 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "6.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
 ```
 
 Then add the `Emo` product to your target.
@@ -30,15 +30,14 @@ Then add the `Emo` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:6.1.0"))
+implementation(platform("ai.desertant:bom:7.0.0"))
 implementation("ai.desertant:emo")
 ```
 
 **JavaScript** ([requirements](../../README.md#javascript-and-typescript))
 
 ```bash
-npm i @desert-ant-labs/emo @litertjs/core   # browser
-npm i @desert-ant-labs/emo                  # Node, prebuilt native core
+npm i @desert-ant-labs/emo
 ```
 <!-- model-install:end -->
 
@@ -75,7 +74,7 @@ Emo(context).use { emo ->
 
 ### JavaScript
 
-The default import is the browser build. For inference in Node, import the `/native` subpath. The SDK ships `/native` prebuilt for linux-x64, linux-arm64 and darwin-arm64.
+The default import is the browser build, which runs on the Ant Kernels in WebAssembly. For inference in Node, import the `/native` subpath, which ships prebuilt for linux-x64, linux-arm64 and darwin-arm64.
 
 ```ts
 import { Emo } from "@desert-ant-labs/emo";           // browser
@@ -103,12 +102,9 @@ let offline = Emo(directory: myModelDirectory)   // uses the files as they are, 
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `emo.tflite` | LiteRT / TFLite (int8) | 10.2MB | Runs on Android, Linux, Windows, Node, and the web (downloaded on demand by the Kotlin and JavaScript SDKs) |
-| `emo.mlmodelc` | Compiled Core ML | 4.6MB | Ready to load on Apple platforms (used by the Swift SDK) |
+| `ant/emo.antk` | Ant Kernels (int8) | 10.3MB | The Swift SDK builds the Core ML model from this file. Android, Linux, Windows and native Node run it on the Ant Kernels |
 | `emo_tokenizer.bin` | Unigram tokenizer | 0.75MB | Tokenizer the runtime needs |
 | `emo_meta.json` | JSON | tiny | Emoji labels and runtime config |
-
-Older SDK versions load `Emo.mlmodelc` and `emo.safetensors`. Those files stay on Hugging Face in revisions `v0.6.0` and earlier.
 
 ## Inputs and outputs
 

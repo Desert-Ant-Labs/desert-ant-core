@@ -143,9 +143,10 @@ jobs:
           version: 2026.11.14
       # v7 is the newest floating major tag this action publishes (its later
       # releases ship no vN alias), and it already runs on node24.
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # uv only unpacks a wheel here; there is no uv.lock or
+          # There is no uv.lock or
           # requirements.txt to key a cache on, and asking for one warns
           # that it can never be invalidated.
           enable-cache: false
@@ -155,8 +156,11 @@ jobs:
             ~/.cache/desert-ant/toolchains
             ~/.swiftpm/swift-sdks
             ~/.config/swiftpm/swift-sdks
-            Vendor/litert
-          key: swift-android-6.4.1-ubuntu-22.04-api24-litert-2.3.2
+          key: swift-android-6.4.1-ubuntu-22.04-api24
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/antkernels
+          key: antkernels-android-${{ hashFiles('kernels.lock.json') }}
       # The pinned NDK, keyed and located from ANDROID_NDK_VERSION as in ci.yml.
       - name: Locate the pinned Android NDK
         id: ndk
@@ -221,9 +225,10 @@ jobs:
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
           version: 2026.11.14
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # uv only unpacks a wheel here; there is no uv.lock or
+          # There is no uv.lock or
           # requirements.txt to key a cache on, and asking for one warns
           # that it can never be invalidated.
           enable-cache: false
@@ -265,9 +270,10 @@ jobs:
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         with:
           version: 2026.11.14
+      # Left from LiteRT vendoring: no task uses uv now, so this step can go.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # uv only unpacks a wheel here; there is no uv.lock or
+          # There is no uv.lock or
           # requirements.txt to key a cache on, and asking for one warns
           # that it can never be invalidated.
           enable-cache: false
@@ -303,12 +309,14 @@ jobs:
       - run: mise run build:wasm
 
       # A pure package's `prepare` builds its dist from TypeScript at publish
-      # time, which needs the workspace devDependencies on the PATH.
+      # time, which needs the workspace devDependencies on the PATH. That build
+      # leaves dist/core alone, where build:wasm just staged its base core, and
+      # publish:npm refuses a package whose core is missing or a stub.
       - run: mise run npm-install
 
       - name: Link the packages to this repo
         if: needs.gate.outputs.target == 'github'
-        run: sed -i -E "s|Desert-Ant-Labs/[A-Za-z0-9_.-]+\.git|$GITHUB_REPOSITORY.git|" js/package.json packages/*-node/package.json
+        run: sed -i -E "s|Desert-Ant-Labs/[A-Za-z0-9_.-]+\.git|$GITHUB_REPOSITORY.git|" js/package.json packages/ant-web/package.json packages/*-node/package.json
 
       - name: Publish
         if: needs.gate.outputs.publish == 'true'

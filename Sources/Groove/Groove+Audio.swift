@@ -1,7 +1,7 @@
 import AudioIO
 import DesertAnt
-#if os(Android)
-// Do not import Foundation on Android: it pulls in the full ICU payload.
+#if os(Android) || os(WASI)
+// Do not import Foundation on Android or WASI: it pulls in the full ICU payload.
 import FoundationEssentials
 #else
 import Foundation

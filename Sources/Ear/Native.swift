@@ -33,6 +33,14 @@ public func androidCreateEar(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass
                   cacheRoot: cacheRoot, directory: directory)
 }
 
+@_cdecl("Java_ai_desertant_ear_EarNative_createWithComputeUnits")
+public func androidCreateEarWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(EarBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+}
+
 @_cdecl("Java_ai_desertant_ear_EarNative_destroy")
 public func androidDestroyEar(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
                                   _ handle: jlong) {

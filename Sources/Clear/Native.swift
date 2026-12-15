@@ -33,6 +33,14 @@ public func androidCreateClear(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jcla
                   cacheRoot: cacheRoot, directory: directory)
 }
 
+@_cdecl("Java_ai_desertant_clear_ClearNative_createWithComputeUnits")
+public func androidCreateClearWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(ClearBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+}
+
 @_cdecl("Java_ai_desertant_clear_ClearNative_destroy")
 public func androidDestroyClear(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
                                   _ handle: jlong) {

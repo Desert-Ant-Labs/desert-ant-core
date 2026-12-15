@@ -1,11 +1,12 @@
+import DesertAnt
 import Foundation
 import Testing
 @testable import Title
 
 /// Parsing the model's reply, which is the part that fails quietly.
 ///
-/// Generation needs a ~280 MB MLX folder and a GPU, so it is not tested here. `parse` is pure
-/// and is where a format drift shows up, so it is where the tests are. The design rule being
+/// Generation runs in AntTitleTests and TitleMetalTests. `parse` is pure and is where a format
+/// drift shows up, so it is where these tests are. The design rule being
 /// pinned: **a card model that drifts off format must degrade to a usable title rather than
 /// throw**, because the clip is still good and selection is what ships.
 @Suite struct TitleParsingTests {
@@ -117,5 +118,48 @@ import Testing
             return prompt.utf8.count
         }
         #expect(fitted == Titles.androidPrompt(String(text.prefix(1_000))))
+    }
+}
+
+/// Where Title's Ant Kernels file downloads: Apple on arm64, Intel Macs, Linux and Android on arm64 and x86_64, and
+/// Windows on x86_64, the targets its loader opens the file on. It is Title's only file: no platform has a default to fall back to.
+@Suite struct TitleDistributionTests {
+    @Test func everyTitleTargetDownloadsTheAntKernelsFile() {
+        let d = TitleModel.distribution
+        #expect(TitleModel.antKernelsTargets == [.appleArm64, .appleX86_64, .linuxArm64, .linuxX86_64, .androidArm64,
+                                                 .androidX86_64, .windowsX86_64])
+        for target: AntKernelsTargets in [.appleArm64, .appleX86_64, .linuxArm64, .linuxX86_64, .androidArm64, .androidX86_64,
+                                          .windowsX86_64] {
+            #expect(d.preferredRuntime(on: target) == .antKernels)
+        }
+        #expect(d.preferredRuntime(on: .windowsArm64) != .antKernels)
+        #expect(d.runtimeFiles == [.antKernels: [TitleModel.antKernels]])
+        #expect(TitleModel.files.isEmpty)
+        for platform in ModelPlatform.allCases { #expect(TitleModel.artifact(for: platform) == TitleModel.antKernels) }
+    }
+
+    /// Where this build is one of Title's targets, the download is the Ant Kernels' file and nothing stands in for it,
+    /// Core AI's OS versions included.
+    @Test func thisBuildDownloadsTheAntKernelsFile() {
+        let d = TitleModel.distribution
+        if TitleModel.antKernelsTargets.includesCurrent {
+            #expect(d.currentRuntime == .antKernels)
+            #expect(d.currentFiles == [TitleModel.antKernels])
+            #expect(!d.hasFallback)
+        } else {
+            #expect(d.currentFiles == nil)
+        }
+        #if (os(macOS) || os(iOS) || os(tvOS) || os(visionOS)) && arch(arm64)
+        #expect(AntKernelsTargets.current == .appleArm64)
+        #elseif os(macOS) && arch(x86_64)
+        #expect(AntKernelsTargets.current == .appleX86_64)
+        #expect(d.currentFiles == [TitleModel.antKernels])
+        #endif
+    }
+
+    /// Title asks for no OS above the package's own: the Metal decoder checks for macOS 15 and iOS 18 when it loads, and
+    /// the CPU kernels write the titles below them.
+    @Test func titleNeedsNoOSAboveThePackageFloor() {
+        #expect(TitleModel.osFloor == .packageFloor)
     }
 }

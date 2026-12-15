@@ -26,31 +26,33 @@ export interface VozTimings {
 }
 
 export interface VozLoadOptions {
-  /** An ONNX Runtime module to use instead of the default.
-   *
-   *  In a browser there is a default: install `onnxruntime-web` alongside this
-   *  package and it is imported on demand. Under Node there is not, because the
-   *  runtime there is a native addon that cannot be bundled, so pass
-   *  `onnxruntime-node`. */
-  ort?: any;
-  /** Serve the bundle yourself instead of from Hugging Face. Must end in "/". */
+  /** Serve the files yourself instead of from Hugging Face. Must end in "/".
+   *  Each file is checked against the sha256 the package pins either way. */
   modelBaseUrl?: string;
-  /** A different revision of the bundle on Hugging Face. */
-  revision?: string;
-  /** Override the WebNN detection. WebNN runs the decode step on the Neural
-   *  Engine where the browser has it. */
-  webnn?: boolean;
-  /** Where onnxruntime-web's own .wasm files are served from. */
-  wasmDir?: string;
-  /** Fraction in [0, 1] as the bundle downloads. */
+  /** Fraction in [0, 1] as the files download. */
   onProgress?: (fraction: number) => void;
-  /** Cache the downloaded bundle (Cache API in the browser, disk in Node).
+  /** Keep the files in the origin's private storage for the next load.
    *  Default true. */
   cache?: boolean;
-  /** Where the graphs run. "auto" (the default) takes WebGPU when the adapter
-   *  can compile this encoder's f16 shaders and the CPU when it cannot, which
-   *  is what a machine with no GPU looks like. */
-  ep?: "auto" | "webgpu" | "wasm";
+  /** A download that goes this many seconds without a byte fails with a
+   *  "network" error. Default 30. */
+  stallSeconds?: number;
+  /** The downloads together fail with a "network" error past this many
+   *  seconds. Default 1800; Infinity for no limit. */
+  fetchSeconds?: number;
+  /** The encoder on WebGPU where a window there matches the CPU kernels bit
+   *  for bit and beats them, measured once per device and kept for the page
+   *  (default true). false keeps the CPU kernels; "force" keeps the GPU. */
+  gpu?: boolean | "force";
+  /** Kernel threads, on a cross-origin isolated page. Default: the device's
+   *  measured best. Without isolation the model runs on one thread. */
+  threads?: number;
+  /** Hold the weights once: less memory, a little slower. Default: on for
+   *  phones and tablets. */
+  lowMemory?: boolean;
+  /** Where @desert-ant-labs/ant-web's directory is served, for an app whose
+   *  bundler moves the package's files. */
+  assetsUrl?: string;
 }
 
 export interface VozTranscribeOptions {
@@ -58,85 +60,54 @@ export interface VozTranscribeOptions {
   onProgress?: (fraction: number) => void;
   /** The rate of `Float32Array` samples, when it is not 16 kHz. */
   sampleRate?: number;
-  /** On a server: the end-user device this call serves. Licensing counts one license a month for each. */
+  /** The end-user device this call serves. Licensing counts one license a month for each. */
   deviceId?: string | (() => string);
 }
 
 /**
  * What `transcribe` accepts.
  *
- * A `File`, a `Blob`, or (under Node) a path is read in pieces, so memory does
- * not grow with the length of the recording. Samples are taken as they are.
+ * A `File` or `Blob` is read in pieces, so memory does not grow with the
+ * length of the recording. Samples are taken as they are.
  */
 export type VozAudio =
   | Blob
-  | string
   | Float32Array
   | { samples: Float32Array | ArrayLike<number>; sampleRate?: number }
   | ArrayBuffer
   | Uint8Array;
 
+/** Where the model runs, as the runtime settled it at load. */
+export interface VozInfo {
+  /** "relaxed" or "simd128": the WebAssembly build this browser runs. */
+  build: string;
+  threads: number;
+  /** Whether the encoder runs on WebGPU, and why it does or doesn't. */
+  gpu: boolean;
+  gpuReason?: string | null;
+  /** "gpu", "split" (the GPU and the CPU kernels both encode) or "cpu". */
+  gpuMode?: "gpu" | "split" | "cpu";
+  [key: string]: unknown;
+}
+
 export declare class Voz {
-  /** Fetch the bundle, compile it, and load the core. Hold the instance and
-   *  reuse it: it carries three compiled graphs and about 1.2 GB of memory. */
+  /** Fetch the model's files, check them, and load the model in a Web Worker.
+   *  Hold the instance and reuse it: it carries about 1.2 GB of memory.
+   *  Rejects with an `AntError` whose `code` is "unsupported" where the
+   *  browser can't run it (no WebAssembly SIMD, no module workers) and in Node. */
   static load(options?: VozLoadOptions): Promise<Voz>;
   /** Transcribe audio, with a start and an end on every word. */
   transcribe(input: VozAudio, options?: VozTranscribeOptions): Promise<VozResult>;
   /** Wait for the license requests in flight, and send the device licenses that wait for their batch. */
   flushLicenses(): Promise<boolean>;
-  /** Per-model call counts and wall time for the last transcription. */
+  /** Windows encoded and milliseconds per stage (mel, encoder, decode, gpu)
+   *  for the last transcription. */
   readonly timings: VozTimings;
+  /** Where the model runs. */
+  readonly info: VozInfo;
+  /** Stop the worker and free the model. */
+  dispose(): void;
 }
 
 /** The rate the model's frontend takes. Anything else is resampled. */
 export declare const SAMPLE_RATE: number;
-
-/** What this model is, as the core reports it from `Sources/Voz/Catalog.swift`.
- *  `files` is what a `modelBaseUrl` has to serve. */
-export interface VozModelInfo {
-  id: string;
-  sdkVersion: string;
-  repo: string;
-  revision: string;
-  files: string[];
-}
-
-/** A transcript as the core returns it, before the package adds
- *  `realtimeFactor`. */
-export interface VozTranscript {
-  text: string;
-  words: VozWord[];
-  duration: number;
-  processingTime: number;
-}
-
-/**
- * Voz's WebAssembly core: its own surface, not the shared model-agnostic one
- * (`WasmCore` in @desert-ant-labs/core), because this model runs three graphs
- * and returns a transcript rather than one `run` over FFI payloads.
- *
- * Declared here so `mise run check:types` can assert it is identical to what
- * BridgeJS generates from `Sources/Voz/Web/Bridge.swift`: a Swift signature
- * that changed without this changing fails that check. Internal to the package
- * - callers use `Voz` above - but exported because the check has to name it.
- */
-export interface ModelCore {
-  modelInfo(): VozModelInfo;
-  transcribeStream(
-    seconds: number, totalSamples: number,
-    pull: (arg0: number) => any | null,
-    onProgress: (arg0: number) => void,
-    deviceId: string | null,
-  ): Promise<VozTranscript>;
-  load(
-    meta: Uint8Array, vocab: Uint8Array, embedding: Uint8Array,
-    lanes: number, batch: number, fused: boolean,
-  ): Promise<boolean>;
-  isLoaded(): boolean;
-  configure(apiKey: string): void;
-  flushLicenses(): Promise<boolean>;
-  configureDeviceIdSecret(secret: string | null): void;
-  transcribe(
-    samples: Float32Array, onProgress: (arg0: number) => void, deviceId: string | null,
-  ): Promise<VozTranscript>;
-}

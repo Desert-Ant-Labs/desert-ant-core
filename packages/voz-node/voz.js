@@ -1,20 +1,24 @@
 // Voz's public JavaScript API, shared by every entry point.
 //
-// The core is the same `Pipeline` the Swift SDK runs, compiled to WebAssembly:
-// windowing, the boundary search, the lane-batched decode and the splice. What
-// this file adds is the part a browser owns - fetching the bundle, compiling
-// three graphs, choosing an execution provider - and the audio conversions a
-// caller should not have to do by hand.
+// The model runs on the Ant Kernels in the browser, through @desert-ant-labs/ant-web: the same `Pipeline` the Swift SDK
+// runs (windowing, the boundary search, the decode and the splice), compiled to WebAssembly with the kernels, in a Web
+// Worker, with the encoder on WebGPU where that is faster. What this file adds is the SDK's shape around it: the
+// options and results every Desert Ant package takes, licensing through DesertAnt.configure, and the audio conversions
+// a caller should not have to do by hand, files read in pieces so memory does not grow with the recording.
 //
-// `platform` is the `#platform` seam: instantiating the core, caching bundle
-// files, and decoding audio all differ between a browser and Node, and nothing
-// else here does.
-import { loadVoz, hasWebNN, registerCore, registerFlush, flushCores } from "@desert-ant-labs/core";
-import { hubBaseUrl, PACKAGE_NAME, SAMPLE_RATE } from "./codec.js";
+// `platform` is the `#platform` seam: the runtime, file reads and audio decoding differ between a browser and Node,
+// and nothing else here does.
+import { registerCore, flushCores } from "@desert-ant-labs/core";
+import { SAMPLE_RATE } from "./codec.js";
 import { mediaSource, wavSource } from "./stream.js";
 
 /** Resample with linear interpolation, which is what the frontend's own
  *  portable path uses. Only reached when a caller's rate is not 16 kHz. */
+/// The download limits the caller set, and no key for one it didn't: the runtime's own default applies then.
+function setLimits(limits) {
+  return Object.fromEntries(Object.entries(limits).filter(([, v]) => v !== undefined));
+}
+
 function resample(samples, from, to) {
   if (from === to) return samples;
   const ratio = from / to;
@@ -32,100 +36,61 @@ function resample(samples, from, to) {
 const coreFreed = new FinalizationRegistry((removers) => removers.forEach((remove) => remove?.()));
 
 export function makeVoz(platform) {
+  let configured = false;
+
   /**
-   * An on-device recogniser. One instance holds three compiled graphs and about
-   * 1.2 GB of memory, 349 MB of it weights, so load it once and reuse it; a transcription
-   * holds the instance for its whole run and concurrent calls queue.
+   * An on-device recogniser. One instance holds the model in a Web Worker,
+   * 388 MB of weights and about 1.2 GB in all, so load it once and reuse it; a
+   * transcription holds the instance for its whole run and concurrent calls
+   * queue.
    */
   return class Voz {
-    #core;
-    #host;
+    #model;
+    #timings = { calls: {}, millis: {} };
 
-    constructor(core, host) {
-      this.#core = core;
-      this.#host = host;
+    constructor(model) {
+      this.#model = model;
     }
 
     /**
-     * Fetch the bundle, compile it, and load the core.
-     *
-     * In a browser nothing is required: install onnxruntime-web alongside this
-     * package and the platform seam imports it on demand, the same way the
-     * LiteRT models get their runtime.
+     * Fetch the model's files, check each against its pinned sha256, and load
+     * it. Nothing is required: the files come from Hugging Face at the revision
+     * this package pins and are kept in the browser's private storage.
      *
      *     const voz = await Voz.load();
      *
-     * Under Node you pass it, because the runtime there is a native addon and
-     * a package that imports one cannot be bundled for a server:
-     *
-     *     import * as ort from "onnxruntime-node";
-     *     const voz = await Voz.load({ ort });
-     *
      * @param {object} [o]
-     * @param {any} [o.ort] an ONNX Runtime module, instead of the default
-     * @param {string} [o.modelBaseUrl] serve the bundle yourself; ends in "/"
-     * @param {string} [o.revision] a different Hub revision of the bundle
-     * @param {boolean} [o.webnn] override the WebNN detection
-     * @param {string} [o.wasmDir] where onnxruntime-web's own .wasm files live
+     * @param {string} [o.modelBaseUrl] serve the files yourself; ends in "/"
      * @param {(fraction: number) => void} [o.onProgress] download progress
-     * @param {boolean} [o.cache] cache the downloaded bundle (default true)
-     * @param {"auto"|"webgpu"|"wasm"} [o.ep] where the graphs run. "auto"
-     *   (default) takes WebGPU when the adapter can compile this encoder's f16
-     *   shaders and the CPU when it cannot, which is what a machine with no GPU
-     *   looks like: it exposes a software adapter that fails to compile rather
-     *   than running slowly, so there is no fallback to discover at run time.
+     * @param {boolean} [o.cache] keep the files for the next load (default true)
+     * @param {number} [o.stallSeconds] fail a download that goes this long
+     *   without a byte (default 30)
+     * @param {number} [o.fetchSeconds] fail the downloads past this many
+     *   seconds in all (default 1800; Infinity for no limit)
+     * @param {boolean | "force"} [o.gpu] the encoder on WebGPU where a window
+     *   there matches the CPU kernels bit for bit and beats them, measured once
+     *   per device and kept for the page (default true); false keeps the CPU
+     *   kernels, "force" the GPU
+     * @param {number} [o.threads] kernel threads, on a cross-origin isolated
+     *   page (default: the device's measured best)
+     * @param {boolean} [o.lowMemory] hold the weights once (default on phones)
      */
-    static async load({
-      ort: supplied, modelBaseUrl, revision, webnn = hasWebNN(), wasmDir,
-      onProgress, cache = true, ep = "auto",
-    } = {}) {
-      const core = await platform.setupCore();
-      const removers = [];
-      if (typeof core.exports.configure === "function") {
-        const exports = new WeakRef(core.exports);
-        removers.push(registerCore(({ apiKey, deviceIdSecret }) => {
-          exports.deref()?.configure(apiKey);
-          exports.deref()?.configureDeviceIdSecret?.(deviceIdSecret ?? null);
-        }));
+    static async load({ modelBaseUrl, onProgress, cache = true, stallSeconds, fetchSeconds, gpu = true, threads, lowMemory, assetsUrl, ...rest } = {}) {
+      if ("ort" in rest || "ep" in rest || "webnn" in rest || "wasmDir" in rest) {
+        throw new TypeError(
+          "voz: ort, ep, webnn and wasmDir are gone: Voz runs on the Ant Kernels, with the encoder on WebGPU where "
+          + "that is faster. Pass gpu: false to keep it on the CPU.");
       }
-      if (!core.flush) {
-        const held = new WeakRef(core.exports);
-        core.flush = async () => (await held.deref()?.flushLicenses?.()) ?? true;
-        removers.push(registerFlush(core.flush));
+      if (modelBaseUrl != null && (typeof modelBaseUrl !== "string" || !modelBaseUrl.endsWith("/"))) {
+        throw new Error(`voz: modelBaseUrl must end in "/", got ${modelBaseUrl}`);
       }
-      coreFreed.register(core.exports, removers);
-      const info = core.exports.modelInfo();
-      const asked = modelBaseUrl ?? hubBaseUrl(info, revision ?? info.revision);
-      if (!asked.endsWith("/")) {
-        throw new Error(`voz: modelBaseUrl must end in "/", got ${asked}`);
+      const ant = await platform.ant();
+      if (!configured) {
+        configured = true;
+        registerCore((settings) => ant.configure(settings));
       }
-      // Resolved against the page, because serving the bundle from your own
-      // origin means writing a path ("/models/voz/"), and every file fetch
-      // below goes through `new URL(name, baseUrl)`, which rejects a relative
-      // base.
-      const baseUrl = /^[a-z][a-z0-9+.-]*:/i.test(asked)
-        ? asked
-        : new URL(asked, platform.pageUrl()).toString();
-
-      const loaded = await loadVoz({
-        baseUrl,
-        ort: supplied ?? (await platform.defaultRuntime(PACKAGE_NAME)),
-        ep: ep === "auto" ? await platform.bestProvider() : ep,
-        wasmDir: wasmDir ?? (await platform.defaultOrtWasmDir()),
-        webnn,
-        // 409 MB over the wire: a reload that re-downloads
-        // it is not something a consumer should have to build themselves.
-        fetchFile: await platform.makeFetchFile({
-          info, revision: revision ?? info.revision, cache, onProgress,
-        }),
-      });
-
-      const meta = loaded.meta;
-      await core.exports.load(
-        loaded.metaBytes, loaded.vocab, loaded.embedding,
-        meta.decode_lanes, meta.encode_batch, meta.fused_frontend === true,
-      );
-      return new Voz(core, loaded.host);
+      const model = await ant.Voz.load({ modelBaseUrl, onProgress, cache, ...setLimits({ stallSeconds, fetchSeconds }), gpu, threads, lowMemory, assetsUrl });
+      return new Voz(model);
     }
 
     /**
@@ -133,25 +98,22 @@ export function makeVoz(platform) {
      *
      * Takes whatever a caller has: mono 16 kHz `Float32Array` samples (no
      * conversion), `{ samples, sampleRate }` at any rate, or the bytes of an
-     * encoded file (`ArrayBuffer`, `Uint8Array`, `Blob`, `File`), which the
-     * browser decodes with Web Audio and Node with the portable WAV codec.
+     * encoded file (`ArrayBuffer`, `Uint8Array`, `Blob`, `File`). A `Blob` or
+     * `File` is read in pieces as the model works through it.
      *
      * On a server, `deviceId` (a string or a zero-arg function returning one)
      * names the end-user device for the call; licensing counts one license a
      * month for each.
-     *
-     * @returns {Promise<{ text: string, words: Array<{ text: string, start: number, end: number }>,
-     *   duration: number, processingTime: number, realtimeFactor: number }>}
      */
     async transcribe(input, { onProgress, sampleRate, deviceId: device } = {}) {
       const deviceId = typeof device === "function" ? device() : device;
       if (deviceId != null && typeof deviceId !== "string") {
         throw new TypeError("voz: deviceId must be a string, or a function that returns one");
       }
-      this.#host.resetTimings();
+      const options = { onProgress, deviceId };
 
       // Anything file-shaped is read in pieces, so memory does not grow with
-      // its length: the core asks for the next chunk when it needs one and
+      // its length: the model asks for the next chunk when it needs one and
       // frees what is behind the window it is transcribing. WAV is framed
       // simply enough to slice directly; every other container is demuxed and
       // decoded by mediabunny, also a chunk at a time.
@@ -159,45 +121,56 @@ export function makeVoz(platform) {
       if (blob) {
         const streamed = (await wavSource(blob)) ?? (await mediaSource(blob));
         if (streamed) {
-          const result = await this.#core.exports.transcribeStream(
-            streamed.seconds, streamed.totalSamples,
-            (count) => streamed.pull(count),
-            onProgress ?? (() => {}), deviceId ?? null);
-          return this.#finish(result);
+          const { seconds, totalSamples, pull } = streamed;
+          return this.#finish(await this.#model.transcribe({ stream: { seconds, totalSamples, pull } }, options));
         }
       }
 
       const samples = await this.#samples(input, sampleRate);
       if (!samples.length) throw new Error("voz: no samples to transcribe");
-      const result = await this.#core.exports.transcribe(
-        samples, onProgress ?? (() => {}), deviceId ?? null);
-      return this.#finish(result);
+      return this.#finish(await this.#model.transcribe(samples, options));
     }
 
-    /// Seconds of audio per second of wall clock, as the Swift result reports
-    /// it, so a caller does not divide two fields to get the number everything
-    /// else in this project quotes.
-    #finish(result) {
+    /// The SDK's result: text, words, duration, processing time and the realtime factor.
+    #finish(r) {
+      const s = r.stages ?? {};
+      this.#timings = {
+        calls: { windows: s.windows ?? 0, cpuWindows: s.cpuWindows ?? 0 },
+        millis: Object.fromEntries(["mel", "encoder", "decode", "gpu"].map((k) => [k, Math.round((s[k] ?? 0) * 1000)])),
+      };
       return {
-        ...result,
-        realtimeFactor: result.processingTime > 0
-          ? result.duration / result.processingTime : 0,
+        text: r.text,
+        words: r.words,
+        duration: r.duration,
+        processingTime: r.processingTime,
+        realtimeFactor: r.processingTime > 0 ? r.duration / r.processingTime : 0,
       };
     }
 
     /**
      * Wait for the license requests in flight, and send the device licenses
-     * that wait for their batch, so a short-lived process does not exit before
+     * that wait for their batch, so a short-lived page does not close before
      * they finish.
      */
     async flushLicenses() {
-      return flushCores(this.#core.flush ?? (async () => true));
+      return flushCores(() => this.#model.flushLicenses());
     }
 
-    /** Per-model call counts and wall time for the last transcription. Useful
-     *  for attributing a slow run to the encoder or the decode step. */
+    /** Windows encoded and milliseconds per stage for the last transcription:
+     *  useful for attributing a slow run to the mel, the encoder or the decode. */
     get timings() {
-      return this.#host.timings;
+      return this.#timings;
+    }
+
+    /** Where the model runs: the build, the threads, and whether the encoder
+     *  is on the GPU and why not. */
+    get info() {
+      return this.#model.info;
+    }
+
+    /** Stop the worker and free the model. The instance is unusable afterwards. */
+    dispose() {
+      this.#model.dispose();
     }
 
     /** Coerce whatever the caller passed into mono 16 kHz samples. */
@@ -224,9 +197,11 @@ export function makeVoz(platform) {
   };
 }
 
+// The browser's decoder detaches the buffer it decodes, so the caller's bytes
+// go in as a copy: an app that transcribes an ArrayBuffer can keep using it.
 async function toBytes(input) {
-  if (input instanceof Uint8Array) return input;
-  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (input instanceof Uint8Array) return input.slice();
+  if (input instanceof ArrayBuffer) return new Uint8Array(input.slice(0));
   if (typeof Blob !== "undefined" && input instanceof Blob) {
     return new Uint8Array(await input.arrayBuffer());
   }

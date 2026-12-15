@@ -1,51 +1,51 @@
 // Voz's case for the browser inference harness (js/test/browser/run.mjs).
 //
 // `run` executes inside headless Chromium against the real browser entry: the
-// Swift -> WebAssembly core plus ONNX Runtime Web on the bundle downloaded from
-// the Hub, exactly as a consumer's first page load does. It must return
-// something structured-cloneable, since the harness reads it back out of the
-// page. `check` then runs in Node.
+// Ant Kernels' WebAssembly core in @desert-ant-labs/ant-web's worker, on the
+// files downloaded from the Hub, exactly as a consumer's first page load does.
+// It must return something structured-cloneable, since the harness reads it
+// back out of the page. `check` then runs in Node.
 //
 // The fixture is six seconds of a LibriVox recording (public domain), decoded
 // from WAV bytes by the same path a consumer's `File` takes. See its README for
 // why it starts where it does.
 
-/** Resolved into the page's import map from this package's dependencies.
- *  Declared, not imported, because the package imports the runtime itself: the
- *  page still has to be able to resolve the bare specifier it asks for. */
-export const imports = ["onnxruntime-web/webgpu"];
+// No checksLicense here: each outage run pays a 388 MB load, and the license
+// client is core plumbing the redact case already proves.
 
-// No checksLicense here, a deliberate hole: voz is the one onnxruntime-web
-// case, but each outage run pays a full session compile (~20 s), and the
-// license client is core plumbing the redact case already proves. If a second
-// wasm-only model lands with a cheaper load, move the flag there.
+/** The demuxer the package imports on demand for a file WAV framing can't slice. */
+export const imports = ["mediabunny"];
 
 export async function run({ Voz }, { caseDir }) {
   const audio = await (await fetch(`${caseDir}/fixtures/speech.wav`)).arrayBuffer();
 
-  // WebGPU where the adapter can actually run this encoder, the CPU where it
-  // cannot. The shaders need `shader-f16`, and a machine with no GPU exposes a
-  // software adapter without it, which fails to compile the session rather
-  // than running it slowly - so a CI runner has to be told, not left to find
-  // out. Everything above the provider is identical either way, which is what
-  // this case is here to check.
-  const adapter = await navigator.gpu?.requestAdapter();
-  const ep = adapter?.features?.has("shader-f16") ? "webgpu" : "wasm";
-
-  // No runtime passed: this is the browser path a consumer writes.
-  const voz = await Voz.load({ ep });
+  // No options: this is the browser path a consumer writes. A runner with no
+  // GPU (CI) runs the encoder on the CPU kernels, and `info` says why.
+  const voz = await Voz.load();
   const result = await voz.transcribe(audio);
-  return {
+  // The same audio as a File, which streams in pieces rather than decoding whole.
+  const streamed = await voz.transcribe(new File([audio], "speech.wav", { type: "audio/wav" }));
+  const out = {
     text: result.text,
+    streamedText: streamed.text,
     duration: result.duration,
     realtimeFactor: result.realtimeFactor,
     // The point of the typed surface: words cross as objects, not a byte blob.
     words: result.words.slice(0, 8),
     wordCount: result.words.length,
     last: result.words[result.words.length - 1] ?? null,
-    encoderCalls: voz.timings.calls.encoder,
-    ep,
+    windows: voz.timings.calls.windows,
+    build: voz.info.build,
+    gpu: voz.info.gpu,
+    gpuMode: voz.info.gpuMode ?? null,
+    gpuReason: voz.info.gpuReason ?? null,
+    gpuAdapter: voz.info.gpuAdapter ?? null,
+    // Voz runs only on the Ant Kernels in the browser: LiteRT.js is never the fallback. A fetch of LiteRT.js's
+    // WebAssembly or a .tflite would mean inference off the Ant Kernels.
+    litert: performance.getEntriesByType("resource").map((e) => e.name).filter((u) => /\.tflite(\?|$)|litert.*\.wasm(\?|$)/i.test(u)),
   };
+  voz.dispose();
+  return out;
 }
 
 export function check(result) {
@@ -83,7 +83,27 @@ export function check(result) {
   if (!(result.last && result.last.start > 0.5)) {
     throw new Error("the last word has no plausible time; timestamps did not cross");
   }
-  if (!(result.encoderCalls > 0)) throw new Error("the encoder was never called");
-  if (!["webgpu", "wasm"].includes(result.ep)) throw new Error(`odd provider ${result.ep}`);
+  if (!(result.windows > 0)) throw new Error("the encoder was never called");
+  if (!["relaxed", "simd128"].includes(result.build)) throw new Error(`odd build ${result.build}`);
+  if (result.streamedText !== result.text) {
+    throw new Error(`the streamed file transcribed differently: "${result.streamedText}" against "${result.text}"`);
+  }
   if (!(result.realtimeFactor > 0)) throw new Error("no realtime factor reported");
+  if (result.litert.length) throw new Error(`the page fetched LiteRT's runtime or a .tflite: ${result.litert.join(", ")}`);
+  if (!result.gpu && typeof result.gpuReason !== "string") throw new Error("the CPU kernels encoded and nothing says why");
+  // DAL_BROWSER_SOFTWARE=1 gives Chromium only a software adapter (or none): the encoder must stay on the Ant
+  // Kernels' CPU path, never build on SwiftShader, and transcribe the same.
+  if (process.env.DAL_BROWSER_SOFTWARE === "1") {
+    if (result.gpu) throw new Error(`the encoder ran on a software adapter (${result.gpuAdapter})`);
+    if (!/software one|no WebGPU adapter|has no WebGPU/.test(result.gpuReason)) {
+      throw new Error(`expected the CPU kernels for want of a real GPU, got "${result.gpuReason}"`);
+    }
+  }
+  // DAL_BROWSER_REQUIRE_GPU=1 is for a host with a real GPU (in a Chromium that exposes it: DAL_BROWSER_CHANNEL):
+  // the encoder must reach that GPU and its probe, whichever way the probe then chose.
+  if (process.env.DAL_BROWSER_REQUIRE_GPU === "1") {
+    if (!result.gpuAdapter || !result.gpuMode || /software one|no WebGPU|did not start/.test(result.gpuReason ?? "")) {
+      throw new Error(`expected the GPU encoder on this host's GPU, got ${result.gpuMode} on ${result.gpuAdapter}: ${result.gpuReason}`);
+    }
+  }
 }

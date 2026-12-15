@@ -19,7 +19,7 @@ import kotlin.math.sin
 
 /**
  * Instrumented tests for the Android binding, exercising the real on-device path
- * via JNI: the LiteRT runtime, the DSP front end, and the static-stdlib runtime.
+ * via JNI: the Ant Kernels, the DSP front end, and the static-stdlib runtime.
  * The AAR ships no model, so the suite downloads the pinned revision into the
  * app cache once and reuses it.
  */
@@ -92,8 +92,8 @@ class ClearTest {
     }
 
     /**
-     * Parity against the Apple reference: what says LiteRT on this device runs
-     * the same pipeline. The asset is a committed copy of
+     * Parity against the Apple reference: what says the Ant Kernels on this
+     * device run the same pipeline. The asset is a committed copy of
      * Tests/Fixtures/clear-parity.json; ClearTests guards them against drift.
      */
     @Test fun matchesTheCrossPlatformReference() = runTest {
@@ -137,14 +137,14 @@ class ClearTest {
             val rms = kotlin.math.sqrt(acc / size)
             worst = maxOf(worst, kotlin.math.abs(rms - expected.getDouble(b)) / scale)
         }
-        // Core ML and LiteRT do not agree bit for bit; 5% of full scale is loose
+        // Core ML and the Ant Kernels do not agree bit for bit; 5% of full scale is loose
         // enough for a different runtime and tight enough to catch a wrong pipeline.
         // Reported even on success: the margin, not just the breach.
         val lufsDelta = r.measuredLufs!! - golden.getDouble("measuredLUFS")
         println("PARITY envelope=$worst lufs=$lufsDelta")
         // The envelope is printed, not asserted: the reference was produced on
-        // Apple and arm64 LiteRT sits 0.395 from it, far past what the other
-        // runtimes show (0.064 on Linux). Asserting it needs a golden per
+        // Apple, and arm64 LiteRT sat 0.395 from it, far past what the other
+        // runtimes showed (0.064 on Linux). Asserting it needs a golden per
         // runtime. Loudness, which every runtime does agree on, is asserted.
 
         assertEquals(golden.getDouble("measuredLUFS"), r.measuredLufs!!, 1.5)

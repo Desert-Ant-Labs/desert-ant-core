@@ -21,15 +21,19 @@ public struct WasmModel {
     let binding: any ModelBinding.Type
     let selfHosted: ([String: [UInt8]], any InferenceSession) throws -> any BoundModel
     let selfHostedVariant: ((String, [String: [UInt8]], any InferenceSession) throws -> any BoundModel)?
+    /// Whether `createSelfHosted` opens one `antWebSession` on the registered file before calling `selfHosted`.
+    /// Multi-file or multi-function models (Eye, Face, Who) set this false and open each registered file themselves.
+    let opensAntSession: Bool
 
     /// - Parameters:
     ///   - declaration: the model's catalog entry; supplies the id and the
     ///     identity every session is licensed under.
     ///   - binding: the model's `ModelBinding`, as used by the C ABI.
     ///   - sidecars: what a `modelBaseUrl` serves beside the artifact, when it is
-    ///     more than the catalog's web files (Eye also runs Face's detector). A
-    ///     `.tflite` sidecar is compiled by the host under its file name, the rest
-    ///     cross into wasm.
+    ///     more than the catalog's web files (Eye also runs Face's detector). The
+    ///     files cross into wasm.
+    ///   - opensAntSession: set false when the model opens several registered `.antk`
+    ///     files or named functions itself.
     ///   - selfHosted: build the model from the sidecar files the host fetched
     ///     (keyed by their catalog file names) and a session backed by the host's
     ///     already-compiled model.
@@ -38,16 +42,26 @@ public struct WasmModel {
         _ declaration: Model.Type,
         binding: any ModelBinding.Type,
         sidecars: [String]? = nil,
+        opensAntSession: Bool = true,
         selfHosted: @escaping ([String: [UInt8]], any InferenceSession) throws -> any BoundModel,
         selfHostedVariant: ((String, [String: [UInt8]], any InferenceSession) throws -> any BoundModel)? = nil
     ) {
         self.id = Model.id
         self.sdk = Model.sdkInfo
+        // A core on the Ant Kernels runs in ant-web, which fetches its file itself; any other runs in the browser only
+        // where the catalog has web files.
+        #if DAL_WASM_ANT
+        let browser = true
+        #else
+        let browser = Model.files[.web] != nil
+        #endif
         self.declaration = Declaration(
             id: Model.id, sdkVersion: Model.sdkVersion,
             artifact: Model.artifact(for: .web),
-            sidecars: sidecars ?? Model.files[.web]?.filter { $0 != Model.artifact(for: .web) } ?? [])
+            sidecars: sidecars ?? Model.files[.web]?.filter { $0 != Model.artifact(for: .web) } ?? [],
+            browser: browser)
         self.binding = binding
+        self.opensAntSession = opensAntSession
         self.selfHosted = selfHosted
         self.selfHostedVariant = selfHostedVariant
     }
@@ -60,6 +74,8 @@ struct Declaration {
     let sdkVersion: String
     let artifact: String
     let sidecars: [String]
+    /// Whether the model has a browser path: the Ant Kernels in ant-web, or web files in its catalog.
+    let browser: Bool
 }
 
 extension ModelHost {
@@ -139,7 +155,24 @@ public final class ModelHost {
         let namespace = files.removeValue(forKey: Self.namespaceKey).map { String(decoding: $0, as: UTF8.self) } ?? ""
         do {
             let instance = try JSInferenceSession.$namespace.withValue(namespace) { () throws -> any BoundModel in
+                // WEB PROTOTYPE: an Ant Kernels file among the files runs on the kernels in this module
+                // instead of the host's runtime.
+                #if DAL_WASM_ANT
+                let session: any InferenceSession
+                // Licensed as the session factory's are: a license check as it loads and one per run.
+                if !model.opensAntSession {
+                    session = try inferenceSession(sdk: model.sdk)
+                } else if let name = antWebFile {
+                    session = licensed(try antWebSession(registered: name), sdk: model.sdk)
+                } else if let (name, ant) = files.first(where: { $0.key.hasSuffix(".antk") }) {
+                    files.removeValue(forKey: name)
+                    session = licensed(try antWebSession(name: name, bytes: ant), sdk: model.sdk)
+                } else {
+                    session = try inferenceSession(sdk: model.sdk)
+                }
+                #else
                 let session = try inferenceSession(sdk: model.sdk)
+                #endif
                 if let variant {
                     guard let make = model.selfHostedVariant else { throw failure("no variant \(variant)") }
                     return try make(variant, files, session)
@@ -156,7 +189,7 @@ public final class ModelHost {
     static let namespaceKey = ".dal-namespace"
 
     /// The prefix of the model names an instance compiles itself (`createSession*`): the host frees every model under
-    /// it when the page disposes the instance. Mirrored by `handleNamespace` in `js/src/litert.js`.
+    /// it when the page disposes the instance.
     static func namespace(_ handle: Int) -> String { "h\(handle)/" }
 
     // MARK: using

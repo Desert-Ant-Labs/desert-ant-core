@@ -79,6 +79,10 @@ public enum WhoError: MessageError, Sendable {
     case invalidModel(String)
     case invalidAudio(String)
     case predictionFailed(String)
+    /// This device can't run Who: the Ant Kernels didn't load its files or failed their self-test, and nothing stands in.
+    case unsupported(String)
+    /// The model file is newer than this SDK reads: update the SDK.
+    case needsNewerSDK(String)
 
     public var message: String {
         switch self {
@@ -86,6 +90,8 @@ public enum WhoError: MessageError, Sendable {
         case .invalidModel(let detail): "Invalid Who model: \(detail)."
         case .invalidAudio(let detail): "Invalid audio: \(detail)."
         case .predictionFailed(let detail): "On-device speaker labeling failed: \(detail)."
+        case .unsupported(let detail): "Who can't run on this device: \(detail)."
+        case .needsNewerSDK(let detail): detail
         }
     }
 }
@@ -105,25 +111,46 @@ public enum WhoError: MessageError, Sendable {
 ///
 /// Create one and reuse it. Construction starts no download; the model loads on
 /// the first ``diarize(samples:sampleRate:)`` or ``download(progress:)``.
-/// `directory` is where the model lives: used offline if it already holds the
-/// model, else downloaded into it. With no `directory` a managed cache is used.
+/// Pass a `directory` to use local model files offline or download them there.
+/// Otherwise the SDK uses its own cache. On Apple platforms, use a writable
+/// folder so the SDK can save the Core ML programs.
 public final class Who: @unchecked Sendable {
     private let model: LoadedModel<Model>
-    /// Which published precision this instance runs.
+    /// The requested weight precision.
     public let variant: ModelVariant
 
     public convenience init(directory: String? = nil, variant: ModelVariant = .default,
-                            computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+                            computeUnits: ComputeUnits? = nil) {
         self.init(directory: directory, cacheRoot: nil, variant: variant, computeUnits: computeUnits)
     }
 
-    /// Binding entry point that also supplies the platform base cache root. The
-    /// graphs run whole on the Neural Engine, hence the `computeUnits` default.
+    /// Binding entry point that also supplies the platform base cache root.
+    /// On Apple platforms, Who uses `.cpuAndNPU` when you omit `computeUnits` or
+    /// pass `.all`. If any graph fails to open, Who retries the group on the CPU.
     public init(directory: String?, cacheRoot: String?, variant: ModelVariant = .default,
-                computeUnits: ComputeUnits = .cpuAndNeuralEngine) {
+                computeUnits: ComputeUnits? = nil) {
         self.variant = variant
-        model = LoadedModel(variant.distribution, directory: directory, cacheRoot: cacheRoot) {
-            try await Model(assets: .who(files: $0, variant: variant, computeUnits: computeUnits))
+        model = Self.loaded(variant.distribution, directory: directory, cacheRoot: cacheRoot, variant: variant,
+                            computeUnits: computeUnits)
+    }
+
+    /// The same over an explicit distribution.
+    init(distribution: ModelDistribution, directory: String?, cacheRoot: String?, variant: ModelVariant,
+         computeUnits: ComputeUnits?) {
+        self.variant = variant
+        model = Self.loaded(distribution, directory: directory, cacheRoot: cacheRoot, variant: variant, computeUnits: computeUnits)
+    }
+
+    /// `distribution`'s files, loaded at first use. A pinned file with other bytes (``WhoModel/sha256``) throws
+    /// ``WhoModel/refusal(_:)`` before anything opens it.
+    private static func loaded(_ distribution: ModelDistribution, directory: String?, cacheRoot: String?, variant: ModelVariant,
+                               computeUnits: ComputeUnits?) -> LoadedModel<Model> {
+        guard variant.isAvailable(on: .current) else {
+            let error = WhoError.invalidModel("Who requires int8 weights. Use Who() or specify .int8")
+            return LoadedModel(resolve: { throw error }, isAvailable: { false }) { _, _ in throw error }
+        }
+        return LoadedModel(distribution, directory: directory, cacheRoot: cacheRoot, refusal: WhoModel.refusal) { files, _ in
+            try await Model(assets: .who(files: files, variant: variant, computeUnits: computeUnits))
         }
     }
 

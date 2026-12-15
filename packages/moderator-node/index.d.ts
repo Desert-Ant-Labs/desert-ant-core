@@ -56,16 +56,27 @@ export interface AnalyzeOptions extends CallOptions {
 }
 
 /**
- * How the model is loaded, from `@desert-ant-labs/core`: `directory` (Node) or
- * `modelBaseUrl` (browser) adopt self-hosted files, `onProgress` reports the
- * download, and the `litert*` / `accelerator` options tune the browser runtime.
+ * How the model is loaded: `directory` (Node) or `modelBaseUrl` (browser, ending
+ * in "/") adopt self-hosted files, and `onProgress` reports the download. In the
+ * browser, `threads` sets the kernel threads on a cross-origin isolated page,
+ * `lowMemory` holds the weights once, and `assetsUrl` is where the runtime's own
+ * files are served when a bundler moves them.
  */
-export type LoadOptions = ModelLoadOptions;
+export type LoadOptions = Pick<ModelLoadOptions, "directory" | "modelBaseUrl" | "cacheRoot" | "onProgress"> & {
+  cache?: boolean;
+  /** Fail a browser download that goes this many seconds without a byte. Default 30. */
+  stallSeconds?: number;
+  /** Fail the browser downloads past this many seconds in all. Default 1800; Infinity for no limit. */
+  fetchSeconds?: number;
+  threads?: number;
+  lowMemory?: boolean;
+  assetsUrl?: string;
+};
 
 /**
  * On-device NSFW image detection for JavaScript. The default
- * `@desert-ant-labs/moderator` import is the browser WebAssembly + LiteRT.js
- * build and is safe to import during server-side rendering; for server-side
+ * `@desert-ant-labs/moderator` import runs in the browser on the Ant Kernels
+ * and is safe to import during server-side rendering; for server-side
  * inference in Node import `@desert-ant-labs/moderator/native` from
  * server-only code. Both expose this same API.
  *

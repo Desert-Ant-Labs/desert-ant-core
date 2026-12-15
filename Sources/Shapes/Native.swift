@@ -33,6 +33,14 @@ public func androidCreateShapes(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jcl
                   cacheRoot: cacheRoot, directory: directory)
 }
 
+@_cdecl("Java_ai_desertant_shapes_ShapesNative_createWithComputeUnits")
+public func androidCreateShapesWithComputeUnits(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
+        _ modelId: jbyteArray?, _ cacheRoot: jbyteArray?,
+        _ directory: jbyteArray?, _ computeUnits: jint) -> jlong {
+    androidCreate(ShapesBinding.self, env: env, cls: cls, modelId: modelId,
+                  cacheRoot: cacheRoot, directory: directory, computeUnits: computeUnits)
+}
+
 @_cdecl("Java_ai_desertant_shapes_ShapesNative_destroy")
 public func androidDestroyShapes(_ env: UnsafeMutablePointer<JNIEnv?>, _ cls: jclass?,
                                  _ handle: jlong) {

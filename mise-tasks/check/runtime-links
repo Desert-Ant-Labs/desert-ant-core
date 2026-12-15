@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#MISE description="Prove no binary of the Swift build links LiteRT or ONNX Runtime"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+
+# The SDK runs on the Ant Kernels off Apple platforms and ships neither LiteRT
+# nor ONNX Runtime. This reads the dynamic section of every binary `mise run build:swift` and
+# `test:swift` left (Linux: readelf; Windows: dumpbin), so a link that comes
+# back fails here instead of in an app that ships without the library.
+# Usage: mise run check:runtime-links [<build dir>...]; default .build-host.
+dirs=("$@")
+[ ${#dirs[@]} -gt 0 ] || dirs=(.build-host)
+pattern='libLiteRt|LiteRt\.dll|onnxruntime'
+checked=0
+bad=0
+case "$(uname -s)" in
+    Linux)
+        while IFS= read -r f; do
+            head -c 4 "$f" 2> /dev/null | grep -q $'\x7fELF' || continue
+            checked=$((checked + 1))
+            if needed=$(readelf -d "$f" 2> /dev/null | grep NEEDED | grep -E "$pattern"); then
+                echo "error: $f links $needed" >&2
+                bad=$((bad + 1))
+            fi
+        done < <(find "${dirs[@]}" -maxdepth 4 -type f \( -name '*.so' -o -name '*.xctest' -o -perm -u+x \) \
+            \( -path '*/release/*' -o -path '*/debug/*' -o -path '*/Products/*' \) 2> /dev/null)
+        ;;
+    MINGW* | MSYS* | CYGWIN*)
+        while IFS= read -r f; do
+            checked=$((checked + 1))
+            if deps=$(dumpbin -nologo -dependents "$f" | grep -iE "$pattern"); then
+                echo "error: $f depends on $deps" >&2
+                bad=$((bad + 1))
+            fi
+        # Products/ is Swift Build's layout, <triple>/debug and release SwiftPM's native one.
+        done < <(find "${dirs[@]}" \( -path '*/Products/*' -o -path '*/debug/*' -o -path '*/release/*' \) \
+            \( -name '*.exe' -o -name '*.dll' \) -type f 2> /dev/null)
+        ;;
+    *) echo "check:runtime-links reads Linux and Windows binaries; nothing to do on $(uname -s)"; exit 0 ;;
+esac
+[ "$checked" -gt 0 ] || { echo "error: no binaries under ${dirs[*]}; build first" >&2; exit 1; }
+[ "$bad" -eq 0 ] || exit 1
+echo "$checked binaries, none links LiteRT or ONNX Runtime"

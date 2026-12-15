@@ -15,7 +15,6 @@ dal_require_swift_packages
 # Uses a static Swift stdlib, so the whole runtime is linked into a
 # dead-stripped, model-specific library instead of shipping the ~10 MB dynamic
 # runtime closure. The NDK C++ runtime is linked statically for the same reason.
-# ai.desertant:core owns LiteRT. Title packages its separate LiteRT-LM runtime.
 #
 # SWIFT_ANDROID_STATIC_BUILD drops JavaScriptKit from the manifest: its
 # swift-syntax macros build for the host and conflict with the -resource-dir that
@@ -136,10 +135,6 @@ sdkroot=".build-android/swift-sdks"
 rm -rf "$sdkroot" && mkdir -p "$sdkroot"
 ln -sfn "$bundle" "$sdkroot/$(basename "$bundle")"
 
-# LiteRT android libs, used only while linking each ABI (see dal_vendor_litert_android).
-dal_vendor_litert_android
-litert_version="${DAL_LITERT_ANDROID_VERSION:-2.3.2}"
-
 # Strip tool: llvm-strip/llvm-objcopy from PATH or the Swift toolchain bin, else
 # the NDK's. Both handle Android ELF from any host.
 strip_bin="" strip_mode=""
@@ -157,42 +152,11 @@ if [ -z "$strip_bin" ]; then
 fi
 
 for model in $(dal_select "${usage_model:-all}" kotlin); do
-    # A pure-Kotlin module (no AndroidManifest.xml) is a plain JVM jar: no JNI
-    # library to cross-compile.
-    if [ ! -f "packages/$model-kotlin/src/main/AndroidManifest.xml" ]; then
-        echo "== $model is pure Kotlin, no natives =="
-        continue
-    fi
     product=$(dal_product "$model")
     jni_libs="packages/$model-kotlin/src/main/jniLibs"
     # Start empty, or a library left by an earlier build for another ABI would
     # be packaged beside this one, built from older sources.
     rm -rf "$jni_libs"
-
-    title_flags=()
-    if [ "$model" = title ]; then
-        lmlib="$PWD/Vendor/litert-lm/0.19.1"
-        lmlib_sha=1d430d80eaf536f696a4922270ba55eb3d112189ac198c3066d487a45e3b4d4c
-        lmlib_archive="$lmlib/litert_lm_c_api-1.0.0.zip"
-        if [ ! -f "$lmlib_archive" ]; then
-            mkdir -p "$lmlib"
-            download=$(mktemp "$lmlib/download.XXXXXXXX")
-            if ! curl -fSL --retry 3 -o "$download" \
-                "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.19.1/litert_lm_c_api-1.0.0.zip" \
-                || ! printf '%s  %s\n' "$lmlib_sha" "$download" | shasum -a 256 -c >/dev/null; then
-                rm -f "$download"
-                exit 1
-            fi
-            mv "$download" "$lmlib_archive"
-        fi
-        printf '%s  %s\n' "$lmlib_sha" "$lmlib_archive" | shasum -a 256 -c >/dev/null
-        unzip -qo "$lmlib_archive" 'include/*' -d "$lmlib"
-        title_flags=(-Xcc "-I$lmlib/include")
-
-        notices="packages/title-kotlin/build/litertLmNotices"
-        mkdir -p "$notices"
-        unzip -qo "$lmlib_archive" LICENSE 'licenses/*' -d "$notices"
-    fi
 
     for pair in $abi_pairs; do
         abi=${pair%:*} arch=${pair#*:}
@@ -235,22 +199,25 @@ for model in $(dal_select "${usage_model:-all}" kotlin); do
         # --no-undefined turns a missing runtime symbol into a link error here
         # instead of an UnsatisfiedLinkError on a user's phone.
         # Android APS2 packing works from API 23; RELR would raise our floor.
+        jobs=()
+        swift_jobs=$(dal_swift_jobs) || exit 1
+        [ -z "$swift_jobs" ] || jobs=(-j "$swift_jobs")
         report_dir="$PWD/.build-android/reports/$model/$abi"
         mkdir -p "$report_dir"
         # Ask this build's toolchain, so a retained older layout cannot win.
-        bin_path=$(swift_snapshot swift build --scratch-path .build-android -c release \
+        dal_vendor_antkernels "android-$abi"
+        bin_path=$(DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release \
             --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
             --static-swift-stdlib --show-bin-path)
         built="$bin_path/lib${product}Android.so"
         # SwiftPM does not track the map sidecar. Removing a missing map's
         # product forces the linker to regenerate it after a cache restore.
         if [ ! -s "$report_dir/link.map" ]; then rm -f "$built"; fi
-        swift_snapshot swift build --scratch-path .build-android -c release \
+        DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release ${jobs[@]+"${jobs[@]}"} \
             --product "${product}Android" \
             --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
             --static-swift-stdlib -Xlinker --pack-dyn-relocs=android \
-            -Xlinker "-LVendor/litert/lib/android-$arch" -Xlinker "-L$cxx_dir" \
-            ${title_flags[@]+"${title_flags[@]}"} \
+            -Xlinker "-L$cxx_dir" \
             ${extra_libs[@]+"${extra_libs[@]}"} -Xlinker --no-undefined \
             -Xlinker "-Map=$report_dir/link.map"
         rm -rf "$cxx_dir"
@@ -259,11 +226,6 @@ for model in $(dal_select "${usage_model:-all}" kotlin); do
         mkdir -p "$dest"
         [ -f "$built" ] || { echo "error: $built was not built" >&2; exit 1; }
         cp "$built" "$dest/"
-        if [ "$model" = title ]; then
-            lm_arch="$arch"
-            [ "$arch" != aarch64 ] || lm_arch=arm64
-            unzip -p "$lmlib_archive" "lib/android_$lm_arch/liblitert-lm.so" > "$dest/liblitert-lm.so"
-        fi
 
         so="$dest/lib${product}Android.so"
         case "$strip_mode" in
@@ -272,11 +234,12 @@ for model in $(dal_select "${usage_model:-all}" kotlin); do
             *) echo "warning: no LLVM strip tool found; shipping an unstripped library" >&2 ;;
         esac
         python3 Tools/android/native_size.py "$report_dir" "$so" \
-            --swift "$snapshot" --ndk "$ndk_version" --api "$api" --litert "$litert_version"
+            --swift "$snapshot" --ndk "$ndk_version" --api "$api" --litert none
     done
 
     # The AAR ships no model: it downloads the pinned revision on first use.
     # Remove anything an older build staged into the AAR's classpath resources.
-    rm -rf "packages/$model-kotlin/src/main/resources"
+    # Tongue is the exception: its 2 MB of weights are tracked files there.
+    [ "$model" = tongue ] || rm -rf "packages/$model-kotlin/src/main/resources"
     du -sh "$jni_libs"
 done

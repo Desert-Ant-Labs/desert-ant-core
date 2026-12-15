@@ -1,6 +1,8 @@
 package ai.desertant.core
 
-/** Loads the one shared LiteRT runtime and any number of model-specific JNI libraries. */
+/**
+ * Loads model-specific JNI libraries and verifies their SDK version matches `ai.desertant:core`.
+ */
 object NativeLibraries {
     private val verified = mutableSetOf<String>()
 
@@ -35,7 +37,6 @@ object NativeLibraries {
     @Synchronized
     internal fun loadVersionedModel(library: String, coreVersion: String, nativeVersion: () -> ByteArray?) {
         if (library in verified) return
-        if (verified.isEmpty()) System.loadLibrary("LiteRt")
         System.loadLibrary(library)
         val version = try {
             nativeVersion()?.decodeToString()
