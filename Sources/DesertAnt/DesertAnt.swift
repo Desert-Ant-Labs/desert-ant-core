@@ -3,15 +3,18 @@
 // surface so adding a capability does not mean editing every SDK's manifest.
 // Optional capabilities such as AudioIO and AudioDSP stay separate and are
 // dependencies only of models that use them.
+//
+// Two layers. `DesertAntBase` is what every model loads: licensing, the API
+// key, the install and device ids, logging, and the cross-language harness.
+// This module adds the layer for models that fetch files and run on an
+// inference runtime.
 
-// Text + data primitives.
+// The base core.
+@_exported import DesertAntBase
+
+// Text primitives.
 @_exported import Regex
-@_exported import JSON
 @_exported import TextNormalization
-
-// Environment, HTTP, and licensing.
-@_exported import PlatformSupport
-@_exported import Usage
 
 // Models: the catalog's declarations, the verified store behind them (models
 // are downloaded on demand, never bundled as package resources), and the
@@ -19,9 +22,3 @@
 @_exported import ModelCatalog
 @_exported import ModelStore
 @_exported import Inference
-
-// Cross-language bindings: the length-prefixed FFI buffer and the Android JNI
-// harness (empty off the platforms that use it). What a model implements to be
-// reachable from another language comes with ModelCatalog.
-@_exported import FFIBuffer
-@_exported import HostBridge

@@ -1,10 +1,10 @@
 {
   "name": "@desert-ant-labs/tongue",
-  "version": "6.1.0",
+  "version": "7.0.0",
   "desertant": {
     "pure": true
   },
-  "description": "On-device language identification for short text, across 84 languages. Pure JavaScript: no wasm, no inference runtime.",
+  "description": "On-device language identification for short text, across 84 languages. The same model runs in the browser and in Node, with no inference runtime to install.",
   "author": "Gabriel Bueno <gabesuit@gmail.com>",
   "type": "module",
   "main": "./dist/index.js",
@@ -18,6 +18,7 @@
     "./model/tongue_meta.json": "./dist/tongue_meta.json",
     "./dist/tongue_int8.bin": "./dist/tongue_int8.bin",
     "./dist/tongue_meta.json": "./dist/tongue_meta.json",
+    "./wasm": "./dist/core/TongueWeb.wasm",
     "./package.json": "./package.json"
   },
   "files": [
@@ -27,7 +28,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "build": "tsc && cp src/tongue_int8.bin src/tongue_meta.json dist/",
+    "build": "node -e \"const fs=require('fs');for(const f of fs.existsSync('dist')?fs.readdirSync('dist'):[])if(f!=='core')fs.rmSync('dist/'+f,{recursive:true,force:true})\" && tsc && cp src/tongue_int8.bin src/tongue_meta.json dist/",
     "test": "npm run build && rm -rf node_modules/.cache/tongue-test && DAL_LICENSE_ENDPOINT=http://127.0.0.1:9/api/v1 DAL_STATE_DIR=node_modules/.cache/tongue-test node --test --test-concurrency=1 test/*.test.js",
     "test:browser": "npm run build && node test/browser/run.mjs",
     "prepare": "npm run build"
@@ -55,6 +56,10 @@
   "sideEffects": false,
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.3.0",
+    "@desert-ant-labs/core": "^7.0.0"
   },
   "devDependencies": {
     "@types/node": "^22",

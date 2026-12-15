@@ -1,12 +1,13 @@
 import Regex
+import TextNormalization
 
 // The pinned input normalizer, ported from the Python reference in
 // src/tongue_training/normalize.py. That module is a frozen specification, not
 // an implementation detail: this file must reproduce its output exactly, or the
 // model sees different features here than it was trained on. The contract is
 // docs/normalizer.md plus normalize_vectors.json (generated in the reference
-// repo's golden/ and copied into each port's test resources), replayed by
-// TongueTests. Change one and you change all of them, in the same commit.
+// repo's golden/), replayed by TongueTests, and by the JavaScript and Android
+// suites through this code. Change one and you change both, in the same commit.
 //
 // Porting hazards this file is deliberate about:
 //
@@ -31,11 +32,12 @@ public enum Normalizer {
     // Compiling these once matters: rebuilding five per call would dominate a
     // detection that costs tens of microseconds.
     // Every class is spelled out. `\w`, `\d`, `\s` and `\S` are engine-defined and
-    // the three engines behind this spec disagree: ICU's `\w` includes combining
+    // the three engines `Regex` runs on disagree (Foundation's ICU, java.util.regex
+    // on Android, JavaScript's on the web): ICU's `\w` includes combining
     // marks (so `#नमस्ते` would vanish here while surviving elsewhere),
     // java.util.regex's are ASCII-only without UNICODE_CHARACTER_CLASS, and
     // JavaScript's `\s` omits U+0085 but adds U+FEFF. Python's are the spec, so
-    // they are written out and the same three strings appear in all three ports.
+    // they are written out, and every engine gets the same strings.
     //
     //   \w  ->  [\p{L}\p{N}_]   verified equal to Python's `\w` over all 0x110000
     //   \d  ->  \p{Nd}          verified equal to Python's `\d` (650 scalars)

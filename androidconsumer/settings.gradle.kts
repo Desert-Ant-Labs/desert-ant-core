@@ -16,13 +16,13 @@ pluginManagement {
     // AGP is the SDK build's, from the shared catalog (build.gradle.kts here);
     // only Kotlin varies between the two runs. The app has no Kotlin plugin of
     // its own (AGP 9 compiles Kotlin itself), so this one plugin picks the
-    // compiler for both modules.
+    // compiler for every module.
     plugins {
         id("org.jetbrains.kotlin.jvm") version kotlin
     }
 }
 
-// The jvm module compiles on JDK 17, Tongue's stated JVM floor.
+// Gradle downloads the JDK a toolchain spec asks for, as the root build does.
 plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
@@ -52,4 +52,3 @@ rootProject.name = "desert-ant-android-consumer"
 
 include("app")
 include("handshake")
-include("jvm")

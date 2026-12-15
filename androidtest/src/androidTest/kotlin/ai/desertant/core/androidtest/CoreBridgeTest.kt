@@ -178,20 +178,19 @@ class CoreBridgeTest {
         DesertAntNative.licenseRecordUnlock()
     }
 
-    // Tongue reaches SharedPreferences by reflection, keeps the install id where the core's models keep theirs, and asks with it.
+    // Tongue asks through its own native library, keeps the install id where every model keeps it, and asks with it.
     @Test
     fun tongueKeepsItsInstallIdInTheSharedStoreAndAsksWithIt() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val store = context.getSharedPreferences("desert-ant", Context.MODE_PRIVATE)
-        // No core model is loaded in this process, so only Tongue can write the id.
+        // No model is loaded with a Context in this process, so only this load can write the id.
         assertNull(HostBridge.preferences)
-        // An id or a Tongue license from an earlier run would leave nothing to write or to ask.
+        // An id or a license from an earlier run would leave nothing to write or to ask.
         val cleared = store.edit().remove(INSTALL_ID_KEY)
-        store.all.keys.filter { it.startsWith("ai.desertant.tongue.license.") }.forEach { cleared.remove(it) }
+        store.all.keys.filter { it.startsWith("ai.desertant.license.") }.forEach { cleared.remove(it) }
         assertTrue(cleared.commit())
         val endpointBefore = Os.getenv("DAL_LICENSE_ENDPOINT")
         ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
-            // The core is in this app, so Tongue first waits 10 seconds for the core's id.
             server.soTimeout = 20_000
             try {
                 // Set here too, so a run without the runner's argument never asks the license server.
@@ -202,13 +201,17 @@ class CoreBridgeTest {
                     server,
                     "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: ${refusal.length}\r\nConnection: close\r\n\r\n$refusal",
                 )
-                Tongue.bundled(context)
+                val tongue = Tongue.bundled(context)
                 serving.join(25_000)
+                // The request leaves before the answer is stored, and the flush waits for both.
+                tongue.flushLicenses()
                 val installId = store.getString(INSTALL_ID_KEY, null)
                 assertFalse("request seen: $request", installId.isNullOrEmpty())
                 assertEquals("request seen: $request", "POST /api/v1/license HTTP/1.1", request.getOrNull(1))
                 assertTrue("request seen: $request", "\"installId\":\"$installId\"" in request.last())
                 assertTrue("request seen: $request", "\"model\":\"tongue\"" in request.last())
+                assertEquals(context.packageName, HostBridge.applicationId)
+                assertEquals("de", tongue.detect("kann ich das haben").language)
             } finally {
                 if (endpointBefore == null) Os.unsetenv("DAL_LICENSE_ENDPOINT") else Os.setenv("DAL_LICENSE_ENDPOINT", endpointBefore, true)
             }

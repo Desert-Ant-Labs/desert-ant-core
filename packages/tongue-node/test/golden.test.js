@@ -1,17 +1,18 @@
 // The golden vectors are the cross-platform contract. The Python reference and
-// the Swift, Kotlin and JavaScript ports all replay the same files; if any drifts,
-// the model sees different features on that platform and the implementations
+// the Swift core replay the same files, here through the wasm build of that core; if it drifts,
+// the model sees different features than it was trained on and the two
 // disagree silently. This exists so drift fails loudly instead.
 //
 // Regenerate with `python scripts/gen_golden.py` in the training repo, in the same
 // commit as any change to the normalizer, hasher or router spec.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-import { Tongue, normalize, route, fnv1a, buckets, MAX_CHARACTERS } from "../dist/index.js";
+import { Tongue } from "../dist/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // A run outside `npm test` must not reach the license server either.
@@ -19,49 +20,43 @@ process.env.DAL_LICENSE_ENDPOINT ||= "http://127.0.0.1:9/api/v1";
 process.env.DAL_STATE_DIR ||= join(here, "..", "node_modules", ".cache", "tongue-test");
 const vectors = async (name) => JSON.parse(await readFile(join(here, name), "utf8"));
 
-test("normalizer matches the reference", async () => {
+// `mise run build:wasm-stub` stages an empty .wasm where there is no wasm toolchain. The model runs in the core, so nothing here can run against it.
+const built = statSync(new URL("../dist/core/TongueWeb.wasm", import.meta.url), { throwIfNoEntry: false })?.size > 0;
+if (!built && process.env.DAL_REQUIRE_WASM_CORE) {
+  throw new Error("dist/core holds no real core, and DAL_REQUIRE_WASM_CORE is set. Run `mise run build:wasm tongue` first.");
+}
+const core = built ? {} : { skip: "no real core in dist/core: run `mise run build:wasm tongue`" };
+
+// The hashing vectors are replayed by the Swift tests alone: the core this package runs is that code.
+const model = () => Tongue.load({ from: join(here, "..", "dist") });
+
+test("normalizer matches the reference", core, async () => {
+  const tongue = await model();
   const { cases, max_chars } = await vectors("normalize_vectors.json");
   assert.ok(cases.length > 0, "no normalizer cases loaded");
   for (const { input, output } of cases) {
-    assert.equal(normalize(input), output, `normalize(${JSON.stringify(input)})`);
+    assert.equal(tongue.detect(input).normalized, output, `normalize(${JSON.stringify(input)})`);
   }
   // The cap counts code points, matching Python's slice.
-  assert.equal(MAX_CHARACTERS, max_chars);
   const long = "é".repeat(max_chars + 50);
-  assert.equal([...normalize(long)].length, max_chars, "code-point truncation");
+  assert.equal([...tongue.detect(long).normalized].length, max_chars, "code-point truncation");
 });
 
-test("hasher matches the reference", async () => {
-  const v = await vectors("hashing_vectors.json");
-  for (const { input, hash } of v.fnv1a) {
-    assert.equal(fnv1a(input), hash, `fnv1a(${JSON.stringify(input)})`);
-  }
-  // Whole-bag equality: catches boundary marking, order coverage and the modulo,
-  // which per-string hashes alone would not.
-  for (const { normalized, bag } of v.bags) {
-    const actual = buckets(normalized, v.num_buckets, v.ngram_orders);
-    const expected = new Map(Object.entries(bag).map(([k, n]) => [Number(k), n]));
-    assert.equal(actual.size, expected.size, `bag size for ${JSON.stringify(normalized)}`);
-    for (const [bucket, count] of expected) {
-      assert.equal(actual.get(bucket), count, `bucket ${bucket} of ${JSON.stringify(normalized)}`);
-    }
-  }
-});
-
-test("router matches the reference", async () => {
+test("router matches the reference", core, async () => {
+  const tongue = await model();
   const { cases } = await vectors("script_vectors.json");
   assert.ok(cases.length > 0, "no router cases loaded");
   for (const c of cases) {
-    const normalized = normalize(c.input);
-    assert.equal(normalized, c.normalized, `normalization before routing ${JSON.stringify(c.input)}`);
-    const r = route(normalized);
+    const detection = tongue.detect(c.input);
+    assert.equal(detection.normalized, c.normalized, `normalization before routing ${JSON.stringify(c.input)}`);
+    const r = detection.route;
     assert.equal(r.verdict, c.verdict, `verdict for ${JSON.stringify(c.input)}`);
     assert.deepEqual([...r.candidates], c.candidates, `candidates for ${JSON.stringify(c.input)}`);
     assert.equal(r.script, c.script ?? null, `script for ${JSON.stringify(c.input)}`);
   }
 });
 
-test("detects across scripts", async () => {
+test("detects across scripts", core, async () => {
   const tongue = await Tongue.load({ from: join(here, "..", "dist") });
   for (const [text, expected] of [
     ["je voudrais un café au lait", "fr"],
@@ -78,7 +73,7 @@ test("detects across scripts", async () => {
   }
 });
 
-test("says 'too close to call' rather than guessing", async () => {
+test("says 'too close to call' rather than guessing", core, async () => {
   const tongue = await Tongue.load({ from: join(here, "..", "dist") });
   // Equally Italian and Spanish; presenting one would be a lie.
   assert.ok(tongue.detect("la casa").isTooCloseToCall);
@@ -88,8 +83,8 @@ test("says 'too close to call' rather than guessing", async () => {
   assert.equal(tongue.detect("   ").language, null);
 });
 
-test("topK does not discard confidence evidence", () => {
-  const tongue = Tongue.fromBytes(
+test("topK does not discard confidence evidence", core, async () => {
+  const tongue = await Tongue.fromBytes(
     {
       labels: ["en", "fr"],
       num_buckets: 1,
@@ -108,7 +103,7 @@ test("topK does not discard confidence evidence", () => {
   assert.equal(detection.isTooCloseToCall, true);
 });
 
-test("detection output matches the reference head", async () => {
+test("detection output matches the reference head", core, async () => {
   // Without these, nothing in any port asserts a probability, and the ports can
   // disagree on `language` while every suite stays green. Generated by
   // scripts/gen_detection_vectors.py, a fourth implementation reading the shipped
@@ -131,4 +126,20 @@ test("detection output matches the reference head", async () => {
       );
     });
   }
+});
+
+test("bytes that are not a model are an error that says so, and a released model does not detect", core, async () => {
+  await assert.rejects(Tongue.fromBytes("{", new Uint8Array(1)), /tongue_meta\.json/);
+  const tongue = await model();
+  tongue.dispose();
+  tongue.dispose();
+  assert.throws(() => tongue.detect("kann ich das haben"), /released/);
+});
+
+test("a negative topK returns no candidates, and the core detects afterwards", core, async () => {
+  const tongue = await model();
+  for (const topK of [-1, -(2 ** 31), Number.NaN]) {
+    assert.deepEqual(tongue.detect("kann ich das haben", topK).candidates, [], String(topK));
+  }
+  assert.equal(tongue.detect("kann ich das haben").language, "de");
 });

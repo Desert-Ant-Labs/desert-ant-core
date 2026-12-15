@@ -31,9 +31,10 @@ data class SmokeReport(val created: List<String>, val tongueLanguage: String?)
  * create each model (which loads its native library, checks its version, and
  * calls `create` through JNI, where native code looks up DesertAntNative by
  * name), ask each whether it is downloaded (another JNI call), and run Tongue,
- * which ships its weights in the jar. What it cannot reach offline are the host
- * callbacks native code makes while downloading and licensing: r8_check.py
- * covers those by name and signature in the shipped dex.
+ * which ships its weights in its AAR and starts its license request in the
+ * background. What it does not wait for are the host callbacks native code
+ * makes while downloading and licensing: r8_check.py covers those by name and
+ * signature in the shipped dex.
  *
  * Called by the instrumentation test in the minified build, and kept by
  * proguard-fixture.pro like the rest of this package.

@@ -8,8 +8,9 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 # reach a recorder from its Swift module, and prove it in its device suite with
 # assertRecordsWhereItRan("<id>").
 
-# Pure Kotlin models never reach the native core, so they record nothing.
-pure_kotlin="tongue"
+# Models that run no graph. Their native library holds the whole model on the
+# base core, so no run goes through the runtime and there is nothing to record.
+runs_no_graph="tongue"
 
 bad=0
 fail() { echo "  $1: $2" >&2; bad=1; }
@@ -17,16 +18,18 @@ has_native_core() { [ -f "packages/$1-kotlin/src/main/AndroidManifest.xml" ]; }
 
 for model in $(dal_models_with kotlin); do
     package="packages/$model-kotlin"
-    if [[ " $pure_kotlin " == *" $model "* ]]; then
-        has_native_core "$model" &&
-            fail "$model" "listed as pure Kotlin, but $package has a native core"
+    product=$(dal_product "$model")
+    if [[ " $runs_no_graph " == *" $model "* ]]; then
+        # The exemption holds only while the library stays off the runtime
+        # layer: once it can run a graph, it has to record where.
+        grep -rqE '^import (NativeBindings|DesertAnt|Inference)$|InferenceSession|LiteRTSession' "Sources/$product/Native" &&
+            fail "$model" "listed as running no graph, but Sources/$product/Native reaches the inference runtime"
         continue
     fi
     if ! has_native_core "$model"; then
-        fail "$model" "$package has no native core; if it is pure Kotlin, add it to pure_kotlin here"
+        fail "$model" "$package has no native core"
         continue
     fi
-    product=$(dal_product "$model")
     grep -rqE 'InferenceSession|LiteRTSession|runRecorder' "Sources/$product" ||
         fail "$model" "Sources/$product runs no InferenceSession and never reports to InferenceContext.runRecorder"
     # Restore Voz's device assertion once its inference fits in the CI emulator.

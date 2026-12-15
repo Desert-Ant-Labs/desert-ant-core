@@ -1,7 +1,10 @@
 package ai.desertant.core.androidtest
 
 import ai.desertant.DesertAntNative
+import ai.desertant.tongue.Tongue
+import ai.desertant.tongue.TongueModels
 import ai.desertant.tongue.runGoldenVectors
+import android.system.Os
 import android.icu.lang.UCharacter
 import android.icu.util.VersionInfo
 import android.os.Build
@@ -91,8 +94,19 @@ class UnicodeCompatibilityTest {
     }
 
     @Test fun tongueGoldenVectorsRunOnAndroid() {
-        val assets = InstrumentationRegistry.getInstrumentation().context.assets
-        runGoldenVectors { name -> assets.open(name).bufferedReader().use { it.readText() } }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val assets = instrumentation.context.assets
+        val context = instrumentation.targetContext
+        // A load asks for a license. Port 9 answers nothing, so no test run reaches the license server.
+        val endpointBefore = Os.getenv("DAL_LICENSE_ENDPOINT")
+        Os.setenv("DAL_LICENSE_ENDPOINT", "http://127.0.0.1:9/api/v1", true)
+        try {
+            runGoldenVectors(TongueModels({ Tongue.bundled(context) }, { json, bytes -> Tongue.of(json, bytes, context) })) { name ->
+                assets.open(name).bufferedReader().use { it.readText() }
+            }
+        } finally {
+            if (endpointBefore == null) Os.unsetenv("DAL_LICENSE_ENDPOINT") else Os.setenv("DAL_LICENSE_ENDPOINT", endpointBefore, true)
+        }
     }
 
     @Test fun frozenEmoFeaturesAndGistLexicalFeatures() {
@@ -134,7 +148,7 @@ class NativeLibraryCompatibilityTest {
     @Test fun loadsShippingLibrary() {
         val library = InstrumentationRegistry.getArguments().getString("nativeLibrary")
             ?: error("nativeLibrary argument is required")
-        System.loadLibrary("LiteRt")
+        // Without LiteRT loaded first: a library resolves LiteRT when it creates a session, not when it loads.
         System.loadLibrary(library)
         System.loadLibrary(library)
     }
