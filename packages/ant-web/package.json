@@ -1,0 +1,76 @@
+{
+  "name": "@desert-ant-labs/ant-web",
+  "version": "7.0.0",
+  "description": "The Ant Kernels in the browser: the runtime the Desert Ant Labs packages run Voz, Moderator, Clips and Title on, WebAssembly relaxed SIMD or SIMD128 in a Web Worker, threaded when the page is cross-origin isolated, with Voz's encoder on WebGPU where that is faster.",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "homepage": "https://desertant.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Desert-Ant-Labs/desert-ant-core.git",
+    "directory": "packages/ant-web"
+  },
+  "keywords": [
+    "on-device",
+    "wasm",
+    "simd",
+    "webgpu",
+    "speech-recognition",
+    "ant-kernels",
+    "desert-ant-labs"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./voz": {
+      "types": "./voz.d.ts",
+      "default": "./voz.js"
+    },
+    "./clips": {
+      "types": "./clips.d.ts",
+      "default": "./clips.js"
+    },
+    "./title": {
+      "types": "./title.d.ts",
+      "default": "./title.js"
+    },
+    "./moderator": {
+      "types": "./moderator.d.ts",
+      "default": "./moderator.js"
+    },
+    "./model": {
+      "types": "./model.d.ts",
+      "default": "./model.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "voz.js",
+    "voz.d.ts",
+    "clips.js",
+    "clips.d.ts",
+    "title.js",
+    "title.d.ts",
+    "moderator.js",
+    "moderator.d.ts",
+    "model.js",
+    "model.d.ts",
+    "src",
+    "builds",
+    "LICENSE.md",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "sideEffects": false
+}

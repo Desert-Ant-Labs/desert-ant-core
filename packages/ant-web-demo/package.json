@@ -1,0 +1,7 @@
+{
+  "name": "ant-web-demo",
+  "private": true,
+  "type": "module",
+  "description": "Voz on @desert-ant-labs/ant-web, installed from a local npm pack the way an app installs it.",
+  "scripts": { "serve": "node serve.mjs" }
+}

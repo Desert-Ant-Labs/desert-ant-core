@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moderator on the Ant Kernels</title>
+<script type="importmap">
+{"imports": {
+  "@desert-ant-labs/ant-web": "./node_modules/@desert-ant-labs/ant-web/index.js",
+  "@desert-ant-labs/ant-web/moderator": "./node_modules/@desert-ant-labs/ant-web/moderator.js"
+}}
+</script>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  pre { white-space: pre-wrap; background: #f4f2ee; padding: .75rem; }
+  img { max-width: 100%; }
+</style>
+<h1>Check an image for nudity, in this tab</h1>
+<p>Moderator runs on the Ant Kernels in a Web Worker. The image never leaves the device.</p>
+<p><input type="file" id="file" accept="image/*" disabled> <span id="status">Loading</span></p>
+<pre id="out"></pre>
+<script type="module">
+import { features, AntError } from "@desert-ant-labs/ant-web";
+import { Moderator } from "@desert-ant-labs/ant-web/moderator";
+
+// ?bench=1 measures: clear=1 empties the model cache first (a cold load); set= a list file under ./clips/ of
+// "name width height" lines, each ./clips/<dir>/<name>.rgb raw RGB, scored at fast, balanced and accurate; runs= extra
+// passes over the set for timing. Posted to /result?label=.
+const q = new URLSearchParams(location.search);
+const t0 = performance.now();
+const status = document.getElementById("status"), out = document.getElementById("out");
+const say = (s) => { status.textContent = s; };
+const res = { label: q.get("label") ?? "moderator", model: "moderator", ua: navigator.userAgent, features: features(), started: new Date().toISOString() };
+const QUALITIES = ["fast", "balanced", "accurate"];
+
+try {
+  if (q.get("clear") === "1") { try { await (await navigator.storage.getDirectory()).removeEntry("desert-ant", { recursive: true }); } catch {} }
+  if (q.get("bench") === "1") await fetch("/bytes?reset=1").catch(() => {});
+  const m = await Moderator.load({
+    modelBaseUrl: q.get("models") ?? "models/moderator/",
+    build: q.get("build") ?? "auto",
+    threads: q.has("threads") ? +q.get("threads") : undefined,
+    onProgress: (f) => say(`Downloading Moderator: ${Math.round(f * 100)}%`),
+  });
+  res.loaded = (performance.now() - t0) / 1000;
+  res.info = m.info;
+  if (q.get("bench") === "1") res.downloadBytes = +(await (await fetch("/bytes")).text());
+  say(`Ready: ${m.info.build}, ${m.info.threads} thread${m.info.threads > 1 ? "s" : ""}, loaded in ${res.loaded.toFixed(1)}s`);
+  if (q.get("bench") === "1") {
+    const list = q.get("set") ?? "modset/list.txt", dir = list.slice(0, list.lastIndexOf("/") + 1);
+    const items = (await (await fetch("clips/" + list)).text()).trim().split("\n").map((l) => l.split(" "));
+    const images = [];
+    for (const [name, w, h] of items) images.push({ name, width: +w, height: +h, data: new Uint8Array(await (await fetch(`clips/${dir}${name}.rgb`)).arrayBuffer()) });
+    res.results = [];
+    res.passes = [];
+    for (let pass = 0; pass < 1 + +(q.get("runs") ?? 1); pass++) {
+      const total = { fast: 0, balanced: 0, accurate: 0 };
+      for (const im of images) for (const quality of QUALITIES) {
+        const r = await m.analyze(im, { quality });
+        if (res.timeToFirstResult === undefined) res.timeToFirstResult = (performance.now() - t0) / 1000;
+        total[quality] += r.processingTime;
+        if (pass === 0) res.results.push({ name: im.name, quality, score: r.score, nsfw: r.isNSFW ? 1 : 0, regions: Object.values(r.regions), ms: r.processingTime * 1000, memoryMB: r.memoryMB });
+      }
+      res.passes.push(total);
+      say(`pass ${pass + 1}: ${QUALITIES.map((k) => `${k} ${total[k].toFixed(2)}s`).join(", ")}`);
+    }
+    if (globalThis.crossOriginIsolated && performance.measureUserAgentSpecificMemory && q.get("mem") !== "0") {
+      const mm = await Promise.race([performance.measureUserAgentSpecificMemory().catch(() => null), new Promise((r) => setTimeout(() => r(null), 90000))]);
+      if (mm) res.uaMemoryMB = mm.bytes / 1048576;
+    }
+  }
+  const file = document.getElementById("file");
+  file.disabled = false;
+  file.onchange = async () => {
+    const bmp = await createImageBitmap(file.files[0]);
+    const c = new OffscreenCanvas(bmp.width, bmp.height), g = c.getContext("2d");
+    g.drawImage(bmp, 0, 0);
+    say("Checking");
+    const r = await m.analyze(g.getImageData(0, 0, bmp.width, bmp.height));
+    out.textContent = JSON.stringify({ score: r.score, isNSFW: r.isNSFW, regions: r.regions }, null, 2);
+    say(`${(r.processingTime * 1000).toFixed(0)}ms`);
+  };
+} catch (e) {
+  res.error = { code: e instanceof AntError ? e.code : "page", message: String(e?.message ?? e) };
+  say(`Moderator can't run here: ${res.error.message}`);
+}
+res.finished = new Date().toISOString();
+if (q.get("bench") === "1") { await fetch("result?label=" + encodeURIComponent(res.label), { method: "POST", body: JSON.stringify(res) }).catch(() => {}); document.title = "done"; }
+</script>

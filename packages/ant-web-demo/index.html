@@ -1,0 +1,106 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voz on the Ant Kernels</title>
+<script type="importmap">
+{"imports": {
+  "@desert-ant-labs/ant-web": "./node_modules/@desert-ant-labs/ant-web/index.js",
+  "@desert-ant-labs/ant-web/voz": "./node_modules/@desert-ant-labs/ant-web/voz.js"
+}}
+</script>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  pre { white-space: pre-wrap; background: #f4f2ee; padding: .75rem; }
+</style>
+<h1>Transcribe a recording in this tab</h1>
+<p>Voz runs on the Ant Kernels in a Web Worker. Nothing leaves the device.</p>
+<p><input type="file" id="file" accept="audio/*,video/*" disabled> <span id="status">Loading</span></p>
+<pre id="out"></pre>
+<script type="module">
+import { features, AntError, diagnose, coreWhere } from "@desert-ant-labs/ant-web";
+import { Voz, decodeAudio } from "@desert-ant-labs/ant-web/voz";
+
+// ?bench=1 runs the measurement: clear=1 empties the model cache first (a cold load), clip= the file under ./clips/,
+// runs= full transcriptions after the first window; the result is posted to /result?label=.
+const q = new URLSearchParams(location.search);
+const t0 = performance.now();
+const status = document.getElementById("status"), out = document.getElementById("out");
+const say = (s) => { status.textContent = s; };
+const res = { label: q.get("label") ?? "demo", ua: navigator.userAgent, features: features(), started: new Date().toISOString() };
+// Whatever stalls (load, the first window, a run), the page still reports: where the threads are, at watch= seconds.
+let phase = "load";
+if (q.get("bench") === "1") setTimeout(async () => {
+  const a = diagnose(); await new Promise((r) => setTimeout(r, 2000));
+  res.stall = { phase, a, b: diagnose(), core: await coreWhere() }; await post(res); document.title = "done";
+}, +(q.get("watch") ?? 120) * 1000);
+const post = (r) => fetch("result?label=" + encodeURIComponent(res.label), { method: "POST", body: JSON.stringify(r) }).catch(() => {});
+
+async function bench(voz) {
+  const clip = q.get("clip") ?? "own-engineer_5min.wav", runs = +(q.get("runs") ?? 2);
+  const bytes = new Uint8Array(await (await fetch("clips/" + clip)).arrayBuffer());
+  // The first 15s window: what an app shows first.
+  const first = (await decodeAudio(bytes)).slice(0, 16000 * 15);
+  phase = "first window";
+  const f = await voz.transcribe(first);
+  res.firstWindow = { seconds: f.processingTime, text: f.text };
+  res.timeToFirstTranscript = (performance.now() - t0) / 1000;
+  res.runs = [];
+  for (let i = 0; i < runs; i++) {
+    // A run that takes 60s here has stalled (5 minutes of audio, at 1x at worst on a desktop): post where the threads are.
+    phase = "run " + i;
+    let frac = 0;
+    const run = voz.transcribe(new Blob([bytes], { type: "audio/wav" }), { onProgress: (f) => { frac = f; } });
+    const stall = new Promise((r) => setTimeout(() => r("stall"), +(q.get("stall") ?? 60) * 1000));
+    const s1 = await Promise.race([run, stall]);
+    if (s1 === "stall") {
+      const a = diagnose(); await new Promise((r) => setTimeout(r, 2000)); const b = diagnose();
+      res.stall = { run: i, progress: frac, a, b, core: await coreWhere() };
+      break;
+    }
+    const r = s1;
+    res.runs.push({ seconds: r.processingTime, x: r.realtimeFactor, memoryMB: r.memoryMB });
+    res.text = r.text; res.words = r.words.map((w) => [w.text, w.start, w.end]); res.trace = r.trace;
+    say(`run ${i + 1}: ${r.realtimeFactor.toFixed(1)}x real time`);
+  }
+  phase = "runs done";
+  // The browser's own memory count (mem=0 skips it): it resolves at the next garbage collection, which an idle page
+  // may not have for a minute or more, so it gets 90s and the page says when it didn't answer.
+  if (q.get("mem") !== "0" && globalThis.crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
+    phase = "measuring memory";
+    const m0 = performance.now();
+    const m = await Promise.race([performance.measureUserAgentSpecificMemory().catch(() => null), new Promise((r) => setTimeout(() => r("timeout"), 90000))]);
+    res.uaMemorySeconds = (performance.now() - m0) / 1000;
+    if (m === "timeout") res.uaMemoryTimedOut = true; else if (m) res.uaMemoryMB = m.bytes / 1048576;
+    phase = "memory measured";
+  }
+}
+
+try {
+  if (q.get("clear") === "1") { try { await (await navigator.storage.getDirectory()).removeEntry("desert-ant", { recursive: true }); } catch {} }
+  const voz = await Voz.load({
+    modelBaseUrl: q.get("models") ?? "models/voz/",
+    build: q.get("build") ?? "auto",
+    threads: q.has("threads") ? +q.get("threads") : undefined,
+    batch: +(q.get("batch") ?? 1), lanes: +(q.get("lanes") ?? 1),
+    ...(q.has("memoryMB") ? { memoryMB: +q.get("memoryMB") } : {}),
+    onProgress: (f) => say(`Downloading Voz: ${Math.round(f * 100)}%`),
+  });
+  res.loaded = (performance.now() - t0) / 1000;
+  res.info = voz.info;
+  say(`Ready: ${voz.info.build}, ${voz.info.threads} thread${voz.info.threads > 1 ? "s" : ""}, loaded in ${res.loaded.toFixed(1)}s`);
+  if (q.get("bench") === "1") await bench(voz);
+  const file = document.getElementById("file");
+  file.disabled = false;
+  file.onchange = async () => {
+    say("Transcribing");
+    const r = await voz.transcribe(file.files[0], { onProgress: (f) => say(`Transcribing: ${Math.round(f * 100)}%`) });
+    out.textContent = r.text;
+    say(`${r.duration.toFixed(0)}s of audio in ${r.processingTime.toFixed(1)}s, ${r.realtimeFactor.toFixed(1)}x real time`);
+  };
+} catch (e) {
+  res.error = { code: e instanceof AntError ? e.code : "page", message: String(e?.message ?? e) };
+  say(`Voz can't run here: ${res.error.message}`);
+}
+res.finished = new Date().toISOString();
+if (q.get("bench") === "1") { await post(res); document.title = "done"; }
+</script>

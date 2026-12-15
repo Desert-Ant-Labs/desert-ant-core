@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Voz: the Ant Kernels runtime against ONNX Runtime Web</title>
+<script type="importmap">
+{"imports": {
+  "@desert-ant-labs/ant-web": "./node_modules/@desert-ant-labs/ant-web/index.js",
+  "@desert-ant-labs/ant-web/voz": "./node_modules/@desert-ant-labs/ant-web/voz.js",
+  "@desert-ant-labs/core": "/corejs/index.js",
+  "@desert-ant-labs/core/audio": "/corejs/audio.js",
+  "#platform": "/voznode/platform-browser.js",
+  "onnxruntime-web/webgpu": "/npm/node_modules/onnxruntime-web/dist/ort.webgpu.bundle.min.mjs",
+  "@bjorn3/browser_wasi_shim": "/npm/node_modules/@bjorn3/browser_wasi_shim/dist/index.js",
+  "mediabunny": "/npm/node_modules/mediabunny/dist/modules/src/index.js"
+}}
+</script>
+<pre id="log"></pre>
+<script type="module">
+// The comparison an app sees, one runtime per page on the same file, browser, device and thread count:
+//   engine=ant  the ant-web package (Voz.load, then transcribe)
+//   engine=ort  Voz on ONNX Runtime Web, the runtime Voz's package ran on before the Ant Kernels, ep=wasm|webgpu
+// clear=1 empties both runtimes' caches first (a cold load); threads=n; runs=n full transcriptions of clip= after the
+// first 15s window. Measures time to loaded, time to the first transcript (the first window, as an app shows it),
+// x real time per run, wasm/JS memory (the browser's count, mem=0 skips it), and the bytes the server sent.
+// Posts to /result?label=.
+import { decodeAudio } from "@desert-ant-labs/ant-web/voz";
+const q = new URLSearchParams(location.search);
+const engine = q.get("engine") ?? "ant", runs = +(q.get("runs") ?? 2), clip = q.get("clip") ?? "own-engineer_5min.wav";
+const out = { label: q.get("label") ?? engine, engine, ep: q.get("ep") ?? (engine === "ort" ? "wasm" : "cpu"), ua: navigator.userAgent,
+  coi: globalThis.crossOriginIsolated, cores: navigator.hardwareConcurrency, started: new Date().toISOString() };
+const log = (...a) => { document.getElementById("log").textContent += a.join(" ") + "\n"; };
+const load = async (m) => { try { return await import(m); } catch (e) { throw new Error(`import ${m}: ${e}`); } };
+let t0 = 0;
+
+async function clear() {
+  try { await (await navigator.storage.getDirectory()).removeEntry("desert-ant", { recursive: true }); } catch {}
+  for (const k of await caches.keys()) await caches.delete(k);
+}
+
+async function loadAnt() {
+  const { Voz } = await load("@desert-ant-labs/ant-web/voz");
+  const voz = await Voz.load({ modelBaseUrl: q.get("models") ?? "models/voz/", build: q.get("build") ?? "auto",
+    threads: q.has("threads") ? +q.get("threads") : undefined, gpu: q.get("gpu") === "f16" ? "f16" : q.get("gpu") === "force" ? "force" : q.has("mix") ? { mix: q.get("mix") } : q.has("exact") ? { exact: q.get("exact") } : q.get("gpu") === "1" || q.get("gpu") === "f32", batch: +(q.get("batch") ?? 1), mel: q.get("mel") ?? undefined, split: q.has("split") ? +q.get("split") || 3 : undefined, gpuSlots: q.has("slots") ? +q.get("slots") : undefined, cpuThreads: q.has("cput") ? +q.get("cput") : undefined, gpuSub: q.get("gpusub") === "0" ? false : undefined, fma: q.get("fma") ?? undefined, lowMemory: q.has("lowmem") ? q.get("lowmem") === "1" : undefined });
+  out.threads = voz.info.threads; out.lowMemory = voz.info.lowMemory; out.build = voz.info.build; out.sources = voz.info.sources;
+  out.gpu = { on: voz.info.gpu, reason: voz.info.gpuReason, adapter: voz.info.gpuAdapter, product: voz.info.gpuProduct, sub: voz.info.gpuSub, probe: voz.info.gpuProbe, exactTimes: voz.info.gpuExactTimes, softFma: voz.info.softFma, split: voz.info.split, f16: voz.info.gpuF16 };
+  return (s) => voz.transcribe(s);
+}
+
+async function loadOrt() {
+  const ort = await load("onnxruntime-web/webgpu");
+  const threads = q.has("threads") ? +q.get("threads") : 1;
+  // The package holds numThreads at 1 (js/src/voz.js); threads=n holds it at n for a matched-thread run.
+  if (threads !== 1) Object.defineProperty(ort.env.wasm, "numThreads", { get: () => threads, set: () => {} });
+  out.threads = threads; out.ortVersion = ort.env.versions?.web ?? "";
+  const { Voz } = await load("/voznode/browser.js");
+  const voz = await Voz.load({ ort, ep: out.ep, modelBaseUrl: q.get("ortModels") ?? "/webmodel/", cache: true, webnn: false });
+  return (s) => voz.transcribe(s, { sampleRate: 16000 });
+}
+
+try {
+  if (q.get("clear") === "1") await clear();
+  await fetch("/bytes?reset=1");
+  t0 = performance.now();
+  const transcribe = engine === "ant" ? await loadAnt() : await loadOrt();
+  out.loaded = (performance.now() - t0) / 1000;
+  const bytes = new Uint8Array(await (await fetch("/clips/" + clip)).arrayBuffer());
+  const samples = await decodeAudio(bytes);
+  const first = await transcribe(samples.slice(0, 16000 * 15));
+  out.timeToFirstTranscript = (performance.now() - t0) / 1000;
+  out.firstText = first.text;
+  out.downloadBytes = +(await (await fetch("/bytes")).text());
+  out.runs = [];
+  for (let i = 0; i < runs; i++) {
+    const t = performance.now();
+    const r = await transcribe(samples.slice());
+    const sec = (performance.now() - t) / 1000;
+    out.runs.push({ seconds: sec, x: samples.length / 16000 / sec, stages: r.stages, trace: r.trace, wasmMB: r.memoryMB, gpuLost: r.gpuLost });
+    out.text = r.text; out.words = (r.words ?? []).map((w) => [w.text, w.start, w.end]);
+    log("run", i, sec.toFixed(2), "s", (samples.length / 16000 / sec).toFixed(1) + "x");
+  }
+  if (q.get("mem") !== "0" && globalThis.crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
+    const m = await Promise.race([performance.measureUserAgentSpecificMemory().catch(() => null), new Promise((r) => setTimeout(() => r(null), 90000))]);
+    if (m) out.memoryMB = m.bytes / 1048576;
+  }
+} catch (e) {
+  out.error = String(e?.stack ?? e);
+  log("error", out.error);
+}
+out.finished = new Date().toISOString();
+await fetch("result?label=" + encodeURIComponent(out.label), { method: "POST", body: JSON.stringify(out) });
+document.title = "done";
+</script>

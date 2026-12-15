@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Title check run</title>
+<script type="importmap">
+{"imports": {
+  "@desert-ant-labs/ant-web": "./node_modules/@desert-ant-labs/ant-web/index.js",
+  "@desert-ant-labs/ant-web/title": "./node_modules/@desert-ant-labs/ant-web/title.js"
+}}
+</script>
+<style>body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }</style>
+<h1>Title on a list of passages</h1>
+<p id="status">Loading</p>
+<script type="module">
+// Titles every passage of clips/<input> (a JSON array of {id, text}) and posts each card with the prompt's ids and the
+// reply's tokens to /result?label=, for a check against the native CPU kernels. ?build= ?threads= ?lowMemory=0|1
+// ?rounds= (passes over the list; the first is a warm-up unless rounds=1) ?clear=1 (an empty model cache first).
+// ?watch=1: a call past 60s logs where the core and the kernel threads are, every 30s, to /log?label=<label>-slow.
+import { features, AntError, diagnose, coreWhere } from "@desert-ant-labs/ant-web";
+import { Titles } from "@desert-ant-labs/ant-web/title";
+
+const q = new URLSearchParams(location.search);
+let said = "";
+const say = (s) => { document.getElementById("status").textContent = s; if (s !== said) console.log(s); said = s; };
+const res = { label: q.get("label") ?? "title-gate", ua: navigator.userAgent, features: features(), started: new Date().toISOString() };
+const post = (r) => fetch("result?label=" + encodeURIComponent(res.label), { method: "POST", body: JSON.stringify(r) }).catch(() => {});
+const t0 = performance.now();
+// With ?watch=1, a call past 60s logs where the core and the kernel threads are, every 30s, to tell a stall from slow
+// work: the kernel threads twice, 1s apart, so a thread that moved shows.
+let callStart = 0, callAt = "";
+if (q.get("watch") === "1") setInterval(async () => {
+  if (!callStart || performance.now() - callStart < 60000) return;
+  const first = diagnose(); await new Promise((r) => setTimeout(r, 1000));
+  const where = await coreWhere();
+  const line = `slow ${callAt} ${((performance.now() - callStart) / 1000).toFixed(0)}s ${JSON.stringify({ kernels1sAgo: first, kernels: diagnose(), core: where, visibility: document.visibilityState, focus: document.hasFocus(), hidden: document.hidden })}`;
+  console.log(line);
+  fetch("log?label=" + encodeURIComponent(res.label + "-slow"), { method: "POST", body: line + "\n" }).catch(() => {});
+}, 30000);
+try {
+  if (q.get("clear") === "1") { try { await (await navigator.storage.getDirectory()).removeEntry("desert-ant", { recursive: true }); } catch {} }
+  const m = await Titles.load({
+    modelBaseUrl: q.get("models") ?? "models/title/",
+    build: q.get("build") ?? "auto",
+    threads: q.has("threads") ? +q.get("threads") : undefined,
+    ...(q.has("lowMemory") ? { lowMemory: q.get("lowMemory") === "1" } : {}),
+    onProgress: (f) => say(`Downloading: ${Math.round(f * 100)}%`),
+  });
+  res.loaded = (performance.now() - t0) / 1000;
+  res.info = m.info;
+  const items = await (await fetch("clips/" + (q.get("input") ?? "public19.json"), { cache: "no-store" })).json();
+  const rounds = +(q.get("rounds") ?? 1);
+  res.rounds = [];
+  for (let k = 0; k < rounds; k++) {
+    const cards = [];
+    for (const [i, it] of items.entries()) {
+      callStart = performance.now(); callAt = `round ${k + 1} card ${i + 1} ${it.id}`;
+      const r = await m.trace(it.text);
+      callStart = 0;
+      cards.push({ id: it.id, title: r.title, description: r.description, raw: r.raw, prompt: r.prompt, tokens: r.tokens, seconds: r.processingTime, memoryMB: r.memoryMB });
+      say(`round ${k + 1} of ${rounds}: ${i + 1} of ${items.length}, ${r.processingTime.toFixed(2)}s`);
+    }
+    res.rounds.push(cards);
+  }
+  m.dispose();
+} catch (e) {
+  res.error = { code: e instanceof AntError ? e.code : "page", message: String(e?.message ?? e) };
+  say(`Title can't run here: ${res.error.message}`);
+}
+res.finished = new Date().toISOString();
+await post(res);
+document.title = "done";
+</script>

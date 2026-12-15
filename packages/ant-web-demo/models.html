@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clips and Title on the Ant Kernels</title>
+<script type="importmap">
+{"imports": {
+  "@desert-ant-labs/ant-web": "./node_modules/@desert-ant-labs/ant-web/index.js",
+  "@desert-ant-labs/ant-web/clips": "./node_modules/@desert-ant-labs/ant-web/clips.js",
+  "@desert-ant-labs/ant-web/title": "./node_modules/@desert-ant-labs/ant-web/title.js"
+}}
+</script>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  pre { white-space: pre-wrap; background: #f4f2ee; padding: .75rem; }
+</style>
+<h1>Find the clips in a transcript, or title a passage, in this tab</h1>
+<p>Clips and Title run on the Ant Kernels in a Web Worker. Nothing leaves the device.</p>
+<p><textarea id="text" rows="8" cols="70" disabled placeholder="Paste a transcript, one sentence per line"></textarea></p>
+<p><button id="go" disabled>Run</button> <span id="status">Loading</span></p>
+<pre id="out"></pre>
+<script type="module">
+import { features, AntError, diagnose, coreWhere } from "@desert-ant-labs/ant-web";
+import { Clips } from "@desert-ant-labs/ant-web/clips";
+import { Titles } from "@desert-ant-labs/ant-web/title";
+
+// ?model=clips|title. ?bench=1 measures: clear=1 empties the model cache first (a cold load), input= the file under
+// ./clips/ (Clips: a JSON array of sentences; Title: text), runs= calls after the first; posted to /result?label=.
+const q = new URLSearchParams(location.search);
+const name = q.get("model") ?? "clips";
+const t0 = performance.now();
+const status = document.getElementById("status"), out = document.getElementById("out");
+const say = (s) => { status.textContent = s; console.log(`${((performance.now() - t0) / 1000).toFixed(1)}s ${s}`); };
+// A bench run that stalls says where: the kernel threads' job and places (null before they started), every 30s.
+// The core's own answer (null: its thread is busy, no answer in 2s).
+if (q.get("bench") === "1") setInterval(async () => console.log("diagnose", JSON.stringify(diagnose()), "core", JSON.stringify(await coreWhere())), 30000);
+const res = { label: q.get("label") ?? name, model: name, ua: navigator.userAgent, features: features(), started: new Date().toISOString() };
+const post = (r) => fetch("result?label=" + encodeURIComponent(res.label), { method: "POST", body: JSON.stringify(r) }).catch(() => {});
+const call = (m, input) => name === "clips" ? m.clips(input) : m.describe(input);
+const shape = (r) => name === "clips" ? r.map((c) => ({ ids: c.sentenceIDs, text: c.text, score: c.score, percentile: c.percentile, dur: c.estimatedDurationSec })) : { title: r.title, description: r.description };
+
+try {
+  if (q.get("clear") === "1") { try { await (await navigator.storage.getDirectory()).removeEntry("desert-ant", { recursive: true }); } catch {} }
+  const M = name === "clips" ? Clips : Titles;
+  const m = await M.load({
+    modelBaseUrl: q.get("models") ?? `models/${name}/`,
+    build: q.get("build") ?? "auto",
+    threads: q.has("threads") ? +q.get("threads") : undefined,
+    ...(q.has("memoryMB") ? { memoryMB: +q.get("memoryMB") } : {}),
+    onProgress: (f) => say(`Downloading ${name}: ${Math.round(f * 100)}%`),
+  });
+  res.loaded = (performance.now() - t0) / 1000;
+  res.info = m.info;
+  say(`Ready: ${m.info.build}, ${m.info.threads} thread${m.info.threads > 1 ? "s" : ""}, loaded in ${res.loaded.toFixed(1)}s`);
+  if (q.get("bench") === "1") {
+    const file = q.get("input") ?? (name === "clips" ? "sentences.json" : "title-text.txt");
+    const raw = await (await fetch("clips/" + file)).text();
+    const input = name === "clips" ? JSON.parse(raw) : raw;
+    res.runs = [];
+    for (let i = 0; i < 1 + +(q.get("runs") ?? 2); i++) {
+      const r = await call(m, input);
+      if (i === 0) res.timeToFirstResult = (performance.now() - t0) / 1000;
+      res.runs.push({ seconds: r.processingTime, memoryMB: r.memoryMB });
+      res.result = shape(r);
+      say(`run ${i + 1}: ${r.processingTime.toFixed(2)}s, memory ${r.memoryMB?.toFixed(0)}MB`);
+    }
+  }
+  const text = document.getElementById("text"), go = document.getElementById("go");
+  text.disabled = go.disabled = false;
+  go.onclick = async () => {
+    say("Running");
+    const v = text.value.trim();
+    const r = await call(m, name === "clips" ? v.split("\n").filter((l) => l.trim()) : v);
+    out.textContent = JSON.stringify(shape(r), null, 2);
+    say(`${r.processingTime.toFixed(2)}s`);
+  };
+} catch (e) {
+  res.error = { code: e instanceof AntError ? e.code : "page", message: String(e?.message ?? e) };
+  say(`${name} can't run here: ${res.error.code}: ${res.error.message}`);
+}
+res.finished = new Date().toISOString();
+if (q.get("bench") === "1") { await post(res); document.title = "done"; }
+</script>
