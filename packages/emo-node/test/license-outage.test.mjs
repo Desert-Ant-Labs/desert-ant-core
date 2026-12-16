@@ -190,8 +190,16 @@ before(async () => {
     ? sleep(2000)
     : until(() => (modes[mode] ? answered[mode] > 0 : seen[mode].includes("license")));
   runs.baseline = await runChild("baseline", CLOSED_PORT, async () => {});
-  const results = await Promise.all(FAILURES.map((mode) => runChild(mode, endpoint(mode), release(mode), () => answered[mode] ?? 0)));
-  FAILURES.forEach((mode, i) => (runs[mode] = results[i]));
+  const run = (mode) => runChild(mode, endpoint(mode), release(mode), () => answered[mode] ?? 0);
+  // On Windows a parent hears that a child exited only once the other children it started at the same time exit too,
+  // seconds late: a child that really exits 20ms after its result reads as 4s. One child at a time there, so the
+  // exit time is the child's own.
+  if (process.platform === "win32") {
+    for (const mode of FAILURES) runs[mode] = await run(mode);
+  } else {
+    const results = await Promise.all(FAILURES.map(run));
+    FAILURES.forEach((mode, i) => (runs[mode] = results[i]));
+  }
 });
 after(() => {
   server.closeAllConnections();
