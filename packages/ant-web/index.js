@@ -23,7 +23,9 @@ export function coreWhere() {
   return Promise.race([lastRuntime?.call("where").catch(() => null) ?? null, new Promise((r) => setTimeout(() => r(null), 2000))]);
 }
 
-/** @internal Where the last runtime's kernel threads are: for a page that has to tell a stalled call from slow work. */
+/** @internal Where the last runtime's kernel threads are: for a page that has to tell a stalled call from slow work. Null
+ *  unless the page set globalThis.__antDiagnose before the load: it holds the core's memory, which the page then keeps
+ *  until its own garbage collection, and Safari on iOS gives a page about three such memories. */
 export function diagnose() {
   const d = lastDiag;
   if (!d) return null;
@@ -64,6 +66,9 @@ function keep(key, value) {
   try { usageStore()?.setItem(key, value); } catch {}
 }
 
+/// How long a disposed runtime's worker has to stop its kernel threads before it is terminated with them running.
+const STOP_MS = 1000;
+
 export class AntRuntime {
   #worker; #pending = new Map(); #broken = null;
   /** Which build, how many threads, and why the GPU isn't used, as init settled them. */
@@ -73,7 +78,8 @@ export class AntRuntime {
     this.#worker = worker;
     worker.onmessage = (e) => {
       if (e.data.store) { keep(...e.data.store); return; }
-      if (e.data.diag) { this.diag = e.data.diag; lastDiag = e.data.diag; return; }
+      if (e.data.stopped) { worker.terminate(); return; }
+      if (e.data.diag) { lastDiag = e.data.diag; return; }
       if (e.data.fatal) { this.#fail(new AntError("worker", `the runtime failed: ${e.data.fatal}`)); return; }
       const { id, result, error, progress, pull } = e.data, p = this.#pending.get(id);
       if (!p) return;
@@ -99,8 +105,16 @@ export class AntRuntime {
    *  kernel threads stop rather than spin on a phone's battery. */
   #fail(err) {
     console.error(`ant-web: ${err.message}`);
+    this.#stop(err);
+  }
+
+  /** Reject every call with `err`, and end the worker once its kernel threads have stopped: Safari keeps the
+   *  shared memory of a worker terminated while its threads wait in it. A worker busy in a call doesn't answer, and is
+   *  terminated after STOP_MS. */
+  #stop(err) {
     this.#broken ??= err;
-    this.#worker.terminate();
+    this.#worker.postMessage({ stop: true });
+    setTimeout(() => this.#worker.terminate(), STOP_MS);
     for (const p of this.#pending.values()) p.reject(err);
     this.#pending.clear();
   }
@@ -126,7 +140,7 @@ export class AntRuntime {
     const rt = new AntRuntime(worker);
     lastRuntime = rt;
     try {
-      rt.info = await rt.call("init", { build, threads: threads ?? d.threads, gpu, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory: lowMemory ?? d.lowMemory, memoryMB, assetsUrl: assets, host: hostIdentity() });
+      rt.info = await rt.call("init", { build, threads: threads ?? d.threads, gpu, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory: lowMemory ?? d.lowMemory, memoryMB, assetsUrl: assets, diagnose: !!globalThis.__antDiagnose, host: hostIdentity() });
       if (settings) await rt.call("configure", settings);
     } catch (e) { worker.terminate(); throw e; }
     live.add(new WeakRef(rt));
@@ -147,12 +161,6 @@ export class AntRuntime {
   }
 
   /** Stop the worker and its threads, and free the model. */
-  dispose() {
-    const err = new AntError("disposed", "the runtime was disposed");
-    this.#broken ??= err;
-    this.#worker.terminate();
-    for (const p of this.#pending.values()) p.reject(err);
-    this.#pending.clear();
-  }
+  dispose() { this.#stop(new AntError("disposed", "the runtime was disposed")); }
 }
 

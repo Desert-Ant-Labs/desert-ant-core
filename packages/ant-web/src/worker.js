@@ -104,7 +104,7 @@ async function flushLicenses() {
   return core ? (await core.exports.flushLicenses?.()) ?? true : true;
 }
 
-async function init({ build = "auto", threads = 0, gpu = false, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory, memoryMB = 0, assetsUrl, host }) {
+async function init({ build = "auto", threads = 0, gpu = false, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory, memoryMB = 0, assetsUrl, diagnose, host }) {
   if (assetsUrl) builds = new URL("builds/", assetsUrl);
   if (host) hostIdentity(host);
   // WEB PROTOTYPE: mel: "swift" keeps Voz's Swift mel (AntWebMel) for comparison; the Ant Kernels' C mel (mel.c) otherwise.
@@ -124,7 +124,7 @@ async function init({ build = "auto", threads = 0, gpu = false, mel, split, gpuS
   if (!f.sharedMemory) threads = 1;
   const t = Math.max(1, Math.min(24, threads | 0 || 1));
   checkMemory(f, memoryMB);
-  config = { build, threads: t, features: f, gpu, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory, host };
+  config = { build, threads: t, features: f, gpu, mel, split, gpuSlots, cpuThreads, gpuSub, fma, lowMemory, diagnose, host };
   return { build, threads: t, lowMemory: !!lowMemory, gpu: false, gpuAsked: gpu, gpuReason: gpu ? "the WebGPU encoder starts once Voz loads" : null, features: f };
 }
 
@@ -221,7 +221,7 @@ async function startCore(name, fetchOpts) {
     } catch (e) { par.stop(); throw e; }
   }
   if (par.warning) { log.push(par.warning); config.threads = 1; config.warning = par.warning; }
-  if (par.kernel) {
+  if (par.kernel && config.diagnose) {
     // What the page reads when a call stalls (diagnose() in index.js): the kernel module's job and threads.
     self.postMessage({ id: 0, diag: { buffer: memory.buffer, job: par.kernel.exports.ant_par_job(), where: par.kernel.exports.ant_par_where(),
       calls: par.calls.buffer, threads: t } });
@@ -572,6 +572,8 @@ let queue = Promise.resolve();
 let pulls = 0;
 const waiting = new Map();
 self.onmessage = (e) => {
+  // The page is done with this runtime, out of the queue: it terminates this worker on the answer.
+  if (e.data.stop) { dropCore(); self.postMessage({ stopped: true }); return; }
   // The page's answer to a pull, out of the queue: the call that asked is waiting on it.
   if (e.data.pulled) {
     const w = waiting.get(e.data.pulled);

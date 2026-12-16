@@ -23,6 +23,7 @@ import { Voz, decodeAudio } from "@desert-ant-labs/ant-web/voz";
 // ?bench=1 runs the measurement: clear=1 empties the model cache first (a cold load), clip= the file under ./clips/,
 // runs= full transcriptions after the first window; the result is posted to /result?label=.
 const q = new URLSearchParams(location.search);
+globalThis.__antDiagnose = q.get("bench") === "1";
 const t0 = performance.now();
 const status = document.getElementById("status"), out = document.getElementById("out");
 const say = (s) => { status.textContent = s; };

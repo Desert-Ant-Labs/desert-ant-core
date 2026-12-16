@@ -20,6 +20,7 @@ import { features, AntError, diagnose, coreWhere } from "@desert-ant-labs/ant-we
 import { Titles } from "@desert-ant-labs/ant-web/title";
 
 const q = new URLSearchParams(location.search);
+globalThis.__antDiagnose = q.get("watch") === "1";
 let said = "";
 const say = (s) => { document.getElementById("status").textContent = s; if (s !== said) console.log(s); said = s; };
 const res = { label: q.get("label") ?? "title-gate", ua: navigator.userAgent, features: features(), started: new Date().toISOString() };
