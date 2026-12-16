@@ -8,7 +8,7 @@ public enum UhmModel: ModelDeclaration {
     public static let id = "uhm"
     public static let product = "Uhm"
     public static let revision = "v1.2.1"
-    public static let sdkVersion = "7.0.0"
+    public static let sdkVersion = "7.0.1"
     public static let summary = "On-device filler-word detection: frame-precise \"uh\"/\"um\"/\"hmm\" spans."
 
     /// The SDK default. A caller-selected tier (`Uhm(quality:)`) downloads
