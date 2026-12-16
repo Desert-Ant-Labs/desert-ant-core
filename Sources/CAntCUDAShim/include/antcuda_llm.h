@@ -36,6 +36,19 @@ typedef struct {
     uint64_t device_bytes;
 } akc_llm_info;
 
+/* How akc_llm_generate_sampled picks each token, by the SDK's top-k, top-p rule: the top_k most likely tokens (higher
+   logit first, then lower id), then the fewest of those whose probabilities at `temperature` reach top_p, one of them
+   drawn by a SplitMix64 generator that starts at `seed` on every call. top_k at most AKC_LLM_MAX_TOP_K. */
+typedef struct {
+    int struct_size;
+    int top_k;
+    float top_p;
+    float temperature;
+    uint64_t seed;
+} akc_llm_sampling;
+
+#define AKC_LLM_MAX_TOP_K 1024
+
 typedef struct {
     int struct_size;
     int canvas_length;
@@ -90,6 +103,31 @@ akc_status akc_llm_generate_diffusion(akc_llm *m, const int32_t *prompt, int pro
                                       akc_llm_diffusion_stats *stats_out,
                                       akc_llm_token_cb token_cb, akc_llm_diffusion_step_cb step_cb,
                                       void *user_ctx, int timeout_ms);
+/* Optional exports, absent from kernels releases up to v0.1.1: resolve them at run time and treat a missing one as
+   "greedy only". akc_llm_can_sample says whether this model draws with `s` on the GPU (1) or not (0).
+   akc_llm_generate_sampled is akc_llm_generate with each token drawn by `s`; top_k <= 1 or temperature <= 0 is
+   akc_llm_generate itself. A model that speculates draws one draw per token it emits, so a seed gives the tokens it
+   gives without speculation. */
+int akc_llm_can_sample(akc_llm *m, const akc_llm_sampling *s);
+akc_status akc_llm_generate_sampled(akc_llm *m, const int32_t *prompt, int prompt_len, int max_new,
+                                    const int32_t *stops, int nstops, const akc_llm_sampling *s,
+                                    int32_t *tokens, int *count, int *stopped,
+                                    akc_llm_token_cb cb, void *user_ctx, int timeout_ms);
+/* Optional exports, absent from kernels releases up to v0.1.1: resolve both or neither. A model with a draft (an
+   EAGLE-3 draft baked into a Gemma 4 or dense file) speculates unless akc_llm_set_speculative turned it off; the
+   setting holds from the next call on, and akc_llm_open sets it back to on. akc_llm_last_spec_stats gives what the
+   last generate call's speculation did: its verify rounds, the tokens it drafted and the drafts it accepted, all zero
+   when that call did not speculate. A call that stops drafting partway, once its rounds stop paying, counts only the
+   rounds before. */
+typedef struct {
+    int struct_size;
+    int64_t rounds;
+    int64_t drafted;
+    int64_t accepted;
+} akc_llm_spec_stats;
+
+akc_status akc_llm_set_speculative(akc_llm *m, int enabled);
+akc_status akc_llm_last_spec_stats(akc_llm *m, akc_llm_spec_stats *out);
 void akc_llm_close(akc_llm *m);
 
 #ifdef __cplusplus

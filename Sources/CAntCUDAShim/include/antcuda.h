@@ -50,7 +50,7 @@ typedef enum {
   AKC_TIMEOUT = 8,          /* a call passed its deadline; the stream is dead */
   AKC_DEVICE_LOST = 9,      /* a sticky CUDA error; every model and stream in the process is dead */
   AKC_INTERNAL = 10,
-  AKC_NON_FINITE = 11       /* akc_decoder_generate only: a step's logits held a NaN or an infinity */
+  AKC_NON_FINITE = 11       /* akc_decoder_generate and akc_llm_generate_sampled: a step's logits held a NaN or an infinity */
 } akc_status;
 
 typedef struct {

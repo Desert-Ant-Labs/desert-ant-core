@@ -7,13 +7,23 @@ import Foundation
 import Testing
 
 @Suite(.serialized) struct CUDALibraryDamageTests {
-    /// This process's own executable, as the source of real ELF bytes: a position-independent one has the same program
-    /// headers a shared object has.
+    /// Real ELF bytes from this process: its executable, a position-independent one with the same program headers a
+    /// shared object has, or, when that is too short (a test runner that loads the tests as a library), the first
+    /// mapped shared object that is long enough.
     static func elfBytes(_ count: Int) throws -> Data {
-        let exe = URL(fileURLWithPath: "/proc/self/exe").resolvingSymlinksInPath()
-        let bytes = try Data(contentsOf: exe, options: .alwaysMapped).prefix(count)
-        try #require(bytes.count == count && bytes.prefix(4) == Data([0x7f, 0x45, 0x4c, 0x46]))
-        return bytes
+        // /proc files report a size of 0, so they're read to their end rather than by size.
+        let maps = (try? FileHandle(forReadingFrom: URL(fileURLWithPath: "/proc/self/maps")).readToEnd())
+            .flatMap { $0.map { String(decoding: $0, as: UTF8.self) } } ?? ""
+        let mapped = maps.split(separator: "\n").compactMap { line in
+            line.split(separator: " ", omittingEmptySubsequences: true).last.map(String.init)
+        }.filter { $0.hasPrefix("/") && $0.contains(".so") }
+        for path in ["/proc/self/exe"] + mapped {
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard let bytes = try? Data(contentsOf: url, options: .alwaysMapped).prefix(count),
+                  bytes.count == count, bytes.prefix(4) == Data([0x7f, 0x45, 0x4c, 0x46]) else { continue }
+            return Data(bytes)
+        }
+        throw CocoaError(.fileReadCorruptFile)
     }
 
     /// A folder holding a libantcuda.so of `bytes` of a real library's first bytes.
@@ -64,6 +74,32 @@ import Testing
         let (r, why) = open(path)
         #expect(r == Int32(AKC_NO_LIBRARY.rawValue))
         #expect(why.contains("not a 64-bit ELF shared object"), "\(why)")
+    }
+
+    /// Where the shim looks first: a libantcuda.so in the test executable's folder.
+    static let besideExecutable = URL(fileURLWithPath: "/proc/self/exe").resolvingSymlinksInPath()
+        .deletingLastPathComponent().appendingPathComponent("libantcuda.so").path
+
+    /// A library beside the executable that its group can write is skipped, as one every user can write is: another
+    /// member of the group could have replaced it. Without that bit, the same file is checked, and found not to be ELF.
+    /// The test stands aside when a real library already sits there, rather than replace or misread it.
+    @Test(.enabled(if: !FileManager.default.fileExists(atPath: CUDALibraryDamageTests.besideExecutable),
+                   "a libantcuda.so already sits beside the test executable"))
+    func oneBesideTheExecutableThatItsGroupCanWriteIsSkipped() throws {
+        let path = Self.besideExecutable
+        try Data("not a library".utf8).write(to: URL(fileURLWithPath: path))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        try #require(chmod(path, 0o664) == 0)
+        let (r, why) = open(nil)
+        // A machine with the real library elsewhere loads that one; only the reasons of a failed search say what happened.
+        guard r != 0 else { return }
+        #expect(why.contains("skipped \(path): it is writable by its group"), "\(why)")
+
+        try #require(chmod(path, 0o644) == 0)
+        let (r2, why2) = open(nil)
+        guard r2 != 0 else { return }
+        #expect(why2.contains("not a 64-bit ELF shared object"), "\(why2)")
     }
 }
 #endif

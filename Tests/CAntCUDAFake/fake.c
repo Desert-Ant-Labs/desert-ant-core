@@ -1,5 +1,7 @@
 #include "antcuda_fake.h"
 #include "antcuda.h"
+#include "antcuda_llm.h"
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +17,13 @@
 
 static atomic_int mode, released, lost, closes, destroys, encodes, streams_made, transcribes, window_calls, widest_call, call_delay_ms, at_once, most_at_once;
 static atomic_int stagings, staged_calls, staged_mels;
-static atomic_int dec_opens, dec_closes, dec_generates;
+static atomic_int dec_opens, dec_closes, dec_generates, dec_slow_ms;
+static atomic_int llm_sampled_calls;
+/* the fake's speculation: on unless akc_llm_set_speculative turned it off, and what the last generate call did */
+static atomic_int llm_speculative = 1;
+static atomic_int llm_spec_stats_fails;
+static akc_llm_spec_stats llm_last_spec;
+static akc_llm_sampling llm_last_sampling;
 static const char *const default_build = "fake CUDA 12.9, sm_90a sm_120";
 static char build[128] = "fake CUDA 12.9, sm_90a sm_120";
 static int last_device, last_max_windows, last_decode;
@@ -55,6 +63,7 @@ void acs_fake_set(int m) {
     atomic_store(&dec_opens, 0);
     atomic_store(&dec_closes, 0);
     atomic_store(&dec_generates, 0);
+    atomic_store(&dec_slow_ms, 0);
     snprintf(build, sizeof build, "%s", default_build);
     last_device = -1;
     last_max_windows = 0;
@@ -70,6 +79,7 @@ int acs_fake_stagings(void) { return atomic_load(&stagings); }
 int acs_fake_staged_calls(void) { return atomic_load(&staged_calls); }
 int acs_fake_staged_mels(void) { return atomic_load(&staged_mels); }
 void acs_fake_set_call_delay(int ms) { atomic_store(&call_delay_ms, ms); }
+void acs_fake_set_decoder_slow(int ms) { atomic_store(&dec_slow_ms, ms); }
 static void call_delay(void) {
     const int n = atomic_fetch_add(&at_once, 1) + 1;
     for (int m = atomic_load(&most_at_once); n > m && !atomic_compare_exchange_weak(&most_at_once, &m, n);) {}
@@ -398,7 +408,7 @@ static akc_status fake_decoder_generate(akc_decoder *d, const int32_t *prompt, i
     case ACS_FAKE_DECODER_LOST: return fail(AKC_DEVICE_LOST, "an illegal memory access was encountered");
     case ACS_FAKE_DECODER_SLOW:
 #if !defined(_WIN32)
-        usleep(300 * 1000);
+        usleep((atomic_load(&dec_slow_ms) ? atomic_load(&dec_slow_ms) : 300) * 1000);
 #endif
         break;
     default: break;
@@ -416,6 +426,132 @@ static akc_status fake_decoder_generate(akc_decoder *d, const int32_t *prompt, i
 }
 
 static void fake_decoder_close(akc_decoder *d) { atomic_fetch_add(&dec_closes, 1); free(d); }
+
+struct akc_llm { int unused; };
+static struct akc_llm fake_llm_model;
+
+static int fake_llm_abi(void) { return AKC_LLM_ABI_VERSION; }
+static int fake_llm_process_lost(void) { return 0; }
+static akc_status fake_llm_open(const akc_llm_options *o, akc_llm **out, akc_llm_info *info) {
+    (void)o;
+    *out = &fake_llm_model;
+    if (info) {
+        memset(info, 0, sizeof *info);
+        info->vocab = ACS_FAKE_VOCAB;
+        info->context = ACS_FAKE_CONTEXT;
+        info->layers = 1;
+    }
+    return AKC_OK;
+}
+static akc_status fake_llm_reset(akc_llm *m) { (void)m; return AKC_OK; }
+/* What a generate call that emitted n tokens records: with speculation on, one verify round for every two tokens
+ * after the first, each drafting two tokens and accepting one; nothing with it off. */
+static void fake_llm_record_spec(int n) {
+    memset(&llm_last_spec, 0, sizeof llm_last_spec);
+    llm_last_spec.struct_size = (int)sizeof llm_last_spec;
+    if (!atomic_load(&llm_speculative) || n < 2) return;
+    llm_last_spec.rounds = n / 2;
+    llm_last_spec.drafted = 2 * llm_last_spec.rounds;
+    llm_last_spec.accepted = llm_last_spec.rounds;
+}
+static akc_status fake_llm_set_speculative(akc_llm *m, int enabled) {
+    (void)m;
+    atomic_store(&llm_speculative, enabled != 0);
+    return AKC_OK;
+}
+static akc_status fake_llm_last_spec_stats(akc_llm *m, akc_llm_spec_stats *out) {
+    (void)m;
+    if (!out) return AKC_BAD_ARGUMENT;
+    if (atomic_load(&llm_spec_stats_fails)) return AKC_INTERNAL;
+    *out = llm_last_spec;
+    out->struct_size = (int)sizeof *out;
+    return AKC_OK;
+}
+static void fake_llm_close(akc_llm *m) { (void)m; }
+static akc_status fake_llm_generate(akc_llm *m, const int32_t *prompt, int prompt_len, int max_new, const int32_t *stops,
+                                    int nstops, int32_t *tokens, int *count, int *stopped, akc_llm_token_cb cb,
+                                    void *user_ctx, int timeout_ms) {
+    (void)m; (void)timeout_ms;
+    int k = acs_fake_reply(prompt, prompt_len, max_new, stops, nstops, tokens, stopped);
+    int n = 0;
+    while (n < k) {
+        n++;
+        if (cb && !cb(tokens[n - 1], user_ctx)) break;
+    }
+    if (count) *count = n;
+    fake_llm_record_spec(n);
+    return AKC_OK;
+}
+static int fake_llm_can_sample(akc_llm *m, const akc_llm_sampling *s) {
+    if (!m || !s) return 0;
+    if (s->top_k <= 1 || !(s->temperature > 0.f)) return 1;
+    return s->top_k <= AKC_LLM_MAX_TOP_K && isfinite(s->temperature);
+}
+static akc_status fake_llm_generate_sampled(akc_llm *m, const int32_t *prompt, int prompt_len, int max_new,
+                                            const int32_t *stops, int nstops, const akc_llm_sampling *s, int32_t *tokens,
+                                            int *count, int *stopped, akc_llm_token_cb cb, void *user_ctx,
+                                            int timeout_ms) {
+    (void)prompt; (void)prompt_len; (void)timeout_ms;
+    if (count) *count = 0;
+    if (stopped) *stopped = 0;
+    if (!fake_llm_can_sample(m, s)) {
+        snprintf(error_text, sizeof error_text, "fake: these sampling settings are past the library's limits");
+        return AKC_BAD_ARGUMENT;
+    }
+    atomic_fetch_add(&llm_sampled_calls, 1);
+    llm_last_sampling = *s;
+    int n = 0;
+    for (int i = 0; i < max_new; i++) {
+        int32_t tok = (int32_t)((s->seed + (unsigned long long)s->top_k + 7ull * (unsigned long long)i) % ACS_FAKE_VOCAB);
+        int stop = 0;
+        for (int j = 0; j < nstops; j++) stop |= stops[j] == tok;
+        if (stop) { if (stopped) *stopped = 1; break; }
+        if (tokens) tokens[n] = tok;
+        n++;
+        if (cb && !cb(tok, user_ctx)) break;
+    }
+    if (count) *count = n;
+    fake_llm_record_spec(n);
+    return AKC_OK;
+}
+
+void *acs_fake_llm_resolve(void *ctx, const char *symbol) {
+    const int exports = ctx ? *(const int *)ctx : ACS_FAKE_LLM_SAMPLES;
+    static const struct { const char *name; void *fn; } table[] = {
+        {"akc_last_error", (void *)fake_last_error},
+        {"akc_process_lost", (void *)fake_llm_process_lost},
+        {"akc_llm_abi_version", (void *)fake_llm_abi},
+        {"akc_llm_open", (void *)fake_llm_open},
+        {"akc_llm_reset", (void *)fake_llm_reset},
+        {"akc_llm_generate", (void *)fake_llm_generate},
+        {"akc_llm_close", (void *)fake_llm_close},
+        {"akc_llm_can_sample", (void *)fake_llm_can_sample},
+        {"akc_llm_generate_sampled", (void *)fake_llm_generate_sampled},
+        {"akc_llm_set_speculative", (void *)fake_llm_set_speculative},
+        {"akc_llm_last_spec_stats", (void *)fake_llm_last_spec_stats},
+    };
+    if ((exports == ACS_FAKE_LLM_NO_SAMPLING || exports == ACS_FAKE_LLM_HALF_SAMPLING ||
+         exports == ACS_FAKE_LLM_NO_SPECULATION) &&
+        (strcmp(symbol, "akc_llm_set_speculative") == 0 || strcmp(symbol, "akc_llm_last_spec_stats") == 0)) return NULL;
+    if (exports == ACS_FAKE_LLM_HALF_SPECULATION && strcmp(symbol, "akc_llm_last_spec_stats") == 0) return NULL;
+    if (exports == ACS_FAKE_LLM_NO_SAMPLING &&
+        (strcmp(symbol, "akc_llm_can_sample") == 0 || strcmp(symbol, "akc_llm_generate_sampled") == 0)) return NULL;
+    if (exports == ACS_FAKE_LLM_HALF_SAMPLING && strcmp(symbol, "akc_llm_generate_sampled") == 0) return NULL;
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+        if (strcmp(table[i].name, symbol) == 0) return table[i].fn;
+    return NULL;
+}
+
+int acs_fake_llm_sampled_calls(void) { return atomic_load(&llm_sampled_calls); }
+int acs_fake_llm_speculative(void) { return atomic_load(&llm_speculative); }
+void acs_fake_llm_set_speculative(int enabled) { atomic_store(&llm_speculative, enabled != 0); }
+void acs_fake_llm_fail_spec_stats(int fail) { atomic_store(&llm_spec_stats_fails, fail != 0); }
+void acs_fake_llm_last_sampling(int *top_k, float *top_p, float *temperature, unsigned long long *seed) {
+    if (top_k) *top_k = llm_last_sampling.top_k;
+    if (top_p) *top_p = llm_last_sampling.top_p;
+    if (temperature) *temperature = llm_last_sampling.temperature;
+    if (seed) *seed = (unsigned long long)llm_last_sampling.seed;
+}
 
 void *acs_fake_resolve(void *ctx, const char *symbol) {
     (void)ctx;

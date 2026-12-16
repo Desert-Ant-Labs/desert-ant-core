@@ -3,14 +3,14 @@
  * acs_open_library dlopens the library, resolves every akc_* symbol (the akc_decoder_* ones as optional) and refuses a library whose akc_abi_version()
  * differs from the AKC_ABI_VERSION in antcuda.h. A missing library, a missing symbol or an ABI mismatch returns
  * AKC_NO_LIBRARY with the reason in err; a missing or old NVIDIA driver comes back from the library's own calls as
- * AKC_NO_DRIVER. Only Linux loads the library; every other platform gets AKC_NO_LIBRARY.
+ * AKC_NO_DRIVER. Only Linux and Windows load the library; every other platform gets AKC_NO_LIBRARY.
  *
  * Once any call returns AKC_DEVICE_LOST or AKC_TIMEOUT, the handle counts as lost: every later call returns
  * AKC_DEVICE_LOST without entering the library, and teardown leaks instead of calling it, so nothing waits on a dead
  * context. acs_device_count runs on a thread of its own with a deadline, because cuInit has no timeout of its own.
  *
- * acs_open_resolver builds a handle from a symbol lookup instead of dlopen: the tests' fake library uses it to inject
- * each failure.
+ * acs_open_resolver and acs_open_llm_resolver build a handle from a symbol lookup instead of dlopen: the tests' fake
+ * libraries use them to inject each failure.
  */
 #ifndef ANTCUDA_SHIM_H
 #define ANTCUDA_SHIM_H
@@ -25,7 +25,13 @@ extern "C" {
 typedef struct acs_lib acs_lib;
 typedef void *(*acs_resolve)(void *ctx, const char *symbol);
 
-/* path NULL searches the default library path for libantcuda.so. Returns AKC_OK or AKC_NO_LIBRARY. */
+/* path NULL searches for libantcuda.so (antcuda.dll on Windows): the running executable's folder, then
+ * LD_LIBRARY_PATH's folders and the usual library folders (PATH's absolute folders on Windows), then the loader's own
+ * search by name, which on Windows skips the working directory. On Linux the executable's folder counts only when no
+ * other user can have put the file there: a folder every user can write, a group-writable folder another user owns,
+ * a file another user owns, or a file its group or every user can write is skipped. A copy that is damaged, of
+ * another ABI or skipped moves the search to the next place; when none loads, err gives the first such reason, with
+ * the file's path. Returns AKC_OK or AKC_NO_LIBRARY. */
 int acs_open_library(const char *path, acs_lib **out, char *err, int errlen);
 int acs_open_resolver(acs_resolve resolve, void *ctx, acs_lib **out, char *err, int errlen);
 /* Frees the handle, and dlcloses the library unless it is lost. */
@@ -83,10 +89,15 @@ int acs_decoder_generate(acs_lib *l, akc_decoder *d, const int32_t *prompt, int 
                          char *err, int errlen);
 void acs_decoder_close(acs_lib *l, akc_decoder *d);
 
+/* path, else $ANT_CUDA_LLM_LIB, loads that file alone. Without either, searches as acs_open_library does for
+ * libantcuda_llm.so (antcuda_llm.dll), then for libantcuda.so (antcuda.dll), which carries the same calls. */
 int acs_open_llm_library(const char *path, acs_lib **out, char *err, int errlen);
+int acs_open_llm_resolver(acs_resolve resolve, void *ctx, acs_lib **out, char *err, int errlen);
 int acs_has_llm(acs_lib *l);
 int acs_has_llm_diffusion(acs_lib *l);
 int acs_has_llm_rewind(acs_lib *l);
+/* 1 when the library draws top-k, top-p tokens on the GPU (kernels releases after v0.1.1) */
+int acs_has_llm_sampling(acs_lib *l);
 int acs_llm_open(acs_lib *l, const akc_llm_options *o, akc_llm **out, akc_llm_info *info, char *err, int errlen);
 int acs_llm_reset(acs_lib *l, akc_llm *m, char *err, int errlen);
 int acs_llm_rewind(acs_lib *l, akc_llm *m, int pos, char *err, int errlen);
@@ -98,6 +109,18 @@ int acs_llm_generate_diffusion(acs_lib *l, akc_llm *m, const int32_t *prompt, in
                                int32_t *tokens, int *count, int *stopped, akc_llm_diffusion_stats *stats_out,
                                akc_llm_token_cb token_cb, akc_llm_diffusion_step_cb step_cb, void *user_ctx,
                                int timeout_ms, char *err, int errlen);
+/* 1 when model `m` draws with `s` on the GPU, 0 when it cannot or the library has no GPU sampling */
+int acs_llm_can_sample(acs_lib *l, akc_llm *m, const akc_llm_sampling *s);
+int acs_llm_generate_sampled(acs_lib *l, akc_llm *m, const int32_t *prompt, int prompt_len, int max_new,
+                             const int32_t *stops, int nstops, const akc_llm_sampling *s, int32_t *tokens, int *count,
+                             int *stopped, akc_llm_token_cb cb, void *user_ctx, int timeout_ms, char *err, int errlen);
+/* 1 when the library switches speculation per call and reports what it did (both exports) */
+int acs_has_llm_speculation(acs_lib *l);
+/* takes effect on the next generate call; AKC_NO_LIBRARY when the library has no switch */
+int acs_llm_set_speculative(acs_lib *l, akc_llm *m, int enabled, char *err, int errlen);
+/* the last generate call's rounds, drafted and accepted tokens, all zero when it did not speculate; *out is zeroed
+   first, so a library without the export reads as no speculation */
+int acs_llm_last_spec_stats(acs_lib *l, akc_llm *m, akc_llm_spec_stats *out, char *err, int errlen);
 void acs_llm_close(acs_lib *l, akc_llm *m);
 
 #ifdef __cplusplus
