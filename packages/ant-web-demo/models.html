@@ -26,6 +26,7 @@ import { Titles } from "@desert-ant-labs/ant-web/title";
 // ?model=clips|title. ?bench=1 measures: clear=1 empties the model cache first (a cold load), input= the file under
 // ./clips/ (Clips: a JSON array of sentences; Title: text), runs= calls after the first; posted to /result?label=.
 const q = new URLSearchParams(location.search);
+globalThis.__antDiagnose = q.get("bench") === "1";
 const name = q.get("model") ?? "clips";
 const t0 = performance.now();
 const status = document.getElementById("status"), out = document.getElementById("out");

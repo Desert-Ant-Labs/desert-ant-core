@@ -101,6 +101,8 @@ export function fixture({ models, cores }) {
         test, posted,
         /// The page's answer to a pull: samples, or an error message.
         answer(pull, samples, error) { scope.onmessage({ data: { pulled: pull, samples, error } }); },
+        /// The page is done with the runtime.
+        stop() { scope.onmessage({ data: { stop: true } }); },
         call(op, args) {
           const i = ++id;
           return new Promise((resolve) => { pending.set(i, resolve); scope.onmessage({ data: { id: i, op, args } }); });
