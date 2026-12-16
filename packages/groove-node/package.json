@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/groove",
-  "version": "7.0.0",
+  "version": "7.0.1",
   "description": "Find the beats, bars, tempo, drum hits, sections and energy of a song, in the browser (Ant Kernels) or in Node (native).",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -66,8 +66,8 @@
     "README.md"
   ],
   "dependencies": {
-    "@desert-ant-labs/ant-web": "^7.0.0",
-    "@desert-ant-labs/core": "^7.0.0"
+    "@desert-ant-labs/ant-web": "^7.0.1",
+    "@desert-ant-labs/core": "^7.0.1"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"

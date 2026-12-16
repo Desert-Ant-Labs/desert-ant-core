@@ -13,7 +13,7 @@ public enum GrooveModel: ModelDeclaration {
     public static let id = "groove"
     public static let product = "Groove"
     public static let revision = "v1.1.0"
-    public static let sdkVersion = "7.0.0"
+    public static let sdkVersion = "7.0.1"
     public static let summary = "On-device music analysis: beats, bars, tempo, drum hits, sections and energy."
 
     /// Core ML keys its Neural Engine cache by path, so the generated program needs a stable name.
