@@ -26,7 +26,7 @@ Pass Gist a title, a post or a longer description and get its topics back, from 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `Gist` product to your target.
@@ -34,7 +34,7 @@ Then add the `Gist` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.0"))
+implementation(platform("ai.desertant:bom:7.0.1"))
 implementation("ai.desertant:gist")
 ```
 
@@ -106,10 +106,14 @@ channelTopics(posts, { topN: 5 });
 
 ### Choosing a variant
 
-For English and Latin-script text, the English-only weights are 12MB, against 75MB for the multilingual weights. Only the Swift SDK can select the English build:
+For English and Latin-script text, the English-only weights are 12MB, against 75MB for the multilingual weights. The Swift and Kotlin SDKs can select the English build:
 
 ```swift
 let gist = Gist(variant: .english)
+```
+
+```kotlin
+val gist = Gist(context, variant = GistVariant.ENGLISH)
 ```
 
 ## Files
@@ -151,7 +155,7 @@ The Hugging Face repo holds two builds of the same 36-topic model:
 
 The English build is the same model with a smaller embedding and tokenizer. On English input, the English build gives the same topics as the multilingual build. The English build doesn't cover non-Latin scripts (CJK, Arabic, Cyrillic, …). Use the English build only when the input is reliably English or Latin script.
 
-The JavaScript and Kotlin SDKs load only the multilingual build.
+The JavaScript SDK loads only the multilingual build.
 
 ## Evaluation
 

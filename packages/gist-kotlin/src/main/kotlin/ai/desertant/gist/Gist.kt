@@ -4,8 +4,6 @@ import ai.desertant.core.ComputeUnits
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 
-/** The catalog id, which is how the shared native layer is asked for Gist. */
-private const val MODEL_ID = "gist"
 private const val MODEL_NAME = "Gist"
 
 /** A single predicted topic and its probability, from [Gist.classify]. */
@@ -17,6 +15,21 @@ data class Topic(
     /** The model's probability, from `0.0` to `1.0`. */
     val score: Double,
 )
+
+/** Which published Gist model a [Gist] loads. Each downloads only its own files. */
+enum class GistVariant(
+    /** How the native layer is asked for it. Must match Sources/Gist/Binding.swift. */
+    internal val modelId: String,
+) {
+    /** 36 topics across 101 languages, about 75 MB of weights. The default. */
+    MULTILINGUAL("gist"),
+
+    /**
+     * The same 36 topics for English and Latin-script text only, about 12 MB of
+     * weights. [ai.desertant.core.DesertAnt.recentRuns] names it `gist/english`.
+     */
+    ENGLISH("gist/english"),
+}
 
 /** Thrown when the model cannot be created, loaded, or run. */
 class GistException(message: String) : Exception(message)
@@ -33,20 +46,21 @@ class GistException(message: String) : Exception(message)
  * gist.close()
  * ```
  *
- * The English-only model build is selectable from the Swift SDK only.
- *
  * @param directory the model's home. Files already there are adopted (so an app
  *   that ships the model just points at the folder it unpacked it into),
  *   otherwise the model is downloaded into it. Omit to use the app cache.
  * @param computeUnits the hardware the model may run on (see [ComputeUnits]).
+ * @param variant the model to load (see [GistVariant]). Both can share a
+ *   [directory].
  */
 class Gist @JvmOverloads constructor(
     context: android.content.Context,
     directory: String? = null,
     computeUnits: ComputeUnits = ComputeUnits.ALL,
+    variant: GistVariant = GistVariant.MULTILINGUAL,
 ) : AutoCloseable {
     private val model =
-        LoadedModel(MODEL_ID, MODEL_NAME, context, directory, ::GistException, GistNative, null, computeUnits)
+        LoadedModel(variant.modelId, MODEL_NAME, context, directory, ::GistException, GistNative, null, computeUnits)
 
     companion object
 

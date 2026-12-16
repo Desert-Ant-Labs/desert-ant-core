@@ -58,6 +58,16 @@ class GistTest {
         }
     }
 
+    @Test fun englishVariantClassifiesEnglishText() = runBlocking {
+        Gist(ApplicationProvider.getApplicationContext(), variant = GistVariant.ENGLISH).use { english ->
+            english.download()
+            assertTrue(english.isDownloaded())
+            val topics = english.classify("A one-pan roast chicken recipe for weeknights")
+            assertTrue("got ${topics.map { it.slug }}", topics.any { it.slug == "food-drink" })
+            assertEquals(36, english.scores("How to start a podcast with just your iPhone").size)
+        }
+    }
+
     @Test fun scoresCoverTheTaxonomy() = runTest {
         val scores = gist.scores("How to start a podcast with just your iPhone")
         assertEquals(36, scores.size)

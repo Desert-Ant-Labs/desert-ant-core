@@ -7,6 +7,10 @@ desertAntSdk {
         "36-topic taxonomy across 101 languages, fully on device."
 }
 
+dependencies {
+    testImplementation(libs.junit)
+}
+
 android {
     sourceSets.getByName("androidTest").assets.srcDir(rootDir.resolve("Tests/GistTests/Resources"))
 }
