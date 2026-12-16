@@ -363,14 +363,16 @@ A PR body tells a reviewer what changed and what to check. The diff shows how.
 
 - Open with the change in one or two sentences. For a fix, say what was broken
   as a user saw it.
-- List separate changes one per line, only when there is more than one. No bold
-  lead-ins.
 - Add only what the diff doesn't show: a breaking change, a trade-off, a
   follow-up, or the part that needs a careful look.
 - Say what you ran, with the command. A test you added is not a test you ran.
   "Not run" is a fine answer.
-- No headings, tables, file lists, pasted output, abandoned attempts, the story
-  of the bug, or empty sections.
+- No headings, file lists, pasted output, abandoned attempts, the story of the
+  bug, or empty sections.
+- Use basic formatting like lists, tables or code blocks only when it helps the
+  reviewer check something a sentence would make harder: separate changes or
+  steps, values to compare across rows, a command or API to run or call. No
+  bold lead-ins.
 - Most PRs need under 100 words. A PR the title fully explains, like a version
   bump, needs no body.
 - Before you open the PR, read the body against the final diff. Remove any
