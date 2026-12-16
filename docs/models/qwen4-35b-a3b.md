@@ -9,7 +9,7 @@ Converted .antk weights for Qwen4-35B-A3B, packaged for the Desert Ant SDK.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux |
 | **Upstream** | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) |
-| **Weights** | [v0.1.2](https://huggingface.co/desert-ant-labs/qwen4-35b-a3b/tree/v0.1.2) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/qwen4-35b-a3b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
@@ -23,7 +23,7 @@ Use Qwen4-35B-A3B for complex coding, writing, and multi-step reasoning on deskt
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -55,15 +55,17 @@ For multi-turn sessions, thinking mode, and explicit backend selection, see the 
 
 ## Files and editions
 
-This repository provides two Standard profiles plus the upstream tokenizer:
+This repository provides a Desert Ant Silver edition, two Standard profiles, and the upstream tokenizer. `LLM.load(.qwen4_35B_A3B)` loads Desert Ant Silver; `.qwen4_35B_A3BStandard` loads the default Standard profile.
 
-- **Standard 4-bit (MXFP4/NL4, `qwen4-m3.antk`):** Default 4-bit mixed-precision profile (26.91GB).
-- **Compact 32GB Mac profile (`qwen4-x.antk`):** Reduced-footprint profile tuned for 32GB unified-memory Macs (24.23GB).
+- **Desert Ant Silver (sub-4-bit, `qwen4-35b-a3b-silver.antk`):** Mixed 2-bit and 3-bit routed MoE experts (20.62GB).
+- **Standard 4-bit (MXFP4/NL4, `qwen4-m3.antk`):** Default 4-bit mixed-precision profile (27.40GB).
+- **Compact 32GB Mac profile (`qwen4-x.antk`):** Reduced-footprint Standard profile tuned for 32GB unified-memory Macs (24.72GB).
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/qwen4-m3.antk` | Standard 4-bit (MXFP4/NL4) | 26.91GB | `4c4b6a9f239b0b6d97c62607d48902f75ec0ffa7a030a5dd0c8f94d3a6484ba8` |
-| `ant/qwen4-x.antk` | Compact 32GB Mac profile | 24.23GB | `635f56bbabae84edcbc61a1a3067549f48ec98d8d30dcb70b867a2f159a3d207` |
+| `ant/qwen4-35b-a3b-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 20.62GB | `3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259` |
+| `ant/qwen4-m3.antk` | Standard 4-bit (MXFP4/NL4) | 27.40GB | `23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581` |
+| `ant/qwen4-x.antk` | Compact 32GB Mac profile | 24.72GB | `3608500ae3316242999e6495d4f3c67ede00d44cfa32f87899309dd7518ca430` |
 | `tokenizer.json` | Upstream tokenizer | 13.3MB | `acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e` |
 
 ## Performance (Desert Ant SDK 7.0)
@@ -85,7 +87,7 @@ Single-stream decode speeds (`B=1`), with plain and speculative decoding shown s
 - Quantized weights are lossy relative to the upstream BF16 checkpoint.
 - Capability boundaries, factual accuracy, and safety behavior follow the upstream `Qwen/Qwen4-35B-A3B` model.
 - Qwen4-35B-A3B requires 32GB or more of system memory or GPU VRAM and does not target phones.
-- CUDA autoregressive decoding currently uses greedy sampling; non-greedy sampling runs on Metal, Vulkan, or CPU.
+- On CUDA, autoregressive decoding samples with a top-k of at most 1024; a larger top-k runs on Vulkan or CPU.
 
 ## Built on
 

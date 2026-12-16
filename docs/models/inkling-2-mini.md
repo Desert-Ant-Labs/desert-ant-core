@@ -9,7 +9,7 @@ Converted .antk weights for Thinking Machines Lab's Inkling-2-Mini, packaged for
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux |
 | **Upstream** | [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Apache-2.0) |
-| **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/inkling-2-mini/tree/v0.2.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/inkling-2-mini/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
@@ -23,7 +23,7 @@ Use Inkling-2-Mini for coding, math, and technical reasoning on desktops and lap
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -55,16 +55,18 @@ For multi-turn sessions, thinking mode, and explicit backend selection, see the 
 
 ## Files and editions
 
-This repository provides two quantized editions plus the upstream tokenizer:
+This repository provides two quantized editions plus the upstream tokenizer. `LLM.load(.inkling2Mini)` loads Desert Ant Silver; `.inkling2MiniStandard` loads Standard.
 
-- **Standard 4-bit (NVFP4 and NL4):** 4-bit conversion preserving the upstream NVFP4 and nonlinear 4-bit structure (17.54GB).
 - **Desert Ant Silver (sub-4-bit):** Mixed 2-bit and 3-bit routed MoE experts (2-bit routed up projections on layers 0-19, 3-bit down projections and layers 20-23, 8-bit embeddings) with the native DSpark multi-token prediction head embedded inside the single weight file (10.67GB).
+- **Standard 4-bit (NVFP4 and NL4):** 4-bit conversion preserving the upstream NVFP4 and nonlinear 4-bit structure, with the same DSpark multi-token prediction head embedded in the weight file (17.78GB).
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/inkling2-mini-nv4-nl4.antk` | Standard 4-bit (NVFP4 and NL4) | 17.54GB | `8a7ce5ac51b4c61a30583080bf5365f1d1e7ccd4e85d15ba1702a3be42d45a97` |
-| `ant/inkling-2-mini-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit routed MoE up on layers 0-19, 3-bit down and layers 20-23, embedded DSpark MTP) | 10.67GB | `1dfe8b254978eaff5ff1062ad0a033c6868b7d9851429dbdbc31f283fe9f4144` |
+| `ant/inkling-2-mini-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit routed MoE up on layers 0-19, 3-bit down and layers 20-23, embedded DSpark MTP) | 10.67GB | `c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b` |
+| `ant/inkling2-mini-nv4-nl4.antk` | Standard 4-bit (NVFP4 and NL4, embedded DSpark MTP) | 17.78GB | `17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9` |
 | `tokenizer.json` | Upstream tokenizer | 26.2MB | `7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6` |
+
+Both files pin v0.2.1.
 
 ## Performance (Desert Ant SDK 7.0)
 
@@ -84,7 +86,7 @@ Single-stream decode speeds (`B=1`) measured on Desert Ant Silver (2-bit and 3-b
 - Quantized 4-bit and sub-4-bit Silver weights (which use 2-bit routed MoE up projections on layers 0-19) are lossy relative to the upstream checkpoint.
 - Capability boundaries, factual accuracy, and safety behavior follow the upstream `thinkingmachines/Inkling-2-Mini` model.
 - Inkling-2-Mini requires desktop-class memory (24GB minimum for Standard 4-bit, 16GB+ for Silver) and does not target phones.
-- CUDA autoregressive decoding currently uses greedy sampling; non-greedy sampling runs on Metal, Vulkan, or CPU.
+- On CUDA, autoregressive decoding samples with a top-k of at most 1024; a larger top-k runs on Vulkan or CPU.
 
 ## Built on
 

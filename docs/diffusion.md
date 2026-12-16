@@ -21,7 +21,7 @@ At each denoising step, the runtime runs Google's Entropy-Bound sampler: it rank
 DiffusionGemma uses the `LLM` product from `desert-ant-core`:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 ```swift
@@ -151,14 +151,14 @@ DiffusionGemma ships in two `.antk` editions for the same `google/diffusiongemma
 
 | Edition | Descriptor | Quantization | Weight size | Minimum memory | Recommended hardware |
 | --- | --- | --- | --- | --- | --- |
-| Standard | `.diffusionGemma26B` | NL4 | 14.23GB | 24GB | 24GB+ Apple silicon Macs, RTX 4090 / 5090, datacenter NVIDIA GPUs, Vulkan GPUs |
-| Desert Ant Silver | `.diffusionGemma26BSilver` | NL3 | 11.37GB | 16GB | 16GB Apple silicon Macs, 16GB NVIDIA or Vulkan GPUs |
+| Standard | `.diffusionGemma26BStandard` | NL4 | 14.23GB | 24GB | 24GB+ Apple silicon Macs, RTX 4090 / 5090, datacenter NVIDIA GPUs, Vulkan GPUs |
+| Desert Ant Silver (default) | `.diffusionGemma26B` | NL3 | 11.37GB | 16GB | 16GB Apple silicon Macs, 16GB NVIDIA or Vulkan GPUs |
 
-Check device compatibility before loading or prompting the user to pick an edition:
+`.diffusionGemma26B` loads Silver, and `.diffusionGemma26BSilver` names the same file. Check device compatibility before loading or prompting the user to pick an edition:
 
 ```swift
-let standard = LLMDescriptor.diffusionGemma26B.checkCompatibility()
-let silver = LLMDescriptor.diffusionGemma26BSilver.checkCompatibility()
+let standard = LLMDescriptor.diffusionGemma26BStandard.checkCompatibility()
+let silver = LLMDescriptor.diffusionGemma26B.checkCompatibility()
 
 switch standard {
 case .supported(let backend):

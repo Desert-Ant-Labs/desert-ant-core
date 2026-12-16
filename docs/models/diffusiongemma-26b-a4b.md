@@ -23,7 +23,7 @@ DiffusionGemma is a 26B Mixture-of-Experts model (4B active parameters per forwa
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -55,14 +55,18 @@ For canvas controls (`LLMDiffusionOptions`), live denoising previews, and CUDA C
 
 ## Files and editions
 
-This repository ships the Standard 4-bit (NL4) edition and the upstream tokenizer:
+This repository provides two quantized editions plus the upstream tokenizer. `LLM.load(.diffusionGemma26B)` loads Desert Ant Silver; `.diffusionGemma26BStandard` loads Standard.
 
+- **Desert Ant Silver (NL3):** 3-bit nonlinear quantization for 16GB machines (11.37GB).
 - **Standard 4-bit (NL4):** 4-bit nonlinear quantization across MoE experts, dense attention, MLP, self-conditioning, and tied embeddings (14.23GB).
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
+| `ant/diffusiongemma-26b-a4b-silver.antk` | Desert Ant Silver (NL3) | 11.37GB | `aed8f686199ff7dbd66a0c0b060ddde58548bb4c1e46debac4357151d0d96021` |
 | `ant/diffusiongemma-26b-a4b-nl4.antk` | Standard 4-bit (NL4) | 14.23GB | `ba16588d796c43d9e1c7b24a9e776a8f273a0b095aa98c6dbcc702bd585166f4` |
 | `tokenizer.json` | Upstream tokenizer | 32.2MB | `cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f` |
+
+`ant/diffusiongemma-26b-a4b-nl4.antk` pins v0.1.0, the tag it was first published under, since its bytes did not change. The Silver file pins v0.2.1.
 
 ## Performance (Desert Ant SDK 7.0)
 
