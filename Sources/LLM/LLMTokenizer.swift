@@ -321,23 +321,74 @@ public struct LLMTokenizer: Sendable {
         }
     }
 
+    // Applies the lowest-ranked merge first, leftmost among equals, until none applies. A Metaspace tokenizer such as
+    // Gemma's has no pre-tokenizer split, so one call can see a whole document: the pairs sit in a min-heap keyed by
+    // (rank, position) over a linked list, which keeps a long prompt at O(n log n) instead of rescanning it per merge.
     private func mergeBPE(_ ids: inout [Int32]) {
-        while ids.count > 1 {
-            var bestRank = Int32.max
-            var bestAt = -1
-            var bestID: Int32 = -1
-            for k in 0..<(ids.count - 1) {
-                let key = (UInt64(UInt32(ids[k])) << 32) | UInt64(UInt32(ids[k + 1]))
-                if let hit = ranks[key], hit.rank < bestRank {
-                    bestRank = hit.rank
-                    bestAt = k
-                    bestID = hit.id
+        let n = ids.count
+        guard n > 1 else { return }
+        func rank(_ left: Int32, _ right: Int32) -> (rank: Int32, id: Int32)? {
+            ranks[(UInt64(UInt32(left)) << 32) | UInt64(UInt32(right))]
+        }
+        // Each heap entry is (rank << 32 | left position): the smallest is the next merge, and a position that has
+        // since merged or lost its right neighbor no longer holds that rank's pair, so it is skipped when popped.
+        var heap: [UInt64] = []
+        heap.reserveCapacity(n)
+        func push(_ r: Int32, _ at: Int) {
+            heap.append(UInt64(UInt32(r)) << 32 | UInt64(UInt32(at)))
+            var c = heap.count - 1
+            while c > 0 {
+                let p = (c - 1) / 2
+                if heap[p] <= heap[c] { break }
+                heap.swapAt(p, c)
+                c = p
+            }
+        }
+        func pop() -> UInt64 {
+            let top = heap[0]
+            let last = heap.removeLast()
+            if !heap.isEmpty {
+                heap[0] = last
+                var p = 0
+                while true {
+                    let l = 2 * p + 1, r = l + 1
+                    var m = p
+                    if l < heap.count && heap[l] < heap[m] { m = l }
+                    if r < heap.count && heap[r] < heap[m] { m = r }
+                    if m == p { break }
+                    heap.swapAt(p, m)
+                    p = m
                 }
             }
-            if bestAt < 0 { break }
-            ids[bestAt] = bestID
-            ids.remove(at: bestAt + 1)
+            return top
         }
+        var next = [Int](1...n)
+        var prev = [Int](-1..<(n - 1))
+        next[n - 1] = -1
+        for k in 0..<(n - 1) {
+            if let hit = rank(ids[k], ids[k + 1]) { push(hit.rank, k) }
+        }
+        while !heap.isEmpty {
+            let entry = pop()
+            let at = Int(UInt32(truncatingIfNeeded: entry))
+            let r = next[at]
+            guard ids[at] >= 0, r >= 0, let hit = rank(ids[at], ids[r]),
+                  hit.rank == Int32(truncatingIfNeeded: entry >> 32) else { continue }
+            ids[at] = hit.id
+            ids[r] = -1
+            let after = next[r]
+            next[at] = after
+            if after >= 0 { prev[after] = at }
+            if prev[at] >= 0, let left = rank(ids[prev[at]], ids[at]) { push(left.rank, prev[at]) }
+            if after >= 0, let right = rank(ids[at], ids[after]) { push(right.rank, at) }
+        }
+        var merged: [Int32] = []
+        var k = 0
+        while k >= 0 {
+            merged.append(ids[k])
+            k = next[k]
+        }
+        ids = merged
     }
 
     private func appendBytes(for id: Int, skipSpecialTokens: Bool, into bytes: inout [UInt8]) {
