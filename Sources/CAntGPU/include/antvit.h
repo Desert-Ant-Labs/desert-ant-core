@@ -92,7 +92,7 @@ void av_rope(av_ctx *c, int qkv, int rope, uint32_t S, uint32_t W, uint32_t head
 void av_dw(av_ctx *c, int x, uint32_t xoff, int y, uint32_t yoff, int wb, uint32_t woff, uint32_t boff, int res, uint32_t roff, uint32_t h,
            uint32_t w, uint32_t C, uint32_t k, uint32_t stride, uint32_t pad, uint32_t dil, uint32_t oh, uint32_t ow, int act, uint32_t batch,
            uint32_t xz, uint32_t yz, uint32_t wz);
-/// The misc op's modes, n outputs; q[8] = cin, cout, ih, iw, oh, ow, q0, q1.
+/// a kernels shader's modes, n outputs; q[8] = cin, cout, ih, iw, oh, ow, q0, q1.
 enum { AV_COPY = 0, AV_CHANNELS, AV_CONCAT, AV_ADD, AV_ACT, AV_SHUFFLE, AV_NEAREST, AV_BILINEAR, AV_AVGPOOL, AV_MEAN, AV_EMBED, AV_L2, AV_PLANES, AV_IMAGE };
 void av_misc(av_ctx *c, int mode, uint32_t n, int x, uint32_t xoff, int x2, uint32_t x2off, int y, uint32_t yoff, int act, const uint32_t q[8]);
 

@@ -314,8 +314,7 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
 
     public var position: Int { Int(al_dg_position(handle)) }
 
-    private static func makeMatDesc(_ m: AntLLMMatrix) throws -> al_dg_mat_desc {
-        try m.validateVulkanOuterScaleSupported()
+    private static func makeMatDesc(_ m: AntLLMMatrix) -> al_dg_mat_desc {
         let codesBytes: Int
         switch m.kind {
         case .nl4, .q4, .q5, .nv4: codesBytes = m.rows * m.cols / 2
@@ -351,13 +350,14 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
 
     public init(path: String, context maxCtx: Int = 2048, deviceIndex: Int = -1, threads: Int = 0) throws {
         let w = try DiffusionGemmaWeights(path: path)
+        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         let s = w.shape
         let clampedCtx = min(max(max(128, s.canvasLength * 2), maxCtx), s.maxPositions)
         self.maxContext = clampedCtx
 
-        let layerDescs: [al_dg_layer_desc] = try w.layers.map { ly in
-            try al_dg_layer_desc(
+        let layerDescs: [al_dg_layer_desc] = w.layers.map { ly in
+            al_dg_layer_desc(
                 is_global: ly.isGlobal ? 1 : 0,
                 head_dim: Int32(ly.headDim),
                 kv_heads: Int32(ly.kvHeads),
@@ -382,10 +382,6 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
                 experts_down: Self.makeMatDesc(ly.expertsDown)
             )
         }
-
-        let headDesc = try Self.makeMatDesc(w.head)
-        let scGateUpDesc = try Self.makeMatDesc(w.scGateUp)
-        let scDownDesc = try Self.makeMatDesc(w.scDown)
 
         let helper = DiffusionGemmaVulkanCPUHelper(weights: w, threads: threads)
         var code: Int32 = 0
@@ -414,9 +410,9 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
                 inv_global: w.invGlobal,
                 final_norm: w.finalNorm,
                 sc_pre_norm: w.scPreNorm,
-                head: headDesc,
-                sc_gate_up: scGateUpDesc,
-                sc_down: scDownDesc,
+                head: Self.makeMatDesc(w.head),
+                sc_gate_up: Self.makeMatDesc(w.scGateUp),
+                sc_down: Self.makeMatDesc(w.scDown),
                 layer_descs: lbp.baseAddress,
                 cpu_moe_cb: dgCPUMoECallback,
                 cpu_moe_ctx: Unmanaged.passUnretained(helper).toOpaque()

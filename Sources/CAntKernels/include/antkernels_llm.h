@@ -45,6 +45,14 @@ void ant_llm_matmul_rows(const ant_llm_mat *m, const float *x, int n, float *y, 
 void ant_llm_quant_x(const float *x, int n, int cols, int8_t *xq, float *xs);
 void ant_llm_matmul_rows_q8x(const ant_llm_mat *m, const float *x, const int8_t *xq, const float *xs,
                              int n, float *y, int ldy, int r0, int r1, int accumulate);
+// Row-wise variants for MTP verify: row t of an n-row call equals, bit for bit, a one-row ant_llm_quant_x plus
+// ant_llm_matmul_rows_q8x on that row, on every ISA. xq holds n * cols bytes and xs n * (cols / 32) floats.
+void ant_llm_quant_x_rowwise(const float *x, int n, int cols, int8_t *xq, float *xs);
+void ant_llm_matmul_rows_q8x_rowwise(const ant_llm_mat *m, const float *x, const int8_t *xq, const float *xs,
+                                     int n, float *y, int ldy, int r0, int r1, int accumulate);
+// Test hook: this thread's LLM matmuls run as on `isa` (one this CPU runs; -1 for the process's ISA) with ANT_CPU_F32
+// forced on (1), off (0) or left to the environment (-1). Returns 0 and changes nothing for an ISA this CPU can't run.
+int ant_llm_select_for_testing(int isa, int f32);
 void ant_llm_head_argmax_groups(const ant_llm_mat *m, const float *x, const int8_t *xq, const float *xs,
                                 const int *groups, int n_groups, int *out_tok, float *out_val);
 void ant_llm_attn_decode_range(const float *q, const float *k_cache, const float *v_cache,

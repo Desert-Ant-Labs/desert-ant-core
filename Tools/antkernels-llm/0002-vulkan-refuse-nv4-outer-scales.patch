@@ -1,0 +1,99 @@
+Refuse NV4 weights with outer scales other than 1 on the five Vulkan runners that pass no outer scale to the GPU,
+which would otherwise load such a file and decode wrong logits. Drop this file once those runners apply outer scales.
+
+--- a/Sources/AntKernelsLLM/AntLLMFamily.swift
++++ b/Sources/AntKernelsLLM/AntLLMFamily.swift
+@@ -68,6 +68,43 @@
+         var base = cMat(outerScale: outer)
+         return ant_llm_mat_slice(&base, Int32(r0), Int32(sliceRows), outer)
+     }
++
++    /// Refuses an NV4 matrix whose outer scales are not all 1. The dense, DiffusionGemma, Gemma 4, hybrid and Qwen3.5
++    /// Vulkan runners pass no outer scale to the GPU, so they would load such a file and decode wrong logits.
++    package func refuseVulkanOuterScales() throws {
++        guard kind == .nv4, let outerScales, expertCount > 0 else { return }
++        for i in 0..<expertCount where outerScales[i] != 1 {
++            throw AntKernelsError.format(
++                "this model's Vulkan runner can't apply NV4 outer scales, and the file has one of \(outerScales[i])")
++        }
++    }
++
++    /// Refuses every NV4 matrix with outer scales in a model's weights, however deep: in layers, in an optional
++    /// draft head, in nested weight structs.
++    package static func refuseVulkanOuterScales(in weights: Any) throws {
++        try refuse(weights, depth: 0)
++    }
++
++    private static func refuse(_ value: Any, depth: Int) throws {
++        if let m = value as? AntLLMMatrix { return try m.refuseVulkanOuterScales() }
++        guard depth < 8 else { return }
++        let mirror = Mirror(reflecting: value)
++        switch mirror.displayStyle {
++        case .struct?, .class?, .optional?, .tuple?:
++            break
++        case .collection?:
++            // An array of numbers holds no matrix; skip it rather than walk a vocabulary's worth of floats.
++            if let first = mirror.children.first?.value, first is any Numeric { return }
++        default:
++            return
++        }
++        for child in mirror.children { try refuse(child.value, depth: depth + 1) }
++        var parent = mirror.superclassMirror
++        while let p = parent {
++            for child in p.children { try refuse(child.value, depth: depth + 1) }
++            parent = p.superclassMirror
++        }
++    }
+ }
+ 
+ extension WeightTable {
+--- a/Sources/AntKernelsLLM/DenseVulkanModel.swift
++++ b/Sources/AntKernelsLLM/DenseVulkanModel.swift
+@@ -78,6 +78,7 @@
+ 
+     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
+         let w = try DenseLLMWeights(path: path)
++        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
+         self.weights = w
+         let s = w.shape
+         let ctx = min(max(1, context), s.maxPositions)
+--- a/Sources/AntKernelsLLM/DiffusionGemmaVulkanModel.swift
++++ b/Sources/AntKernelsLLM/DiffusionGemmaVulkanModel.swift
+@@ -350,6 +350,7 @@
+ 
+     public init(path: String, context maxCtx: Int = 2048, deviceIndex: Int = -1, threads: Int = 0) throws {
+         let w = try DiffusionGemmaWeights(path: path)
++        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
+         self.weights = w
+         let s = w.shape
+         let clampedCtx = min(max(max(128, s.canvasLength * 2), maxCtx), s.maxPositions)
+--- a/Sources/AntKernelsLLM/Gemma4VulkanModel.swift
++++ b/Sources/AntKernelsLLM/Gemma4VulkanModel.swift
+@@ -95,6 +95,7 @@
+ 
+     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
+         let w = try Gemma4Weights(path: path)
++        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
+         self.weights = w
+         let s = w.shape
+         let ctx = min(max(1, context), s.maxPositions)
+--- a/Sources/AntKernelsLLM/HybridVulkanModel.swift
++++ b/Sources/AntKernelsLLM/HybridVulkanModel.swift
+@@ -258,6 +258,7 @@
+ 
+     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
+         let w = try HybridWeights(path: path)
++        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
+         guard let full = w.full else {
+             throw AntKernelsError.format("\(path) is missing Hybrid layer weights")
+         }
+--- a/Sources/AntKernelsLLM/Qwen35VulkanModel.swift
++++ b/Sources/AntKernelsLLM/Qwen35VulkanModel.swift
+@@ -88,6 +88,7 @@
+     /// `speculative` nil leaves the choice to the GPU: `Qwen35VulkanAutoSpeculation`.
+     public init(path: String, context: Int = 2048, deviceIndex: Int = -1, speculative: Bool? = nil) throws {
+         let w = try Qwen35Weights(path: path)
++        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
+         self.weights = w
+         self.speculative = false
+         let s = w.shape

@@ -348,6 +348,9 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
     private var topWtsBuf: [Float]
     private var moeOutBuf: [Float]
     private var xqBuf: [Int8]
+    /// Off by default. On x86 CPUs without AVX-512 (and on Arm outside Apple platforms) single-token products round the
+    /// activations to int8 per 32 values; tests that hold a GPU to the CPU's arithmetic turn that off.
+    var exactActivations = false
     private var xsBuf: [Float]
     private var lastLogits: [Float] = []
     private var headBlockLogits: [Float]
@@ -437,9 +440,10 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
         let acc: Int32 = accumulate ? 1 : 0
         xqBuf.withUnsafeMutableBufferPointer { xqp in
             xsBuf.withUnsafeMutableBufferPointer { xsp in
-                ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xqp.baseAddress!, xsp.baseAddress!)
+                let xq = exactActivations ? nil : xqp.baseAddress, xs = exactActivations ? nil : xsp.baseAddress
+                if let xq, let xs { ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xq, xs) }
                 if threads == 1 || rows < 64 {
-                    ant_llm_matmul_rows_q8x(&cm, x, xqp.baseAddress!, xsp.baseAddress!,
+                    ant_llm_matmul_rows_q8x(&cm, x, xq, xs,
                                             Int32(n), y, Int32(ldy), 0, Int32(rows), acc)
                 } else {
                     let align = 32
@@ -449,7 +453,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
                         let r1 = min(rows, b * align)
                         if r0 < r1 {
                             var local = cm
-                            ant_llm_matmul_rows_q8x(&local, x, xqp.baseAddress!, xsp.baseAddress!,
+                            ant_llm_matmul_rows_q8x(&local, x, xq, xs,
                                                     Int32(n), y, Int32(ldy), Int32(r0), Int32(r1), acc)
                         }
                     }
@@ -760,6 +764,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
             }
 
             let moeFF = s.moeFF
+            let exact = exactActivations
             hn2Buf.withUnsafeBufferPointer { hn2p in
                 moeOutBuf.withUnsafeMutableBufferPointer { mop in
                     let xBase = hn2p.baseAddress!
@@ -786,6 +791,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
                                     locOut.withUnsafeMutableBufferPointer { outP in
                                         locXq.withUnsafeMutableBufferPointer { xqP in
                                             locXs.withUnsafeMutableBufferPointer { xsP in
+                                                let xq = exact ? nil : xqP.baseAddress, xs = exact ? nil : xsP.baseAddress
                                                 for idx in a..<b {
                                                     let eid = activeExperts[idx]
                                                     let pairs = expertBuckets[eid]
@@ -795,14 +801,14 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
                                                         (inP.baseAddress! + m * W).update(from: xBase + tok * W, count: W)
                                                     }
                                                     var guMat = ly.expertsGateUp.slice(rowStart: eid * 2 * moeFF, rows: 2 * moeFF, expertIndex: eid)
-                                                    ant_llm_quant_x(inP.baseAddress!, Int32(cnt), Int32(W), xqP.baseAddress!, xsP.baseAddress!)
-                                                    ant_llm_matmul_rows_q8x(&guMat, inP.baseAddress!, xqP.baseAddress!, xsP.baseAddress!,
+                                                    if let xq, let xs { ant_llm_quant_x(inP.baseAddress!, Int32(cnt), Int32(W), xq, xs) }
+                                                    ant_llm_matmul_rows_q8x(&guMat, inP.baseAddress!, xq, xs,
                                                                             Int32(cnt), guP.baseAddress!, Int32(2 * moeFF), 0, Int32(2 * moeFF), 0)
                                                     ant_llm_geglu(guP.baseAddress!, actP.baseAddress!, Int32(cnt), Int32(moeFF))
 
                                                     var dnMat = ly.expertsDown.slice(rowStart: eid * W, rows: W, expertIndex: eid)
-                                                    ant_llm_quant_x(actP.baseAddress!, Int32(cnt), Int32(moeFF), xqP.baseAddress!, xsP.baseAddress!)
-                                                    ant_llm_matmul_rows_q8x(&dnMat, actP.baseAddress!, xqP.baseAddress!, xsP.baseAddress!,
+                                                    if let xq, let xs { ant_llm_quant_x(actP.baseAddress!, Int32(cnt), Int32(moeFF), xq, xs) }
+                                                    ant_llm_matmul_rows_q8x(&dnMat, actP.baseAddress!, xq, xs,
                                                                             Int32(cnt), outP.baseAddress!, Int32(W), 0, Int32(W), 0)
 
                                                     for m in 0..<cnt {

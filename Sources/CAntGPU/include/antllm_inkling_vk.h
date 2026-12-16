@@ -130,6 +130,13 @@ int al_ink_host_unembed(const al_ink *g);
 int al_ink_cpu_moe_layers(const al_ink *g);
 uint64_t al_ink_gpu_alloc_bytes(const al_ink *g);
 int al_ink_has_mtp(const al_ink *g);
+/* Where the model's work runs and each fallback a failed allocation or pipeline build made, as one line for logs and
+ * for tests that compare two models: experts and unembedding placement and why, coopmat on or off, the prefill batch
+ * rows, then each fallback (a kernel at the driver's subgroup size, an optional kernel whose build failed, a batch arena
+ * shrunk or a draft head dropped after a failed allocation). Kernels a device or build never offers aren't listed: two
+ * models on one device skip the same ones. The batch rows change only when the first batch prefill's arena shrinks.
+ * Writes at most len bytes with the NUL; returns the full length, as snprintf does. */
+int al_ink_placement(const al_ink *g, char *out, int len);
 void al_ink_mtp_set_enabled(al_ink *g, int enabled);
 int al_ink_mtp_set_shortlist(al_ink *g, const uint32_t *cand_g, int n_cand_g);
 int al_ink_mtp_flush(al_ink *g);
@@ -137,6 +144,15 @@ void al_ink_mtp_trim(al_ink *g, int keep_m);
 int al_ink_mtp_step(al_ink *g, int anchor_tok, int K,
                     int *out_tokens, int *out_emitted, int *out_accepted,
                     double *draft_ms, double *verify_ms);
+/* For sampling: drafts up to K tokens after anchor_tok and runs the target over the anchor and the drafts without
+ * committing them. out_drafts gets the drafts, *out_K their count, *out_logits the *out_K + 1 positions' logits,
+ * *out_stride floats apart (the first vocab_unpad of each), soft-capped as al_ink_step's. The logits stay valid until
+ * the next call. al_ink_mtp_accept then commits the first m positions: the anchor and the m - 1 drafts accepted. */
+/* Whether al_ink_mtp_verify_logits can run: the draft head loaded and an unembed the verify head reads exactly. */
+int al_ink_mtp_sampled_ok(const al_ink *g);
+int al_ink_mtp_verify_logits(al_ink *g, int anchor_tok, int K, int *out_drafts, int *out_K,
+                             const float **out_logits, int *out_stride);
+int al_ink_mtp_accept(al_ink *g, int m);
 int al_ink_step(al_ink *g, const float *h_in, int compute_logits, float *out_logits, int *out_argmax);
 int al_ink_step_hidden(al_ink *g, const float *h_in, float *out_hidden);
 int al_ink_prefill_batch(al_ink *g, const float *h_in, int count);

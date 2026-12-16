@@ -69,14 +69,40 @@ public struct AntLLMMatrix: @unchecked Sendable {
         return ant_llm_mat_slice(&base, Int32(r0), Int32(sliceRows), outer)
     }
 
-    package func validateVulkanOuterScaleSupported() throws {
+    /// Refuses an NV4 matrix whose outer scales are not all 1. The dense, DiffusionGemma, Gemma 4, hybrid and Qwen3.5
+    /// Vulkan runners pass no outer scale to the GPU, so they would load such a file and decode wrong logits.
+    package func refuseVulkanOuterScales() throws {
         guard kind == .nv4, let outerScales, expertCount > 0 else { return }
-        for i in 0..<expertCount {
-            if outerScales[i] != 1.0 {
-                throw AntKernelsError.format(
-                    "Vulkan runner does not support NVFP4 matrices with non-unit outer scale (\(outerScales[i]))"
-                )
-            }
+        for i in 0..<expertCount where outerScales[i] != 1 {
+            throw AntKernelsError.format(
+                "this model's Vulkan runner can't apply NV4 outer scales, and the file has one of \(outerScales[i])")
+        }
+    }
+
+    /// Refuses every NV4 matrix with outer scales in a model's weights, however deep: in layers, in an optional
+    /// draft head, in nested weight structs.
+    package static func refuseVulkanOuterScales(in weights: Any) throws {
+        try refuse(weights, depth: 0)
+    }
+
+    private static func refuse(_ value: Any, depth: Int) throws {
+        if let m = value as? AntLLMMatrix { return try m.refuseVulkanOuterScales() }
+        guard depth < 8 else { return }
+        let mirror = Mirror(reflecting: value)
+        switch mirror.displayStyle {
+        case .struct?, .class?, .optional?, .tuple?:
+            break
+        case .collection?:
+            // An array of numbers holds no matrix; skip it rather than walk a vocabulary's worth of floats.
+            if let first = mirror.children.first?.value, first is any Numeric { return }
+        default:
+            return
+        }
+        for child in mirror.children { try refuse(child.value, depth: depth + 1) }
+        var parent = mirror.superclassMirror
+        while let p = parent {
+            for child in p.children { try refuse(child.value, depth: depth + 1) }
+            parent = p.superclassMirror
         }
     }
 }

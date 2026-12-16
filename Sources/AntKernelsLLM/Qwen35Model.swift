@@ -21,6 +21,8 @@ public struct Qwen35MTPStats: Sendable {
     public let totalRounds: Int
     public let totalDrafted: Int
     public let totalAccepted: Int
+    /// Whether the model picked a stop token, as `Generation.stopped` says.
+    public var stopped: Bool = false
     public var tokensPerRound: Double { totalRounds > 0 ? Double(totalAccepted + totalRounds) / Double(totalRounds) : 1.0 }
     public var acceptanceRate: Double { totalDrafted > 0 ? Double(totalAccepted) / Double(totalDrafted) : 0.0 }
 }
@@ -163,6 +165,10 @@ public final class Qwen35Model: @unchecked Sendable {
         kvCapacity = newCap
     }
 
+    /// Tests only: generateMTP calls it after each verify pass with the position of the pass's first row, the tokens
+    /// it verified and their logits, one row of vocab floats per token.
+    package var verifyRowsObserverForTesting: ((Int, [Int], UnsafeBufferPointer<Float>) -> Void)?
+
     package func resetKVCapacityForTesting(_ cap: Int) throws {
         guard position == 0 else { throw AntKernelsError.format("cannot set test KV capacity when position != 0") }
         let clamped = min(maxContext, max(1, cap))
@@ -234,13 +240,19 @@ public final class Qwen35Model: @unchecked Sendable {
     private func matmul(_ mat: AntLLMMatrix, _ x: UnsafePointer<Float>, n: Int,
                         into y: UnsafeMutablePointer<Float>, ldy: Int,
                         xq: UnsafeMutablePointer<Int8>, xs: UnsafeMutablePointer<Float>,
-                        accumulate: Bool = false, rowLimit: Int? = nil) {
+                        accumulate: Bool = false, rowLimit: Int? = nil, rowwise: Bool = false) {
         var cm = mat.cMat()
         let rows = min(mat.rows, rowLimit ?? mat.rows)
         let acc: Int32 = accumulate ? 1 : 0
-        ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xq, xs)
+        // MTP verify rows go row-wise so each one equals the one-token step bit for bit; prefill keeps the batched path.
+        let mul = rowwise ? ant_llm_matmul_rows_q8x_rowwise : ant_llm_matmul_rows_q8x
+        if rowwise {
+            ant_llm_quant_x_rowwise(x, Int32(n), Int32(mat.cols), xq, xs)
+        } else {
+            ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xq, xs)
+        }
         if threads == 1 || rows < 64 {
-            ant_llm_matmul_rows_q8x(&cm, x, xq, xs, Int32(n), y, Int32(ldy), 0, Int32(rows), acc)
+            mul(&cm, x, xq, xs, Int32(n), y, Int32(ldy), 0, Int32(rows), acc)
         } else {
             let align = 32
             let slices = (rows + align - 1) / align
@@ -248,7 +260,7 @@ public final class Qwen35Model: @unchecked Sendable {
                 let r0 = a * align, r1 = min(rows, b * align)
                 if r0 < r1 {
                     var local = cm
-                    ant_llm_matmul_rows_q8x(&local, x, xq, xs, Int32(n), y, Int32(ldy), Int32(r0), Int32(r1), acc)
+                    mul(&local, x, xq, xs, Int32(n), y, Int32(ldy), Int32(r0), Int32(r1), acc)
                 }
             }
         }
@@ -464,6 +476,7 @@ public final class Qwen35Model: @unchecked Sendable {
         let pos0 = position
         let srcBuf = curBuf
         let dstBuf = targetStateBuf ?? curBuf
+        let rowwise = targetStateBuf != nil
 
         var h = [Float](repeating: 0, count: T * W)
         var hn = [Float](repeating: 0, count: T * W)
@@ -511,13 +524,13 @@ public final class Qwen35Model: @unchecked Sendable {
                     xq.withUnsafeMutableBufferPointer { xqp in
                         xs.withUnsafeMutableBufferPointer { xsp in
                             qkv.withUnsafeMutableBufferPointer { qp in
-                                matmul(ly.qkv!, hnp.baseAddress!, n: T, into: qp.baseAddress!, ldy: qkvr, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(ly.qkv!, hnp.baseAddress!, n: T, into: qp.baseAddress!, ldy: qkvr, xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                             }
                             z.withUnsafeMutableBufferPointer { zp in
-                                matmul(ly.z!, hnp.baseAddress!, n: T, into: zp.baseAddress!, ldy: vd, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(ly.z!, hnp.baseAddress!, n: T, into: zp.baseAddress!, ldy: vd, xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                             }
                             ba.withUnsafeMutableBufferPointer { bap in
-                                matmul(ly.ba!, hnp.baseAddress!, n: T, into: bap.baseAddress!, ldy: 2 * s.linVHeads, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(ly.ba!, hnp.baseAddress!, n: T, into: bap.baseAddress!, ldy: 2 * s.linVHeads, xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                             }
                         }
                     }
@@ -613,7 +626,7 @@ public final class Qwen35Model: @unchecked Sendable {
                         xq.withUnsafeMutableBufferPointer { xqp in
                             xs.withUnsafeMutableBufferPointer { xsp in
                                 matmul(ly.out!, dp.baseAddress!, n: T, into: hp.baseAddress!, ldy: W,
-                                       xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true)
+                                       xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true, rowwise: rowwise)
                             }
                         }
                     }
@@ -623,10 +636,10 @@ public final class Qwen35Model: @unchecked Sendable {
                     xq.withUnsafeMutableBufferPointer { xqp in
                         xs.withUnsafeMutableBufferPointer { xsp in
                             qg.withUnsafeMutableBufferPointer { qgp in
-                                matmul(ly.q!, hnp.baseAddress!, n: T, into: qgp.baseAddress!, ldy: 2 * qDim, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(ly.q!, hnp.baseAddress!, n: T, into: qgp.baseAddress!, ldy: 2 * qDim, xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                             }
                             kv.withUnsafeMutableBufferPointer { kvp in
-                                matmul(ly.kv!, hnp.baseAddress!, n: T, into: kvp.baseAddress!, ldy: 2 * s.kvHeads * D, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(ly.kv!, hnp.baseAddress!, n: T, into: kvp.baseAddress!, ldy: 2 * s.kvHeads * D, xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                             }
                         }
                     }
@@ -686,7 +699,7 @@ public final class Qwen35Model: @unchecked Sendable {
                         xq.withUnsafeMutableBufferPointer { xqp in
                             xs.withUnsafeMutableBufferPointer { xsp in
                                 matmul(ly.o!, ap.baseAddress!, n: T, into: hp.baseAddress!, ldy: W,
-                                       xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true)
+                                       xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true, rowwise: rowwise)
                             }
                         }
                     }
@@ -705,7 +718,7 @@ public final class Qwen35Model: @unchecked Sendable {
                     xq.withUnsafeMutableBufferPointer { xqp in
                         xs.withUnsafeMutableBufferPointer { xsp in
                             matmul(ly.gateUp, hnp.baseAddress!, n: T, into: gp.baseAddress!, ldy: 2 * s.ff,
-                                   xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                   xq: xqp.baseAddress!, xs: xsp.baseAddress!, rowwise: rowwise)
                         }
                     }
                 }
@@ -720,7 +733,7 @@ public final class Qwen35Model: @unchecked Sendable {
                     xq.withUnsafeMutableBufferPointer { xqp in
                         xs.withUnsafeMutableBufferPointer { xsp in
                             matmul(ly.down, mp.baseAddress!, n: T, into: hp.baseAddress!, ldy: W,
-                                   xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true)
+                                   xq: xqp.baseAddress!, xs: xsp.baseAddress!, accumulate: true, rowwise: rowwise)
                         }
                     }
                 }
@@ -750,8 +763,15 @@ public final class Qwen35Model: @unchecked Sendable {
 
     // Native lossless Multi-Token Prediction (MTP) with zero-byte dynamic shortlist (`ctx_16k`)
     // and exact ping-pong DeltaNet/Conv1D rollback for bit-exact greedy parity vs K=0.
+    //
+    // The target picks every token with the Picker `generate` uses, from the full-vocabulary logits of the verify
+    // pass, and takes a draft only when it is the token picked there: one draw per token emitted, so a seed writes
+    // the tokens `generate` writes. `onToken` gets each token as it is picked, as in `generate`, and false ends the
+    // call. A call cut short by `onToken` or `maxTokens` can leave tokens of its last round in the cache past the last
+    // one emitted, so continue from a fresh cache.
     public func generateMTP(prompt: [Int], maxTokens: Int, mtpK: Int = 2, draftVocab: Int = 16384,
-                            stop: Set<Int>? = nil, resetCache: Bool = true) throws -> Qwen35MTPStats {
+                            sampling: Sampling = .greedy, stop: Set<Int>? = nil, resetCache: Bool = true,
+                            onToken: ((Int) -> Bool)? = nil) throws -> Qwen35MTPStats {
         guard let mtp = weights.mtp else {
             throw AntKernelsError.format("model has no embedded mtp.* weights")
         }
@@ -1045,6 +1065,7 @@ public final class Qwen35Model: @unchecked Sendable {
 
         // Prefill prompt & seed MTP KV cache
         let t0 = ant_now()
+        var picker = Picker(sampling)
         var firstTok = 0
         var out: [Int] = []
         out.reserveCapacity(maxTokens)
@@ -1065,9 +1086,11 @@ public final class Qwen35Model: @unchecked Sendable {
                 }
                 idx = end
             }
-            // Pick first generated token
-            var bestV: Float = -.infinity
-            for i in 0..<s.vocab { if lastLogits[i] > bestV { bestV = lastLogits[i]; firstTok = i } }
+            // Pick the first generated token as `generate` does.
+            if maxTokens > 0 {
+                guard lastLogits.withUnsafeBufferPointer({ Picker.allFinite($0) }) else { throw NonFiniteLogits(step: 0) }
+                firstTok = lastLogits.withUnsafeBufferPointer { picker.pick($0) }
+            }
 
             // Save H_{P-1} -> mtpHprev[0]
             for j in 0..<W { mtpHprev[j] = allH[(P - 1) * W + j] }
@@ -1146,9 +1169,14 @@ public final class Qwen35Model: @unchecked Sendable {
             out.append(firstTok)
             addExtraTok(firstTok)
         } else {
-            return Qwen35MTPStats(tokens: out, prefillSeconds: t1 - t0, decodeSeconds: 0,
-                                  draftSeconds: 0, verifySeconds: 0, totalRounds: 0, totalDrafted: 0, totalAccepted: 0)
+            var stats = Qwen35MTPStats(tokens: out, prefillSeconds: t1 - t0, decodeSeconds: 0,
+                                       draftSeconds: 0, verifySeconds: 0, totalRounds: 0, totalDrafted: 0, totalAccepted: 0)
+            stats.stopped = maxTokens > 0
+            return stats
         }
+        var stopped = false
+        var halted = false
+        if let onToken, !onToken(firstTok) { halted = true }
 
         // MTP decode loop
         try pool.withCaller(pinned: true, always: true) {
@@ -1160,7 +1188,7 @@ public final class Qwen35Model: @unchecked Sendable {
             var dIds = [Int](repeating: 0, count: TV)
             var pOut = [Int](repeating: 0, count: TV)
 
-            while out.count < maxTokens && position + TV < maxContext {
+            while !halted && out.count < maxTokens && position + TV < maxContext {
                 ensureKVCapacity(position + TV)
                 let td0 = ant_now()
                 if needRollback {
@@ -1200,48 +1228,41 @@ public final class Qwen35Model: @unchecked Sendable {
                     verifyLogits.withUnsafeMutableBufferPointer { vlp in
                         tvXq.withUnsafeMutableBufferPointer { xqp in
                             tvXs.withUnsafeMutableBufferPointer { xsp in
-                                matmul(weights.head, hnp.baseAddress!, n: TV, into: vlp.baseAddress!, ldy: s.vocab, xq: xqp.baseAddress!, xs: xsp.baseAddress!)
+                                matmul(weights.head, hnp.baseAddress!, n: TV, into: vlp.baseAddress!, ldy: s.vocab, xq: xqp.baseAddress!, xs: xsp.baseAddress!,
+                                       rowwise: true)
                             }
                         }
                     }
                 }
-                verifyLogits.withUnsafeBufferPointer { vlp in
-                    for t in 0..<TV {
-                        let base = vlp.baseAddress! + t * s.vocab
-                        var bestI = 0, bestV: Float = -.infinity
-                        for i in 0..<s.vocab {
-                            let v = base[i]
-                            if v > bestV { bestV = v; bestI = i }
-                        }
-                        pOut[t] = bestI
-                    }
+                if let observe = verifyRowsObserverForTesting {
+                    verifyLogits.withUnsafeBufferPointer { observe(position, dIds, $0) }
                 }
                 let tv1 = ant_now()
                 verifySec += (tv1 - td1)
 
+                // The target picks at each verified position in turn, as plain decoding would, and keeps a draft only
+                // when it is the pick there. It stops at the first pick no draft matched (the bonus token), at a stop
+                // token, at maxTokens, or when onToken says so.
                 var a = 0
-                for j in 0..<mtpK {
-                    if pOut[j] == dIds[j + 1] { a += 1 } else { break }
+                var hitStop = false
+                try verifyLogits.withUnsafeBufferPointer { vlp in
+                    for t in 0..<TV {
+                        let row = UnsafeBufferPointer(start: vlp.baseAddress! + t * s.vocab, count: s.vocab)
+                        guard Picker.allFinite(row) else { throw NonFiniteLogits(step: out.count) }
+                        let tok = picker.pick(row)
+                        pOut[t] = tok
+                        if stops.contains(tok) { hitStop = true; break }
+                        out.append(tok)
+                        addExtraTok(tok)
+                        if let onToken, !onToken(tok) { halted = true; break }
+                        if out.count >= maxTokens { break }
+                        if t < mtpK && tok == dIds[t + 1] { a += 1 } else { break }
+                    }
                 }
                 totalDrafted += mtpK
                 totalAccepted += a
                 totalRounds += 1
-
-                var hitStop = false
-                for j in 0..<a where out.count < maxTokens {
-                    let tok = dIds[j + 1]
-                    if stops.contains(tok) { hitStop = true; break }
-                    out.append(tok)
-                    addExtraTok(tok)
-                }
-                if !hitStop && out.count < maxTokens {
-                    let bonus = pOut[a]
-                    if stops.contains(bonus) { hitStop = true }
-                    else {
-                        out.append(bonus)
-                        addExtraTok(bonus)
-                    }
-                }
+                stopped = hitStop
 
                 if a == mtpK {
                     curBuf = nxtBuf
@@ -1252,7 +1273,7 @@ public final class Qwen35Model: @unchecked Sendable {
                 }
                 position += a + 1
                 curTok = pOut[a]
-                if hitStop || out.count >= maxTokens { break }
+                if hitStop || halted || out.count >= maxTokens { break }
 
                 catchToks = []
                 catchToks.reserveCapacity(a + 1)
@@ -1265,9 +1286,11 @@ public final class Qwen35Model: @unchecked Sendable {
             }
         }
         let t2 = ant_now()
-        return Qwen35MTPStats(tokens: out, prefillSeconds: t1 - t0, decodeSeconds: t2 - t1,
-                              draftSeconds: draftSec, verifySeconds: verifySec,
-                              totalRounds: totalRounds, totalDrafted: totalDrafted, totalAccepted: totalAccepted)
+        var stats = Qwen35MTPStats(tokens: out, prefillSeconds: t1 - t0, decodeSeconds: t2 - t1,
+                                   draftSeconds: draftSec, verifySeconds: verifySec,
+                                   totalRounds: totalRounds, totalDrafted: totalDrafted, totalAccepted: totalAccepted)
+        stats.stopped = stopped
+        return stats
     }
 
     public func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>? = nil,
