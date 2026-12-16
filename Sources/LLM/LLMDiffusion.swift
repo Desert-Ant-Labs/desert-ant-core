@@ -160,6 +160,21 @@ public struct LLMDiffusionMetrics: Sendable, Equatable {
     }
 }
 
+/// Which draft proposed the tokens in a speculative call. A struct rather than an enum, so a later release can name a
+/// new draft without breaking a `switch` over the ones here.
+public struct LLMSpeculativeMethod: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public var description: String { rawValue }
+
+    /// The model's own multi-token prediction head (Qwen3.5, Qwen4, Inkling).
+    public static let mtp = LLMSpeculativeMethod(rawValue: "mtp")
+    /// An EAGLE-3 draft head.
+    public static let eagle3 = LLMSpeculativeMethod(rawValue: "eagle3")
+    /// A Gemma 4 assistant draft.
+    public static let assistant = LLMSpeculativeMethod(rawValue: "assistant")
+}
+
 /// Timing and throughput summary from the most recent generation call on a session.
 public struct LLMGenerationStats: Sendable, Equatable {
     public let promptTokens: Int
@@ -167,7 +182,24 @@ public struct LLMGenerationStats: Sendable, Equatable {
     public let prefillSeconds: Double
     public let decodeSeconds: Double
     public let diffusion: LLMDiffusionMetrics?
-
+    /// Verify rounds speculative decoding ran: each checks a run of drafted tokens in one forward pass. 0 when the
+    /// call did not speculate.
+    public let verifySteps: Int
+    /// Tokens the draft proposed across those rounds.
+    public let draftedTokens: Int
+    /// Drafted tokens the model accepted, each one a token it did not have to decode on its own.
+    public let acceptedDraftTokens: Int
+    /// Which draft proposed the tokens when speculative decoding ran: `.mtp`, `.eagle3` or `.assistant`. nil when it
+    /// did not run, or when the backend can't say which draft it used.
+    public let speculativeMethod: LLMSpeculativeMethod?
+    /// Whether speculative decoding ran in this call. false when it didn't: `LLMOptions.speculative` was off, the
+    /// model has no draft, or the backend backed off. nil when the backend can't say, as with a CUDA library from
+    /// kernels v0.1.1 or earlier.
+    public let usedSpeculation: Bool?
+    /// The share of drafted tokens the model accepted, or nil when nothing was drafted.
+    public var draftAcceptance: Double? {
+        draftedTokens > 0 ? Double(acceptedDraftTokens) / Double(draftedTokens) : nil
+    }
     public var timeToFirstToken: Double { prefillSeconds }
     public var totalTokens: Int { promptTokens + generatedTokens }
     public var prefillTokensPerSecond: Double {
@@ -185,13 +217,23 @@ public struct LLMGenerationStats: Sendable, Equatable {
         generatedTokens: Int,
         prefillSeconds: Double,
         decodeSeconds: Double,
-        diffusion: LLMDiffusionMetrics? = nil
+        diffusion: LLMDiffusionMetrics? = nil,
+        verifySteps: Int = 0,
+        draftedTokens: Int = 0,
+        acceptedDraftTokens: Int = 0,
+        speculativeMethod: LLMSpeculativeMethod? = nil,
+        speculationReported: Bool = true
     ) {
         self.promptTokens = promptTokens
         self.generatedTokens = generatedTokens
         self.prefillSeconds = prefillSeconds
         self.decodeSeconds = decodeSeconds
         self.diffusion = diffusion
+        self.verifySteps = verifySteps
+        self.draftedTokens = draftedTokens
+        self.acceptedDraftTokens = acceptedDraftTokens
+        self.speculativeMethod = verifySteps > 0 ? speculativeMethod : nil
+        self.usedSpeculation = verifySteps > 0 ? true : (speculationReported ? false : nil)
     }
 }
 

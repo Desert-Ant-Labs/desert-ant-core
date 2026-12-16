@@ -7,7 +7,7 @@ import AntKernelsLLM
 import CAntCUDAShim
 #endif
 import Foundation
-import LLM
+@testable import LLM
 import Testing
 
 @Suite struct LLMModuleTests {
@@ -60,14 +60,30 @@ import Testing
         return path
     }
 
-    static func makeTinyQwen35(includeMTP: Bool = false) throws -> String {
+    /// A two-layer Qwen3.5 with MTP if asked. Its weights are constant, or with a `seed`, pseudo-random, so that rows
+    /// whose int8 and f32 arithmetic differ come out different in the last bits.
+    static func makeTinyQwen35(includeMTP: Bool = false, seed: UInt64? = nil) throws -> String {
         let width = 32, vocab = 16, heads = 2, kvHeads = 1, hd = 16, rope = 8
         let lkH = 1, lvH = 2, lkD = 8, lvD = 8, convK = 4, ff = 32
         let qkvr = 2 * lkH * lkD + lvH * lvD
         var e: [(String, Data)] = []
+        var state = seed ?? 0
+        func next() -> UInt64 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return state >> 33
+        }
+        // `base`, or with a seed, a value of `base`'s size and either sign (positive only for scales).
+        func vary(_ base: Float, signed: Bool = true) -> Float {
+            guard seed != nil else { return base }
+            let v = base * (0.5 + Float(next() % 1000) / 1000)
+            return signed && next() & 1 == 1 ? -v : v
+        }
+        func f32s(_ base: Float, _ n: Int) -> Data { dataOf((0..<n).map { _ in vary(base) }) }
+        func f16s(_ base: Float, _ n: Int) -> Data { dataOf((0..<n).map { _ in f16Bits(vary(base)) }) }
         func nl4(_ n: String, _ r: Int, _ c: Int) {
-            e.append(("\(n).nl", Data(repeating: 0x99, count: r * c / 2)))
-            e.append(("\(n).scales", dataOf([UInt16](repeating: f16Bits(0.01), count: r * (c / 32)))))
+            e.append(("\(n).nl", seed == nil ? Data(repeating: 0x99, count: r * c / 2)
+                : Data((0..<(r * c / 2)).map { _ in UInt8(truncatingIfNeeded: next()) })))
+            e.append(("\(n).scales", dataOf((0..<(r * (c / 32))).map { _ in f16Bits(vary(0.01, signed: false)) })))
         }
         e.append(("shape", dataOf([UInt32(2), 32, 16, 32, 2, 1, 16, 8, 1, 2, 8, 8, 4, 32, 15])))
         e.append(("layer_types", Data([0, 1])))
@@ -76,12 +92,12 @@ import Testing
         e.append(("l0.norm1", dataOf([Float](repeating: 1, count: width))))
         e.append(("l0.norm2", dataOf([Float](repeating: 1, count: width))))
         nl4("l0.qkv", qkvr, width); nl4("l0.z", lvH * lvD, width)
-        e.append(("l0.ba", dataOf([UInt16](repeating: f16Bits(0.05), count: 2 * lvH * width))))
-        e.append(("l0.conv", dataOf([Float](repeating: 0.25, count: qkvr * convK))))
+        e.append(("l0.ba", f16s(0.05, 2 * lvH * width)))
+        e.append(("l0.conv", f32s(0.25, qkvr * convK)))
         e.append(("l0.decay", dataOf([Float](repeating: -0.5, count: lvH))))
         e.append(("l0.dt_bias", dataOf([Float](repeating: 0.1, count: lvH))))
         e.append(("l0.gnorm", dataOf([Float](repeating: 1, count: lvD))))
-        e.append(("l0.out", dataOf([UInt16](repeating: f16Bits(0.02), count: width * lvH * lvD))))
+        e.append(("l0.out", f16s(0.02, width * lvH * lvD)))
         nl4("l0.gate_up", 2 * ff, width); nl4("l0.down", width, ff)
         e.append(("l1.norm1", dataOf([Float](repeating: 1, count: width))))
         e.append(("l1.norm2", dataOf([Float](repeating: 1, count: width))))
@@ -106,28 +122,64 @@ import Testing
         return try writeAntk(family: AntLLMFamily.qwen35.rawValue, entries: e)
     }
 
+    @Test func everyModelHasAStandardAndASilverEdition() throws {
+        #expect(LLMDescriptor.silver.count == LLMDescriptor.curated.count)
+        #expect(LLMDescriptor.standard.count == LLMDescriptor.curated.count)
+        for (standard, silver) in zip(LLMDescriptor.standard, LLMDescriptor.silver) {
+            #expect(!standard.id.hasSuffix("-silver"), "\(standard.id) is not a Standard edition")
+            #expect(LLMDescriptor.curated.contains(standard) || LLMDescriptor.curated.contains(silver), "\(standard.id)")
+            let standardFile = try #require(standard.file, "\(standard.id): missing file")
+            #expect(standard.downloadFiles(standardFile) == [standardFile, "tokenizer.json"])
+            #expect(silver.family == standard.family, "\(silver.id)")
+            #expect(silver.chatFormat == standard.chatFormat, "\(silver.id)")
+            #expect(silver.isDiffusion == standard.isDiffusion, "\(silver.id)")
+            #expect(silver.repo == standard.repo, "\(silver.id): Silver ships in the Standard repo")
+            #expect(silver.family == standard.family && silver.upstreamModel == standard.upstreamModel, "\(silver.id)")
+            #expect(silver.id.hasSuffix("-silver") && silver.displayName.hasSuffix(" Silver"), "\(silver.id)")
+            let file = try #require(silver.file, "\(silver.id): missing file")
+            #expect(file.hasPrefix("ant/") && file.hasSuffix("-silver.antk"), "\(silver.id): unexpected file \(file)")
+            #expect(silver.downloadFiles(file) == [file, "tokenizer.json"], "\(silver.id): downloads its tokenizer")
+            #expect(silver.minimumMemoryBytes <= standard.minimumMemoryBytes, "\(silver.id): needs more than Standard")
+            #expect(silver.approximateBytes > 0 && silver.estimatedDirtyMemoryBytes > 0, "\(silver.id)")
+            if let sha = silver.sha256 {
+                #expect(sha.count == 64 && sha.allSatisfy { $0.isHexDigit && !$0.isUppercase }, "\(silver.id): invalid sha256")
+            }
+        }
+    }
+
     @Test func catalogContainsCuratedPresets() throws {
         #expect(LLMDescriptor.curated.count == 8)
         #expect(LLMDescriptor.gemma4E2B.family == .gemma4)
         #expect(LLMDescriptor.gemma4E4B.family == .gemma4)
         #expect(LLMDescriptor.ministral3_3B.family == .dense)
         #expect(LLMDescriptor.qwen35_4B.family == .qwen35)
-        #expect(LLMDescriptor.qwen35_9BSilver.family == .qwen35)
+        #expect(LLMDescriptor.qwen35_9B.family == .qwen35)
         #expect(LLMDescriptor.qwen4_35B_A3B.family == .hybrid)
         #expect(LLMDescriptor.inkling2Mini.family == .inkling)
         #expect(LLMDescriptor.diffusionGemma26B.family == .diffusionGemma)
-        for d in LLMDescriptor.curated {
+        // A preset without an edition is the Silver one, and `.<model>Silver` names it too.
+        #expect(LLMDescriptor.gemma4E2B == .gemma4E2BSilver)
+        #expect(LLMDescriptor.gemma4E4B == .gemma4E4BSilver)
+        #expect(LLMDescriptor.ministral3_3B == .ministral3_3BSilver)
+        #expect(LLMDescriptor.qwen35_4B == .qwen35_4BSilver)
+        #expect(LLMDescriptor.qwen35_9B == .qwen35_9BSilver)
+        #expect(LLMDescriptor.qwen4_35B_A3B == .qwen4_35B_A3BSilver)
+        #expect(LLMDescriptor.inkling2Mini == .inkling2MiniSilver)
+        #expect(LLMDescriptor.diffusionGemma26B == .diffusionGemma26BSilver)
+        #expect(LLMDescriptor.curated == LLMDescriptor.silver)
+        for d in LLMDescriptor.standard + LLMDescriptor.silver {
             let repo = try #require(d.repo, "\(d.id): missing repo")
             let rev = try #require(d.revision, "\(d.id): missing revision")
             let file = try #require(d.file, "\(d.id): missing file")
-            let sha = try #require(d.sha256, "\(d.id): missing sha256")
             #expect(d.upstreamLicense == "Apache-2.0", "\(d.id): expected Apache-2.0 license, got \(d.upstreamLicense)")
             #expect(repo.hasPrefix("desert-ant-labs/"), "\(d.id): unexpected repo \(repo)")
             #expect(rev.hasPrefix("v"), "\(d.id): revision must be a v-tag, got \(rev)")
             #expect(d.tokenizerFile == "tokenizer.json")
             #expect(file.hasPrefix("ant/") && file.hasSuffix(".antk"), "\(d.id): unexpected file \(file)")
+            let sha = try #require(d.sha256, "\(d.id): missing sha256")
             #expect(sha.count == 64 && sha.allSatisfy { $0.isHexDigit && !$0.isUppercase }, "\(d.id): invalid sha256")
         }
+        // Each manifest.json entry names one edition's file; the preset for that file pins the same one.
         let manifestURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -136,16 +188,113 @@ import Testing
         if let data = try? Data(contentsOf: manifestURL),
            let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            let llms = root["llms"] as? [[String: Any]] {
-            let byID = Dictionary(uniqueKeysWithValues: llms.compactMap { e in (e["id"] as? String).map { ($0, e) } })
-            #expect(byID.count == LLMDescriptor.curated.count)
-            for d in LLMDescriptor.curated {
-                let entry = try #require(byID[d.id], "\(d.id): missing from manifest.json llms")
-                let weights = try #require(entry["weights"] as? [String: Any], "\(d.id): missing weights")
-                #expect(weights["repo"] as? String == d.repo)
-                #expect(weights["revision"] as? String == d.revision)
-                #expect(weights["file"] as? String == d.file)
-                #expect(weights["sha256"] as? String == d.sha256)
+            #expect(llms.count == LLMDescriptor.curated.count)
+            let presets = LLMDescriptor.standard + LLMDescriptor.silver
+            for entry in llms {
+                let id = try #require(entry["id"] as? String)
+                let weights = try #require(entry["weights"] as? [String: Any], "\(id): missing weights")
+                let d = try #require(presets.first { $0.id == id }, "\(id): no preset for this manifest entry")
+                #expect(weights["repo"] as? String == d.repo, "\(id)")
+                #expect(weights["revision"] as? String == d.revision, "\(id)")
+                #expect(weights["file"] as? String == d.file, "\(id)")
+                #expect(weights["sha256"] as? String == d.sha256, "\(id)")
+                // The other edition is a variant of the same entry, pinned to the same revision.
+                let variants = entry["variants"] as? [[String: Any]] ?? []
+                for other in presets where other.repo == d.repo && other.id != d.id {
+                    let v = try #require(variants.first { $0["file"] as? String == other.file },
+                                         "\(id): no variant pins \(other.id)")
+                    #expect(v["sha256"] as? String == other.sha256, "\(other.id)")
+                    #expect((v["revision"] as? String ?? weights["revision"] as? String) == other.revision, "\(other.id)")
+                }
             }
+        }
+    }
+
+    /// A 16GB M1 reports a Metal working set of 12,713,115,648 bytes (11.84GiB). DiffusionGemma 26B NL4 (14.2GB) opened
+    /// there and its first generate ran out of GPU memory; DiffusionGemma Silver (10.59GiB) and Inkling 2 Mini Silver
+    /// (9.94GiB) ran.
+    @Test func metalRefusesAFileLargerThanItsWorkingSetAndAutoUsesTheCPU() {
+        let gib: UInt64 = 1 << 30
+        let m1 = LLMDeviceCapabilities(totalMemoryBytes: 16 * gib, availableMemoryBytes: 12 * gib, freeDiskBytes: 200 * gib,
+                                       hasMetal: true, gpuMemoryBytes: 12_713_115_648, isConstrainedMobileOS: false)
+        func model(_ id: String, _ bytes: UInt64, family: AntLLMFamily = .gemma4, diffusion: Bool = false) -> LLMDescriptor {
+            LLMDescriptor(id: id, family: family, upstreamLicense: "Apache-2.0", approximateBytes: bytes,
+                          estimatedMemoryBytes: bytes / 2, isDiffusion: diffusion)
+        }
+        let dgNL4 = model("dg-nl4", 14_225_604_608, diffusion: true)
+        #expect(dgNL4.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .cpu))
+        let refused = dgNL4.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true)
+        #expect(refused.reason?.contains("Metal working set") == true, "\(refused)")
+        #expect(!dgNL4.checkCompatibility(on: m1, preferredBackend: .gpu, alreadyDownloaded: true).isSupported)
+        for fits in [model("dg-silver", 11_370_856_448, diffusion: true),
+                     model("inkling-silver", 10_674_192_384, family: .inkling)] {
+            #expect(fits.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .metal), "\(fits.id)")
+            #expect(fits.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true) == .supported(backend: .metal))
+        }
+        // LLM.load(path:) applies the same rule to the file's size.
+        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: 14_225_604_608, workingSet: 12_713_115_648) != nil)
+        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: 11_370_856_448, workingSet: 12_713_115_648) == nil)
+        // Gemma 4 keeps its per-layer embeddings on the CPU side when they don't fit: an 8GB Mac's working set (about
+        // 5.3GiB) runs E4B Standard (5.75GB file, 2.57GiB in GPU buffers) on Metal.
+        let mac8GB = LLMDeviceCapabilities(totalMemoryBytes: 8 * gib, availableMemoryBytes: 6 * gib, freeDiskBytes: 200 * gib,
+                                           hasMetal: true, gpuMemoryBytes: 5_726_623_744, isConstrainedMobileOS: false)
+        #expect(model("e4b", 5_754_568_736).checkCompatibility(on: mac8GB, alreadyDownloaded: true) == .supported(backend: .metal))
+        // Phones keep their own app memory checks.
+        let phone = LLMDeviceCapabilities(totalMemoryBytes: 8 * gib, availableMemoryBytes: 6 * gib, freeDiskBytes: 40 * gib,
+                                          hasMetal: true, gpuMemoryBytes: 5 * gib, isConstrainedMobileOS: true)
+        #expect(model("e4b", 5_754_568_736).checkCompatibility(on: phone, alreadyDownloaded: true).backend != .cpu)
+    }
+
+    /// Every preset's coordinates, written out, so a change to a pin is a change to this table too. A file that changed
+    /// in v0.2.1 pins v0.2.1, and an unchanged file keeps its first tag. Provisional pins wait on their v0.2.1 gate:
+    /// Inkling-2-Mini Standard holds its v0.2.0 bytes until the new file passes, and
+    /// Qwen4 35B-A3B Silver ships only if it passes.
+    @Test func everyPresetPinsTheseFiles() {
+        let golden: [(id: String, revision: String, file: String, sha256: String, bytes: UInt64)] = [
+            ("gemma4-e2b-nl4", "v0.2.1", "ant/gemma4-e2b-nl4.antk",
+             "fb2f17fda55eeefedb05c03ef93df689d876030d16e023c0db41d1b18412e1b2", 3_882_287_104),
+            ("gemma4-e4b-nl4", "v0.2.1", "ant/gemma4-e4b-nl4.antk",
+             "bb42ae3e63bcfb66d0796d9bb06e6762415c70ebd389f39ebd17e5a4d6dac3be", 5_754_568_736),
+            ("ministral3-3b-nl4", "v0.2.1", "ant/ministral3-3b-nl4.antk",
+             "962bb674764ac0d98ad16916bc5cfe7be0e38d96301757430fced1532b25ec6f", 2_063_826_944),
+            ("qwen35-4b-nl4", "v0.2.1", "ant/qwen35-4b-nl4.antk",
+             "4bc92f1f78b456abd12b7245a626ff33b7152aac1c646e0c5a9d2a3972f436bf", 2_444_525_568),
+            ("qwen35-9b-nl4", "v0.2.1", "ant/qwen35-9b-nl4.antk",
+             "4abdb3faf22db93ac7d40a46d26a545200e9f69464928b7c01e7183b7ebcb8a5", 5_187_649_536),
+            ("inkling-2-mini", "v0.2.1", "ant/inkling2-mini-nv4-nl4.antk",
+             "17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9", 17_776_427_008),
+            ("diffusion-gemma-26b-nl4", "v0.1.0", "ant/diffusiongemma-26b-a4b-nl4.antk",
+             "ba16588d796c43d9e1c7b24a9e776a8f273a0b095aa98c6dbcc702bd585166f4", 14_225_604_608),
+            ("qwen4-35b-a3b-nl4", "v0.2.1", "ant/qwen4-m3.antk",
+             "23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581", 27_401_076_736),
+            ("gemma4-e2b-silver", "v0.2.1", "ant/gemma4-e2b-silver.antk",
+             "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc", 3_752_525_824),
+            ("gemma4-e4b-silver", "v0.2.1", "ant/gemma4-e4b-silver.antk",
+             "04a0c00201666955f39dcfdcab00432a28930ce87937e134a16c8fde987a1d80", 5_261_443_072),
+            ("ministral3-3b-silver", "v0.2.1", "ant/ministral-3-3b-silver.antk",
+             "8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894", 1_743_749_120),
+            ("qwen35-4b-silver", "v0.2.0", "ant/qwen35-4b-silver.antk",
+             "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e", 2_161_426_432),
+            ("qwen35-9b-silver", "v0.1.0", "ant/qwen35-9b-silver.antk",
+             "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff", 4_785_012_736),
+            ("inkling-2-mini-silver", "v0.2.1", "ant/inkling-2-mini-silver.antk",
+             "c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b", 10_674_192_384),
+            ("diffusion-gemma-26b-silver", "v0.2.1", "ant/diffusiongemma-26b-a4b-silver.antk",
+             "aed8f686199ff7dbd66a0c0b060ddde58548bb4c1e46debac4357151d0d96021", 11_370_856_448),
+            ("qwen4-35b-a3b-silver", "v0.2.1", "ant/qwen4-35b-a3b-silver.antk",
+             "3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259", 20_616_085_504),
+        ]
+        let presets = LLMDescriptor.standard + LLMDescriptor.silver
+        #expect(presets.count == golden.count)
+        for g in golden {
+            guard let d = presets.first(where: { $0.id == g.id }) else {
+                Issue.record("\(g.id): no preset")
+                continue
+            }
+            #expect(d.revision == g.revision, "\(g.id)")
+            #expect(d.file == g.file, "\(g.id)")
+            #expect(d.sha256 == g.sha256, "\(g.id)")
+            #expect(d.approximateBytes == g.bytes, "\(g.id)")
         }
     }
 
@@ -186,7 +335,8 @@ import Testing
         #expect(throws: LLMError.self) { _ = try LLM.load(path: "/nonexistent/llm.antk") }
     }
 
-    static func makeTinyDense(tied: Bool = true, tokenizerJSON: Data? = nil) throws -> String {
+    /// `nv4Outer` stores layer 0's down projection as NV4 with that outer scale.
+    static func makeTinyDense(tied: Bool = true, tokenizerJSON: Data? = nil, nv4Outer: Float? = nil) throws -> String {
         let layers = 2, width = 32, vocab = 16, heads = 2, kvHeads = 1, hd = 16, rope = 12, ff = 32
         var e: [(String, Data)] = []
         func nl4(_ n: String, _ r: Int, _ c: Int) {
@@ -205,7 +355,13 @@ import Testing
             nl4("l\(i).o", width, heads * hd)
             e.append(("l\(i).ff_norm", dataOf([Float](repeating: 1, count: width))))
             nl4("l\(i).gate_up", 2 * ff, width)
-            nl4("l\(i).down", width, ff)
+            if i == 0, let nv4Outer {
+                e.append(("l0.down.nv4", Data(repeating: 0x11, count: width * ff / 2)))
+                e.append(("l0.down.nvs", Data(repeating: 0x38, count: width * (ff / 16))))
+                e.append(("l0.down.nvo", dataOf([nv4Outer])))
+            } else {
+                nl4("l\(i).down", width, ff)
+            }
         }
         e.append(("final_norm", dataOf([Float](repeating: 1, count: width))))
         nl4("head", vocab, width)
@@ -213,6 +369,23 @@ import Testing
         if let tokenizerJSON { e.append(("tokenizer.json", tokenizerJSON)) }
         return try writeAntk(family: AntLLMFamily.dense.rawValue, entries: e)
     }
+
+    #if canImport(AntKernelsLLM) && canImport(CAntGPU)
+    /// Five Vulkan runners pass no NV4 outer scale to the GPU, so a file with one other than 1 must be refused before it
+    /// decodes wrong logits; a scale of 1 needs nothing and loads as far as the GPU lets it.
+    @Test func vulkanRunnersWithoutOuterScalesRefuseNV4FilesThatHaveThem() throws {
+        let scaled = try Self.makeTinyDense(nv4Outer: 2)
+        let unit = try Self.makeTinyDense(nv4Outer: 1)
+        defer { for p in [scaled, unit] { try? FileManager.default.removeItem(atPath: p) } }
+        #expect { _ = try DenseVulkanModel(path: scaled) } throws: { "\($0)".contains("outer scale") }
+        do { _ = try DenseVulkanModel(path: unit) } catch { #expect(!"\(error)".contains("outer scale")) }
+        // The check finds a matrix wherever the weights keep it.
+        let w = try DenseLLMWeights(path: scaled)
+        #expect { try AntLLMMatrix.refuseVulkanOuterScales(in: w) } throws: { _ in true }
+        #expect { try AntLLMMatrix.refuseVulkanOuterScales(in: [Optional(w)]) } throws: { _ in true }
+        try AntLLMMatrix.refuseVulkanOuterScales(in: DenseLLMWeights(path: unit))
+    }
+    #endif
 
     static func makeTinyGptOss() throws -> String {
         let layers = 2, width = 32, vocab = 16, heads = 2, kvHeads = 1, hd = 16, ff = 32
@@ -390,25 +563,25 @@ import Testing
             freeDiskBytes: 20 * 1_073_741_824,
             hasMetal: true
         )
-        let g4Compat = LLMDescriptor.gemma4E2B.checkCompatibility(on: phone8GB)
+        let g4Compat = LLMDescriptor.gemma4E2BStandard.checkCompatibility(on: phone8GB)
         #expect(g4Compat.isSupported)
         #expect(g4Compat.backend == .metal)
-        #expect(!LLMDescriptor.qwen4_35B_A3B.checkCompatibility(on: phone8GB).isSupported)
+        #expect(!LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: phone8GB).isSupported)
 
         let tightDisk = LLMDeviceCapabilities(
             totalMemoryBytes: 64 * 1_073_741_824,
             freeDiskBytes: 1 * 1_073_741_824,
             hasMetal: true
         )
-        #expect(!LLMDescriptor.gemma4E4B.checkCompatibility(on: tightDisk, alreadyDownloaded: false).isSupported)
-        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: tightDisk, alreadyDownloaded: true).isSupported)
+        #expect(!LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: tightDisk, alreadyDownloaded: false).isSupported)
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: tightDisk, alreadyDownloaded: true).isSupported)
 
         let recs = LLMDescriptor.recommended(for: phone8GB)
         #expect(recs.contains(.gemma4E2B))
         #expect(!recs.contains(.qwen4_35B_A3B))
 
-        #expect(!LLMDescriptor.gemma4E2B.displayName.isEmpty)
-        #expect(LLMDescriptor.gemma4E2B.formattedDownloadSize.hasSuffix("GB"))
+        #expect(!LLMDescriptor.gemma4E2BStandard.displayName.isEmpty)
+        #expect(LLMDescriptor.gemma4E2BStandard.formattedDownloadSize.hasSuffix("GB"))
         #expect(LLMError.incompatibleHardware("too large").errorDescription?.contains("too large") == true)
         let sampled = LLMOptions(maxTokens: 32, temperature: 0.7, topP: 0.9, topK: 20)
         #expect(sampled.maxTokens == 32)
@@ -916,12 +1089,12 @@ import Testing
             hasMetal: true
         )
 
-        #expect(LLMDescriptor.diffusionGemma26B.isDiffusion)
-        #expect(LLMDescriptor.diffusionGemma26B.checkCompatibility(on: mac32) == .supported(backend: .metal))
-        #expect(LLMDescriptor.diffusionGemma26B.checkCompatibility(on: cuda32) == .supported(backend: .cuda))
-        #expect(LLMDescriptor.diffusionGemma26B.checkCompatibility(on: cpuOnly64) == .supported(backend: .cpu))
-        #expect(LLMDescriptor.diffusionGemma26B.checkCompatibility(on: vulkanOnly64) == .supported(backend: .vulkan))
-        #expect(!LLMDescriptor.diffusionGemma26B.checkCompatibility(on: mac16).isSupported)
+        #expect(LLMDescriptor.diffusionGemma26BStandard.isDiffusion)
+        #expect(LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: mac32) == .supported(backend: .metal))
+        #expect(LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: cuda32) == .supported(backend: .cuda))
+        #expect(LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: cpuOnly64) == .supported(backend: .cpu))
+        #expect(LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: vulkanOnly64) == .supported(backend: .vulkan))
+        #expect(!LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: mac16).isSupported)
         #expect(LLMDescriptor.diffusionGemma26BSilver.checkCompatibility(on: mac16) == .supported(backend: .metal))
     }
 
@@ -976,6 +1149,21 @@ import Testing
         #endif
     }
 
+    /// akc_llm_sampling crosses into libantcuda_llm.so by value: its layout is the library's, and a missing library
+    /// samples nothing on the GPU.
+    @Test func cudaSamplingCABILayout() {
+        #if canImport(CAntCUDAShim)
+        #expect(MemoryLayout<akc_llm_sampling>.size == 24)
+        #expect(MemoryLayout<akc_llm_sampling>.offset(of: \akc_llm_sampling.top_k) == 4)
+        #expect(MemoryLayout<akc_llm_sampling>.offset(of: \akc_llm_sampling.top_p) == 8)
+        #expect(MemoryLayout<akc_llm_sampling>.offset(of: \akc_llm_sampling.temperature) == 12)
+        #expect(MemoryLayout<akc_llm_sampling>.offset(of: \akc_llm_sampling.seed) == 16)
+        #expect(AKC_LLM_MAX_TOP_K == 1024)
+        #expect(acs_has_llm_sampling(nil) == 0)
+        #expect(acs_llm_can_sample(nil, nil, nil) == 0)
+        #endif
+    }
+
     @Test func qwen35CPUMTPSpeculativeMatchesStandardGreedy() async throws {
         let path = try Self.makeTinyQwen35(includeMTP: true)
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -984,7 +1172,7 @@ import Testing
         #expect(llm.info.family == .qwen35)
         #expect(llm.info.backend == .cpu)
 
-        // Non-streaming fresh-cache greedy uses CPU MTP; streaming uses standard greedy decode.
+        // Drafted or plain, streamed or not, the greedy tokens match.
         let mtpGen = try llm.generate(prompt: [1, 2], options: .init(maxTokens: 4, stopTokens: [15]))
         var streamed: [Int] = []
         for try await tok in llm.stream(prompt: [1, 2], options: .init(maxTokens: 4, stopTokens: [15])) {
@@ -992,8 +1180,10 @@ import Testing
         }
         #expect(mtpGen.tokens == streamed)
 
-        // Multi-turn continuation after an MTP turn replays exact returned tokens (never unseen drafts).
+        // Multi-turn continuation after an MTP turn replays exact returned tokens (never unseen drafts). The session
+        // drafts whatever the host's CPU, which on its own drafts only where that measured faster.
         let session = try llm.session(context: 32)
+        session.cpuMTPDraftLengthOverride = 1
         let first = try session.generate(prompt: [1, 2], options: .init(maxTokens: 2, stopTokens: [15]))
         #expect(first.tokens.count == 2)
         #expect(session.position == 2 + first.tokens.count)
@@ -1009,11 +1199,22 @@ import Testing
                                               options: .init(maxTokens: 2, stopTokens: [15]),
                                               onToken: { _ in true })
         #expect(second.tokens == expectedSecond.tokens)
+        #if ANTKERNELS_HAS_CPU_MTP_STREAMING
+        // With streaming kernels the follow-up replays the history from a clean cache, so it drafts too and counts
+        // every token it returned; the reference decodes one token at a time and holds its last token back.
+        let history = [1, 2] + first.tokens + [3] + second.tokens
+        #expect(session.position == history.count)
+        #else
         #expect(session.position == ref.position)
+        #endif
         let third = try session.send(tokens: [4], options: .init(maxTokens: 2, stopTokens: [15]))
         let expectedThird = try ref.send(tokens: [4], options: .init(maxTokens: 2, stopTokens: [15]))
         #expect(third.tokens == expectedThird.tokens)
+        #if ANTKERNELS_HAS_CPU_MTP_STREAMING
+        #expect(session.position == history.count + 1 + third.tokens.count)
+        #else
         #expect(session.position == ref.position)
+        #endif
     }
 
     @Test func iosDirtyMemoryBudgetAndMinimumMemoryPreflight() {
@@ -1043,18 +1244,18 @@ import Testing
             hasMetal: true,
             isConstrainedMobileOS: true
         )
-        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: iphone12GB) == .supported(backend: .metal))
-        #expect(LLMDescriptor.gemma4E2B.checkCompatibility(on: iphone12GB) == .supported(backend: .metal))
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: iphone12GB) == .supported(backend: .metal))
+        #expect(LLMDescriptor.gemma4E2BStandard.checkCompatibility(on: iphone12GB) == .supported(backend: .metal))
 
         // Tight iOS available app memory (400MB) fails Gemma 4 E4B with a clear reason.
         let lowAvailPhone = LLMDeviceCapabilities(
             totalMemoryBytes: 12 * gib,
-            availableMemoryBytes: 400 * mib,
+            availableMemoryBytes: 400_000_000,
             freeDiskBytes: 40 * gib,
             hasMetal: true,
             isConstrainedMobileOS: true
         )
-        let lowCompat = LLMDescriptor.gemma4E4B.checkCompatibility(on: lowAvailPhone)
+        let lowCompat = LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: lowAvailPhone)
         #expect(!lowCompat.isSupported)
         #expect(lowCompat.reason?.contains("app memory") == true)
         #expect(lowCompat.reason?.contains("400MB") == true)
@@ -1067,12 +1268,29 @@ import Testing
             hasMetal: true,
             isConstrainedMobileOS: true
         )
-        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: iphone8GB) == .supported(backend: .metal))
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: iphone8GB) == .supported(backend: .metal))
         let diffSilverCompat = LLMDescriptor.diffusionGemma26BSilver.checkCompatibility(on: iphone8GB)
         #expect(!diffSilverCompat.isSupported)
         #expect(diffSilverCompat.reason?.contains("16GB") == true)
-        #expect(!LLMDescriptor.inkling2Mini.checkCompatibility(on: iphone8GB).isSupported)
-        #expect(!LLMDescriptor.qwen4_35B_A3B.checkCompatibility(on: iphone8GB).isSupported)
+        #expect(!LLMDescriptor.inkling2MiniStandard.checkCompatibility(on: iphone8GB).isSupported)
+        #expect(!LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: iphone8GB).isSupported)
+    }
+
+    /// An 8GB iPhone reports 7.5GiB of physical memory. Gemma 4 E4B Standard runs there, so its minimum admits 8GB
+    /// devices; Qwen3.5 9B Silver doesn't, so its 8GiB minimum keeps refusing them.
+    @Test func eightGBDevicesQualifyForGemma4E4BStandardButNotQwen35_9BSilver() {
+        let gib: UInt64 = 1_073_741_824
+        let iphone8GB = LLMDeviceCapabilities(
+            totalMemoryBytes: 8_053_063_680,
+            availableMemoryBytes: 3 * gib,
+            freeDiskBytes: 40 * gib,
+            hasMetal: true,
+            isConstrainedMobileOS: true
+        )
+        #expect(LLMDescriptor.gemma4E4BStandard.minimumMemoryBytes == 7_784_628_224)
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: iphone8GB) == .supported(backend: .metal))
+        #expect(LLMDescriptor.qwen35_9BSilver.minimumMemoryBytes == 8 * gib)
+        #expect(!LLMDescriptor.qwen35_9BSilver.checkCompatibility(on: iphone8GB).isSupported)
     }
 
     @Test func discreteGPUVRAMCheckAndUnifiedMemoryBehavior() {
@@ -1089,31 +1307,33 @@ import Testing
 
         // Large MoE models (18GB+ estimated) do not fit in 8GB VRAM:
         // .auto falls back to CPU (host has 64GB RAM) instead of falsely claiming CUDA residency.
-        #expect(LLMDescriptor.inkling2Mini.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cpu))
-        #expect(LLMDescriptor.inkling2Mini.checkCompatibility(on: cuda8GB, preferredBackend: .cpu) == .supported(backend: .cpu))
+        #expect(LLMDescriptor.inkling2MiniStandard.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cpu))
+        #expect(LLMDescriptor.inkling2MiniStandard.checkCompatibility(on: cuda8GB, preferredBackend: .cpu) == .supported(backend: .cpu))
 
         // Explicit .gpu or .cuda returns .unsupported with VRAM needed vs available.
-        let gpuCompat = LLMDescriptor.inkling2Mini.checkCompatibility(on: cuda8GB, preferredBackend: .gpu)
+        let gpuCompat = LLMDescriptor.inkling2MiniStandard.checkCompatibility(on: cuda8GB, preferredBackend: .gpu)
         #expect(!gpuCompat.isSupported)
         #expect(gpuCompat.reason?.contains("GPU memory") == true)
-        #expect(gpuCompat.reason?.contains("8.0GB") == true)
+        #expect(gpuCompat.reason?.contains("device has 8GB") == true)
 
-        let cudaCompat = LLMDescriptor.inkling2Mini.checkCompatibility(on: cuda8GB, preferredBackend: .cuda)
+        let cudaCompat = LLMDescriptor.inkling2MiniStandard.checkCompatibility(on: cuda8GB, preferredBackend: .cuda)
         #expect(!cudaCompat.isSupported)
         #expect(cudaCompat.reason?.contains("GPU memory") == true)
 
         // DiffusionGemma falls back to CPU under .auto when discrete 8GB VRAM is too small and host RAM fits,
         // while explicit .cuda / .gpu still fails with GPU memory shortfall.
-        #expect(LLMDescriptor.diffusionGemma26B.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cpu))
-        let diffCudaCompat = LLMDescriptor.diffusionGemma26B.checkCompatibility(on: cuda8GB, preferredBackend: .cuda)
+        #expect(LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cpu))
+        let diffCudaCompat = LLMDescriptor.diffusionGemma26BStandard.checkCompatibility(on: cuda8GB, preferredBackend: .cuda)
         #expect(!diffCudaCompat.isSupported)
         #expect(diffCudaCompat.reason?.contains("GPU memory") == true)
 
         // Smaller model fits in 8GB VRAM on CUDA.
-        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cuda))
-        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: cuda8GB, preferredBackend: .gpu) == .supported(backend: .cuda))
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: cuda8GB, preferredBackend: .auto) == .supported(backend: .cuda))
+        #expect(LLMDescriptor.gemma4E4BStandard.checkCompatibility(on: cuda8GB, preferredBackend: .gpu) == .supported(backend: .cuda))
 
-        // Apple unified memory pages cleanly via mmap within totalMemoryBytes even when recommendedMaxWorkingSetSize < estimatedMemoryBytes.
+        // Metal runs a model whose file fits the GPU working set (recommendedMaxWorkingSetSize) with 512MiB to spare, even
+        // when the estimate is larger. A file past the working set opens, then fails its first command buffer: .auto runs
+        // it on the CPU and Metal is refused.
         let mac32GB = LLMDeviceCapabilities(
             totalMemoryBytes: 32 * gib,
             freeDiskBytes: 200 * gib,
@@ -1122,8 +1342,22 @@ import Testing
             gpuDeviceName: "Apple M3 Max",
             isConstrainedMobileOS: false
         )
-        #expect(LLMDescriptor.qwen4_35B_A3B.checkCompatibility(on: mac32GB, preferredBackend: .auto) == .supported(backend: .metal))
-        #expect(LLMDescriptor.qwen4_35B_A3B.checkCompatibility(on: mac32GB, preferredBackend: .gpu) == .supported(backend: .metal))
+        #expect(LLMDescriptor.gemma4E4B.checkCompatibility(on: mac32GB, preferredBackend: .auto) == .supported(backend: .metal))
+        // Qwen4 35B-A3B Standard's 27.4GB file is past this working set; its 32GiB minimum admits the Mac itself.
+        #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: mac32GB, preferredBackend: .auto) == .supported(backend: .cpu))
+        #expect(!LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: mac32GB, preferredBackend: .gpu).isSupported)
+        // Measured on a 32GB M4 with a 26,800,603,136-byte working set: the 27.4GB Standard file opens on Metal, then its
+        // first command buffer fails out of GPU memory, so the rule refuses it before the open. Silver's 20.6GB file
+        // decodes there at 40-42 tok/s and stays on Metal.
+        let m4_32GB = LLMDeviceCapabilities(totalMemoryBytes: 34_359_738_368, freeDiskBytes: 200 * gib, hasMetal: true,
+                                            gpuMemoryBytes: 26_800_603_136, isConstrainedMobileOS: false)
+        let qwen4Standard = LLMDescriptor(id: "qwen4-standard", family: .hybrid, upstreamLicense: "Apache-2.0",
+                                          approximateBytes: 27_401_076_736, estimatedMemoryBytes: 13_700_538_368)
+        let qwen4Silver = LLMDescriptor(id: "qwen4-silver", family: .hybrid, upstreamLicense: "Apache-2.0",
+                                        approximateBytes: 20_616_085_504, estimatedMemoryBytes: 10_308_042_752)
+        #expect(qwen4Standard.checkCompatibility(on: m4_32GB, alreadyDownloaded: true) == .supported(backend: .cpu))
+        #expect(!qwen4Standard.checkCompatibility(on: m4_32GB, preferredBackend: .metal, alreadyDownloaded: true).isSupported)
+        #expect(qwen4Silver.checkCompatibility(on: m4_32GB, alreadyDownloaded: true) == .supported(backend: .metal))
 
         // No-GPU capabilities object fails .gpu preference.
         let cpuOnly = LLMDeviceCapabilities(
@@ -1134,7 +1368,7 @@ import Testing
             hasVulkan: false,
             isConstrainedMobileOS: false
         )
-        let noGPU = LLMDescriptor.gemma4E2B.checkCompatibility(on: cpuOnly, preferredBackend: .gpu)
+        let noGPU = LLMDescriptor.gemma4E2BStandard.checkCompatibility(on: cpuOnly, preferredBackend: .gpu)
         #expect(!noGPU.isSupported)
         #expect(noGPU.reason?.contains("GPU") == true)
 
@@ -1149,6 +1383,191 @@ import Testing
         }
         #endif
     }
+
+    /// On a discrete GPU, the fit check counts the KV caches the backend allocates for the whole context at open. With
+    /// no context set, a GPU that can't hold the default runs a smaller one; only a set context that doesn't fit, or
+    /// a model that doesn't fit at 4096 tokens, leaves the GPU.
+    @Test func discreteGPUFitCountsTheKVCachesAtTheContext() {
+        let gib: UInt64 = 1_073_741_824, mib: UInt64 = 1_048_576
+        func host(vram: UInt64, cuda: Bool = true) -> LLMDeviceCapabilities {
+            LLMDeviceCapabilities(totalMemoryBytes: 64 * gib, freeDiskBytes: 200 * gib, hasMetal: false, hasCUDA: cuda,
+                                  hasVulkan: !cuda, gpuMemoryBytes: vram, isConstrainedMobileOS: false)
+        }
+        let qwen4 = LLMDescriptor.qwen4_35B_A3BStandard
+        // Qwen4 keeps FP32 caches on CUDA: 10 layers and the MTP layer x 2 heads x 256 x K and V x 4 bytes a token.
+        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: 32768) == UInt64(28_159_000_000) + 45_056 * 32768)
+        #expect(qwen4.estimatedMemoryBytes(on: .metal, context: 32768) == UInt64(28_159_000_000) + 22_528 * 32768)
+        let rtx5090 = host(vram: 32607 * mib), rtx4090 = host(vram: 24 * gib)
+        #expect(qwen4.checkCompatibility(on: rtx5090, preferredBackend: .cuda) == .supported(backend: .cuda))
+        #expect(qwen4.checkCompatibility(on: rtx4090, preferredBackend: .auto) == .supported(backend: .cpu))
+        #expect(qwen4.checkCompatibility(on: rtx4090, preferredBackend: .cuda).reason?
+            .contains("GPU memory for CUDA with its smallest context of 4096 tokens") == true)
+
+        // Ministral 3 3B on an 8GB Vulkan GPU: the default 32768 tokens of FP32 caches don't fit, 16384 do.
+        let ministral = LLMDescriptor.ministral3_3BStandard, vulkan8 = host(vram: 8 * gib, cuda: false)
+        #expect(ministral.checkCompatibility(on: vulkan8) == .supported(backend: .vulkan))
+        #expect(ministral.loadContext(on: vulkan8, backend: .vulkan) == 16384)
+        #expect(ministral.checkCompatibility(on: vulkan8, context: 16384) == .supported(backend: .vulkan))
+        // A set context that doesn't fit is refused on the GPU it names, and .auto runs it on the CPU.
+        #expect(ministral.checkCompatibility(on: vulkan8, context: 32768) == .supported(backend: .cpu))
+        let refused = ministral.checkCompatibility(on: vulkan8, preferredBackend: .vulkan, context: 32768)
+        #expect(refused.reason?.contains("at a context of 32768 tokens") == true)
+        #expect(refused.reason?.contains("the largest context that fits is 28928 tokens") == true)
+
+        // Every Standard and Silver model on common cards, on a 64GB host with no context set: where the GPU runs it
+        // below the default context, and where the outcome differs from the weights-only check before.
+        let before: [String: UInt64] = ["qwen4-35b-a3b-nl4": 27_500_000_000, "qwen4-35b-a3b-silver": 21_200_000_000]
+        let cards: [(String, UInt64)] = [("8GB", 8 * gib), ("12GB", 12 * gib), ("16GB", 16 * gib), ("20GB", 20 * gib),
+                                         ("24GB", 24 * gib), ("32607MiB", 32607 * mib), ("48GB", 48 * gib)]
+        var smaller: [String] = [], changed: [String] = []
+        for cuda in [true, false] {
+            let api = cuda ? "CUDA" : "Vulkan", gpu: LLMBackend = cuda ? .cuda : .vulkan
+            for d in LLMDescriptor.standard + LLMDescriptor.silver {
+                for (card, vram) in cards {
+                    let caps = host(vram: vram, cuda: cuda)
+                    let now = d.checkCompatibility(on: caps).backend
+                    if (vram >= before[d.id, default: d.estimatedMemoryBytes]) != (now == gpu) {
+                        changed.append("\(api) \(d.id) \(card)")
+                    }
+                    let ctx = d.loadContext(on: caps, backend: gpu)
+                    if now == gpu, ctx < d.defaultContext(on: caps) { smaller.append("\(api) \(d.id) \(card) \(ctx)") }
+                }
+            }
+        }
+        #expect(changed.sorted() == [
+            "CUDA diffusion-gemma-26b-nl4 16GB", "CUDA qwen4-35b-a3b-silver 20GB", "Vulkan qwen4-35b-a3b-silver 20GB",
+        ], "\(changed)")
+        #expect(smaller.sorted() == [
+            "CUDA diffusion-gemma-26b-nl4 20GB 65536", "CUDA diffusion-gemma-26b-silver 16GB 32768",
+            "CUDA inkling-2-mini 20GB 8192",
+            "CUDA inkling-2-mini-silver 12GB 4096", "CUDA inkling-2-mini-silver 16GB 16384",
+            "Vulkan diffusion-gemma-26b-nl4 16GB 32768", "Vulkan inkling-2-mini 20GB 8192",
+            "Vulkan inkling-2-mini-silver 12GB 4096", "Vulkan inkling-2-mini-silver 16GB 16384",
+            "Vulkan ministral3-3b-nl4 8GB 16384", "Vulkan ministral3-3b-silver 8GB 16384",
+            "Vulkan qwen35-9b-nl4 8GB 32768", "Vulkan qwen35-9b-silver 8GB 32768",
+        ], "\(smaller)")
+    }
+
+    /// When .auto leaves a discrete GPU for the CPU because of memory, the load says why.
+    @Test func autoSaysWhyTheCPURunsAModelTheGPUCantHold() {
+        let gib: UInt64 = 1_073_741_824
+        func host(vram: UInt64, cuda: Bool) -> LLMDeviceCapabilities {
+            LLMDeviceCapabilities(totalMemoryBytes: 64 * gib, freeDiskBytes: 200 * gib, hasMetal: false, hasCUDA: cuda,
+                                  hasVulkan: !cuda, gpuMemoryBytes: vram, isConstrainedMobileOS: false)
+        }
+        let ministral = LLMDescriptor.ministral3_3BStandard, vulkan8 = host(vram: 8 * gib, cuda: false)
+        #expect(ministral.autoCPUReason(on: vulkan8, context: nil) == nil)
+        #expect(ministral.autoCPUReason(on: vulkan8, context: 16384) == nil)
+        #expect(ministral.autoCPUReason(on: vulkan8, context: 32768)
+            == "a context of 32768 tokens doesn't fit the GPU (device has \(LLMDescriptor.formatMemory(8 * gib)); largest that fits is 28928), so it runs on the CPU")
+        let qwen4 = LLMDescriptor.qwen4_35B_A3BStandard
+        #expect(qwen4.autoCPUReason(on: host(vram: 24 * gib, cuda: true), context: nil)?
+            .hasPrefix("the model with its smallest context of 4096 tokens needs") == true)
+        let mac = LLMDeviceCapabilities(totalMemoryBytes: 16 * gib, freeDiskBytes: 200 * gib, hasMetal: true,
+                                        gpuMemoryBytes: 12 * gib, isConstrainedMobileOS: false)
+        #expect(qwen4.autoCPUReason(on: mac, context: 32768) == nil)
+
+        // A GPU that failed to open before another one did is named too.
+        #expect(LLMSession.fallbackReason([], to: .vulkan) == nil)
+        #expect(LLMSession.fallbackReason(["CUDA failed (out of memory)"], to: .vulkan)
+            == "CUDA failed (out of memory); falling back to Vulkan")
+    }
+
+    /// A load that put the model on the CPU says why before any session and in each session on its choice, and not
+    /// once a session runs elsewhere.
+    @Test func theLoadsCPUReasonFollowsTheSessionsOnIt() throws {
+        let path = try Self.makeTinyDense()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let llm = try LLM.load(path: path, context: 32, threads: 2, backend: .cpu, checkHardware: false)
+        let why = "a context of 32 tokens doesn't fit the GPU (device has 1GB; no context fits), so it runs on the CPU"
+        llm.setLoadFallbackReason(why)
+        #expect(llm.lastBackendFallbackReason == why)
+        let onCPU = try llm.session()
+        #expect(onCPU.backend == .cpu)
+        #expect(onCPU.backendFallbackReason == why)
+        #expect(llm.lastBackendFallbackReason == why)
+        let elsewhere = try llm.session(backend: .auto)
+        #expect(llm.lastBackendFallbackReason == elsewhere.backendFallbackReason)
+        if elsewhere.backend != .cpu { #expect(llm.lastBackendFallbackReason != why) }
+    }
+
+    /// The load's context note: why the GPU runs a smaller context than the default, or that its memory is unknown.
+    @Test func theLoadSaysWhyItsContextIsSmallerOrUnchecked() {
+        let gib: UInt64 = 1_073_741_824
+        func host(vram: UInt64?) -> LLMDeviceCapabilities {
+            LLMDeviceCapabilities(totalMemoryBytes: 64 * gib, freeDiskBytes: 200 * gib, hasMetal: false, hasCUDA: false,
+                                  hasVulkan: true, gpuMemoryBytes: vram, isConstrainedMobileOS: false)
+        }
+        let ministral = LLMDescriptor.ministral3_3BStandard
+        let (fitted, note) = ministral.loadContextAndNote(on: host(vram: 8 * gib), backend: .vulkan)
+        #expect(fitted == 16384)
+        #expect(note?.hasPrefix("Context is 16384 tokens, not the default 32768: the model and its KV caches at 32768 tokens need") == true)
+        #expect(ministral.loadContextAndNote(on: host(vram: 16 * gib), backend: .vulkan) == (nil, nil))
+        // Sized for the Vulkan GPU a sampled call opens when the CUDA library can't sample: Qwen3.5 4B on a 4GiB GPU
+        // fits 32768 tokens on CUDA's FP16 caches but only 16384 on Vulkan's FP32 ones.
+        let qwen = LLMDescriptor.qwen35_4BStandard, both = host(vram: 4 * gib)
+        #expect(qwen.loadContextAndNote(on: both, backend: .cuda).0 == 32768)
+        #expect(qwen.loadContextAndNote(on: both, backends: [.cuda, .vulkan]).0 == 16384)
+        #expect(qwen.loadContextAndNote(on: both, backends: [.cuda]).0 == 32768)
+        // Only .auto and .gpu move a sampled call from CUDA to Vulkan; a pinned .cuda keeps CUDA's 32768.
+        for (pref, expected) in [(LLMBackendPreference.auto, 16384), (.gpu, 16384), (.cuda, 32768)] {
+            let backends = LLM.fitBackends(gpu: .cuda, preference: pref, hasVulkan: true, isDiffusion: false,
+                                           cudaSamples: false)
+            #expect(qwen.loadContextAndNote(on: both, backends: backends).0 == expected, "\(pref)")
+        }
+        #expect(LLM.fitBackends(gpu: .cuda, preference: .auto, hasVulkan: true, isDiffusion: false, cudaSamples: true) == [.cuda])
+        #expect(LLM.fitBackends(gpu: .cuda, preference: .auto, hasVulkan: false, isDiffusion: false, cudaSamples: false) == [.cuda])
+        #expect(LLM.fitBackends(gpu: .vulkan, preference: .auto, hasVulkan: true, isDiffusion: false, cudaSamples: false) == [.vulkan])
+        let (unknown, why) = ministral.loadContextAndNote(on: host(vram: nil), backend: .vulkan)
+        #expect(unknown == nil)
+        #expect(why == "Context is the default 32768 tokens, unchecked: this Vulkan GPU's memory isn't known")
+    }
+
+    #if canImport(CAntGPU)
+    /// On a machine with a Vulkan GPU, its memory is read for the fit check.
+    @Test func vulkanReportsItsDeviceMemory() {
+        guard let vk = try? LLMVulkanContext() else { return }
+        let bytes = LLMVulkanMemory.deviceLocalBytes(deviceName: vk.deviceName)
+        #expect((bytes ?? 0) > 1_000_000_000, "\(vk.deviceName): \(String(describing: bytes))")
+        #expect(LLMVulkanMemory.deviceLocalBytes(deviceName: "no such GPU") == nil)
+    }
+    #endif
+
+    /// A context past the file's maximum, up to Int.max, counts as the maximum and doesn't overflow.
+    @Test func aHugeContextIsWeighedAtTheFilesMaximum() {
+        let qwen4 = LLMDescriptor.qwen4_35B_A3BStandard
+        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: .max) == qwen4.estimatedMemoryBytes(on: .cuda, context: 32768))
+        let unbounded = LLMDescriptor(id: "x", family: .dense, upstreamLicense: "Apache-2.0", estimatedMemoryBytes: 1,
+                                      kvValuesPerToken: 1 << 40)
+        #expect(unbounded.estimatedMemoryBytes(on: .vulkan, context: .max) == .max)
+        #expect(unbounded.estimatedMemoryBytes(on: .vulkan, context: -5) == 1)
+    }
+
+    /// DiffusionGemma's CUDA allocations, measured, in place of the estimate the other backends use.
+    @Test func diffusionGemmaUsesItsMeasuredCUDAMemory() {
+        let silver = LLMDescriptor.diffusionGemma26BSilver
+        #expect(silver.estimatedMemoryBytes(on: .cuda, context: 2048) == UInt64(16_220_000_000) + 10240 * 2 * 2048)
+        #expect(silver.estimatedMemoryBytes(on: .vulkan, context: 0) == silver.estimatedMemoryBytes)
+        #expect(LLMDescriptor.diffusionGemma26BStandard.baseMemoryBytes(on: .cuda) == UInt64(19_080_000_000))
+    }
+
+    /// A model reached through a symbolic link is weighed at its file's size, not the link's few bytes. WASI can't
+    /// create a symbolic link, so it skips this.
+    #if !os(WASI)
+    @Test func aSymlinkedModelIsWeighedAtItsFilesSize() throws {
+        let path = try Self.makeTinyDense()
+        let link = path + ".link.antk"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        defer { try? FileManager.default.removeItem(atPath: link); try? FileManager.default.removeItem(atPath: path) }
+        let size = try #require((try FileManager.default.attributesOfItem(atPath: path))[.size] as? NSNumber).uint64Value
+        #expect(size > 1000)
+        #expect(LLM.fileBytes(atPath: link) == size)
+        #expect(throws: LLMError.self) { try LLM.checkLocalFileMemory(atPath: link, totalMemoryBytes: 1000) }
+        #if canImport(Metal)
+        #expect(LLM.metalResidentBytes(path: link) == size)
+        #endif
+    }
+    #endif
 
     @Test func explicitBackendSelectionAndFallbackSurfacing() throws {
         let densePath = try Self.makeTinyDense(tied: true)

@@ -57,6 +57,12 @@ public struct LLMOptions: Sendable, Equatable {
     public var stopTokens: Set<Int>?
     public var diffusion: LLMDiffusionOptions?
     public var thinking: Bool?
+    /// Whether a model with a draft (its own MTP head, an EAGLE-3 draft or a Gemma 4 assistant) drafts tokens ahead
+    /// and checks them in one pass. With a Standard file, drafting never changes a reply. With a Silver file, drafting
+    /// is chosen for speed and checked for quality: a drafted reply can differ from plain decoding with the same seed,
+    /// and the same seed, device and settings always give the same reply. Turn it off for a call with `false`;
+    /// `LLMGenerationStats.usedSpeculation` says whether it ran.
+    public var speculative: Bool
 
     public static let `default` = LLMOptions()
 
@@ -65,13 +71,15 @@ public struct LLMOptions: Sendable, Equatable {
         sampling: Sampling = .greedy,
         stopTokens: Set<Int>? = nil,
         diffusion: LLMDiffusionOptions? = nil,
-        thinking: Bool? = nil
+        thinking: Bool? = nil,
+        speculative: Bool = true
     ) {
         self.maxTokens = maxTokens
         self.sampling = sampling
         self.stopTokens = stopTokens
         self.diffusion = diffusion
         self.thinking = thinking
+        self.speculative = speculative
     }
 
     public init(
@@ -82,7 +90,8 @@ public struct LLMOptions: Sendable, Equatable {
         seed: UInt64 = 0,
         stopTokens: Set<Int>? = nil,
         diffusion: LLMDiffusionOptions? = nil,
-        thinking: Bool? = nil
+        thinking: Bool? = nil,
+        speculative: Bool = true
     ) {
         self.maxTokens = maxTokens
         self.sampling = temperature <= 0
@@ -91,6 +100,7 @@ public struct LLMOptions: Sendable, Equatable {
         self.stopTokens = stopTokens
         self.diffusion = diffusion
         self.thinking = thinking
+        self.speculative = speculative
     }
 }
 
@@ -137,7 +147,7 @@ private func cStringFrom(_ buf: [CChar]) -> String {
 }
 
 #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
-private final class CUDALLMHandle: @unchecked Sendable {
+final class CUDALLMHandle: @unchecked Sendable {
     let lib: OpaquePointer
     let model: OpaquePointer
     let info: akc_llm_info
@@ -161,6 +171,40 @@ private final class CUDALLMHandle: @unchecked Sendable {
         #endif
     }
 
+    /// Whether the installed library draws top-k, top-p tokens on the GPU (kernels releases after v0.1.1). Older libraries
+    /// pick the argmax only, so a sampled request opens on Vulkan or the CPU instead.
+    static let librarySamples: Bool = {
+        var lib: OpaquePointer?
+        var err = [CChar](repeating: 0, count: 256)
+        guard acs_open_llm_library(nil, &lib, &err, Int32(err.count)) == AKC_OK.rawValue, let opened = lib else {
+            return false
+        }
+        defer { acs_release(opened) }
+        return acs_has_llm_sampling(opened) != 0
+    }()
+
+    /// Whether a request with `sampling` can run on CUDA, before a model is open. Settings past the library's limits
+    /// are refused here, so they never load weights into VRAM only to switch backends; whether the model's family
+    /// samples is known only once it is open (`canSample`).
+    static func mayRun(_ sampling: Sampling, isDiffusion: Bool, librarySamples: Bool = librarySamples) -> Bool {
+        if isDiffusion { return true }
+        guard let s = cSampling(sampling) else { return true }
+        return librarySamples && s.top_k <= AKC_LLM_MAX_TOP_K && s.temperature.isFinite
+    }
+
+    /// Whether this model draws with `sampling` on the GPU: greedy always, a sampled request when the library and
+    /// the model's family support it.
+    func canSample(_ sampling: Sampling) -> Bool {
+        guard var s = Self.cSampling(sampling) else { return true }
+        return acs_llm_can_sample(lib, model, &s) != 0
+    }
+
+    private static func cSampling(_ sampling: Sampling) -> akc_llm_sampling? {
+        guard case .topP(let k, let p, let temperature, let seed) = sampling, k > 1, temperature > 0 else { return nil }
+        return akc_llm_sampling(struct_size: Int32(MemoryLayout<akc_llm_sampling>.size), top_k: Int32(clamping: k),
+                                top_p: p, temperature: temperature, seed: seed)
+    }
+
     static func probeDeviceInfo() -> (memoryBytes: UInt64, name: String)? {
         var lib: OpaquePointer?
         var err = [CChar](repeating: 0, count: 256)
@@ -181,13 +225,19 @@ private final class CUDALLMHandle: @unchecked Sendable {
         return (info.memory_bytes, name)
     }
 
-    init(path: String, context: Int, device: Int = 0) throws {
+    convenience init(path: String, context: Int, device: Int = 0) throws {
         var lib: OpaquePointer?
         var err = [CChar](repeating: 0, count: 512)
         let st = acs_open_llm_library(nil, &lib, &err, Int32(err.count))
         guard st == AKC_OK.rawValue, let opened = lib else {
             throw LLMError.loadFailed(cStringFrom(err))
         }
+        try self.init(library: opened, path: path, context: context, device: device)
+    }
+
+    /// Opens a model in `opened`, which the handle owns from here on, released on failure too.
+    init(library opened: OpaquePointer, path: String, context: Int, device: Int = 0) throws {
+        var err = [CChar](repeating: 0, count: 512)
         var modelPtr: OpaquePointer?
         var cInfo = akc_llm_info()
         let openStatus = path.withCString { cPath -> Int32 in
@@ -229,8 +279,33 @@ private final class CUDALLMHandle: @unchecked Sendable {
         position = newPosition
     }
 
-    func generate(prompt: [Int], maxTokens: Int, stop: Set<Int>?, resetCache: Bool, onToken: ((Int) -> Bool)?) throws -> Generation {
+    /// What speculative decoding did in the last generate call, or nil when it didn't run or the library can't say.
+    private(set) var lastSpeculationCounts: LLMSpeculationCounts?
+    /// Whether the library answered when asked what the last call drafted. When it didn't, nil counts mean "can't say".
+    private(set) var lastSpeculationReadOK = false
+
+    /// Whether the last call's counts can be trusted to say what it drafted: the library reports speculation and
+    /// answered this time.
+    var reportsSpeculation: Bool { canSwitchSpeculation && lastSpeculationReadOK }
+
+    /// Whether the library switches speculation per call and reports what it did (kernels releases after v0.1.1).
+    /// Older libraries speculate with a model's draft whenever they can and say nothing about it.
+    var canSwitchSpeculation: Bool { acs_has_llm_speculation(lib) != 0 }
+
+    /// The draft to name when the library reports rounds, since it doesn't say which draft ran them.
+    var defaultSpeculationMethod: LLMSpeculativeMethod? { LLMSpeculativeMethod(cudaFamily: info.family) }
+
+    func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>?, resetCache: Bool,
+                  speculative: Bool = true, onToken: ((Int) -> Bool)?) throws -> Generation {
         if resetCache { reset() }
+        lastSpeculationCounts = nil
+        lastSpeculationReadOK = false
+        if canSwitchSpeculation {
+            var err = [CChar](repeating: 0, count: 256)
+            guard acs_llm_set_speculative(lib, model, speculative ? 1 : 0, &err, Int32(err.count)) == AKC_OK.rawValue
+            else { throw LLMError.invalidInput(cStringFrom(err)) }
+        }
+        let cSampling = Self.cSampling(sampling)
         let cPrompt = prompt.map { Int32($0) }
         let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
         var outTokens = [Int32](repeating: 0, count: max(1, maxTokens))
@@ -260,7 +335,16 @@ private final class CUDALLMHandle: @unchecked Sendable {
             cPrompt.withUnsafeBufferPointer { pp in
                 stops.withUnsafeBufferPointer { sp in
                     outTokens.withUnsafeMutableBufferPointer { op in
-                        acs_llm_generate(
+                        if var s = cSampling {
+                            return acs_llm_generate_sampled(
+                                lib, model,
+                                pp.baseAddress, Int32(cPrompt.count), Int32(maxTokens),
+                                sp.baseAddress, Int32(stops.count), &s,
+                                op.baseAddress, &count, &stopped,
+                                cCallback, boxPtr, 0, &err, Int32(err.count)
+                            )
+                        }
+                        return acs_llm_generate(
                             lib, model,
                             pp.baseAddress, Int32(cPrompt.count), Int32(maxTokens),
                             sp.baseAddress, Int32(stops.count),
@@ -277,6 +361,16 @@ private final class CUDALLMHandle: @unchecked Sendable {
         }
         let produced = Int(count)
         position += prompt.count + (stopped != 0 ? produced : max(0, produced - 1))
+        if canSwitchSpeculation {
+            var spec = akc_llm_spec_stats()
+            var err = [CChar](repeating: 0, count: 256)
+            if acs_llm_last_spec_stats(lib, model, &spec, &err, Int32(err.count)) == AKC_OK.rawValue {
+                lastSpeculationReadOK = true
+                lastSpeculationCounts = .ran(rounds: Int(spec.rounds), drafted: Int(spec.drafted),
+                                             accepted: Int(spec.accepted),
+                                             method: defaultSpeculationMethod)
+            }
+        }
         return Generation(tokens: outTokens.prefix(produced).map { Int($0) }, stopped: stopped != 0,
                           promptTokens: prompt.count, prefillSeconds: 0, decodeSeconds: elapsed)
     }
@@ -426,12 +520,18 @@ public final class LLM: @unchecked Sendable {
     private let infoLock = NSLock()
     private var resolvedBackend: LLMBackend?
     private var _lastBackendFallbackReason: String?
+    /// Why the load put the model on the CPU in place of the GPU `.auto` would have used.
+    private var loadFallbackReason: String?
+    private var hasOpenedSession = false
+    private var _defaultContextNote: String?
     public let preferredBackend: LLMBackendPreference
     public let tokenizer: LLMTokenizer?
     public let chatFormat: LLMChatFormat
     public let chatTemplate: LLMChatTemplate?
     public let defaultContext: Int
     public let threads: Int
+    /// The load's `checkHardware`, which every session's open honors too.
+    private let checkHardware: Bool
 
     public var info: LLMModelInfo {
         infoLock.lock()
@@ -445,28 +545,51 @@ public final class LLM: @unchecked Sendable {
     }
 
     /// Reason why the most recent session fell back from a GPU backend to CPU under `.auto`, or `nil` when no fallback occurred.
+    /// Before any session, and for every session after a load that put the model on the CPU because the GPU can't
+    /// hold it, the load's reason.
     public var lastBackendFallbackReason: String? {
         infoLock.lock(); defer { infoLock.unlock() }
-        return _lastBackendFallbackReason
+        return hasOpenedSession ? _lastBackendFallbackReason : loadFallbackReason
+    }
+
+    /// Why `defaultContext` came out smaller than the model's default on this device's GPU (a discrete GPU's memory,
+    /// or a Mac GPU's working set, can't hold the KV caches at the default), or why it couldn't be checked against the
+    /// GPU's memory; nil otherwise. For apps and the CLI to show.
+    public var defaultContextNote: String? {
+        infoLock.lock(); defer { infoLock.unlock() }
+        return _defaultContextNote
     }
 
     private func recordSessionOutcome(_ session: LLMSession) {
         infoLock.lock()
         resolvedBackend = session.backend
         _lastBackendFallbackReason = session.backendFallbackReason
+        hasOpenedSession = true
         infoLock.unlock()
+    }
+
+    /// Records why the load runs the model on the CPU in place of the GPU; each session that runs on the load's
+    /// choice reports it too.
+    package func setLoadFallbackReason(_ reason: String?) {
+        infoLock.lock(); loadFallbackReason = reason; infoLock.unlock()
+    }
+
+    fileprivate func setDefaultContextNote(_ note: String?) {
+        infoLock.lock(); _defaultContextNote = note; infoLock.unlock()
     }
 
     private init(path: String, info: LLMModelInfo, preferredBackend: LLMBackendPreference,
                  tokenizer: LLMTokenizer?, chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate?,
-                 defaultContext: Int, threads: Int) {
+                 defaultContext: Int, defaultContextNote: String? = nil, threads: Int, checkHardware: Bool) {
         self.path = path
+        self.checkHardware = checkHardware
         self.baseInfo = info
         self.preferredBackend = preferredBackend
         self.tokenizer = tokenizer
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate
         self.defaultContext = defaultContext
+        self._defaultContextNote = defaultContextNote
         self.threads = threads
     }
 
@@ -577,7 +700,8 @@ public final class LLM: @unchecked Sendable {
     public static func checkCompatibility(
         for descriptor: LLMDescriptor,
         preferredBackend: LLMBackendPreference = .auto,
-        cacheRoot: String? = nil
+        cacheRoot: String? = nil,
+        context: Int? = nil
     ) -> LLMCompatibility {
         let caps = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
         #if canImport(Foundation) && !os(Android) && !os(WASI)
@@ -589,9 +713,11 @@ public final class LLM: @unchecked Sendable {
         } else {
             cached = false
         }
-        return descriptor.checkCompatibility(on: caps, preferredBackend: preferredBackend, alreadyDownloaded: cached)
+        return descriptor.checkCompatibility(on: caps, preferredBackend: preferredBackend, alreadyDownloaded: cached,
+                                             context: context)
         #else
-        return descriptor.checkCompatibility(on: caps, preferredBackend: preferredBackend, alreadyDownloaded: false)
+        return descriptor.checkCompatibility(on: caps, preferredBackend: preferredBackend, alreadyDownloaded: false,
+                                             context: context)
         #endif
     }
 
@@ -618,7 +744,8 @@ public final class LLM: @unchecked Sendable {
             let compat = descriptor.checkCompatibility(
                 on: caps,
                 preferredBackend: backend,
-                alreadyDownloaded: store.isDownloaded(weightSpec)
+                alreadyDownloaded: store.isDownloaded(weightSpec),
+                context: context
             )
             if case .unsupported(let reason) = compat {
                 throw LLMError.incompatibleHardware(reason)
@@ -638,31 +765,106 @@ public final class LLM: @unchecked Sendable {
                 tokPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
             }
         }
-        return try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
-                        context: context, threads: threads, backend: backend, checkHardware: checkHardware)
+        // Under .auto, a discrete GPU that can't hold the model at the context leaves it to the CPU, and
+        // `lastBackendFallbackReason` says why.
+        let loadCaps = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
+        if backend == .auto, let why = descriptor.autoCPUReason(on: loadCaps, context: context) {
+            let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
+                               context: context, threads: threads, backend: .cpu, checkHardware: checkHardware)
+            llm.setLoadFallbackReason(why)
+            return llm
+        }
+        // With no context set, a discrete GPU that can't hold the caches at the default runs a smaller one, which
+        // `defaultContext` and `defaultContextNote` report.
+        var loadContext = context
+        var note: String?
+        if context == nil,
+           let gpu = descriptor.checkCompatibility(on: loadCaps, preferredBackend: backend, alreadyDownloaded: true).backend,
+           gpu == .cuda || gpu == .vulkan {
+            #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
+            let cudaSamples = CUDALLMHandle.librarySamples
+            #else
+            let cudaSamples = false
+            #endif
+            let backends = fitBackends(gpu: gpu, preference: backend, hasVulkan: loadCaps.hasVulkan,
+                                       isDiffusion: descriptor.isDiffusion, cudaSamples: cudaSamples)
+            (loadContext, note) = descriptor.loadContextAndNote(on: loadCaps, backends: backends)
+        }
+        let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
+                           context: loadContext, threads: threads, backend: backend, checkHardware: checkHardware)
+        if let note { llm.setDefaultContextNote(note) }
+        return llm
     }
     #endif
+
+    /// The GPUs a load's context has to fit: the one it opens, and under `.auto` or `.gpu` the Vulkan GPU a sampled call
+    /// moves to when the CUDA library can't sample. A pinned `.cuda` never moves, so it sizes for CUDA alone.
+    package static func fitBackends(gpu: LLMBackend, preference: LLMBackendPreference, hasVulkan: Bool,
+                                    isDiffusion: Bool, cudaSamples: Bool) -> [LLMBackend] {
+        guard gpu == .cuda, preference == .auto || preference == .gpu, hasVulkan, !isDiffusion, !cudaSamples else {
+            return [gpu]
+        }
+        return [.cuda, .vulkan]
+    }
 
     package static func checkLocalFileMemory(
         atPath path: String,
         totalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) throws {
-        guard totalMemoryBytes > 0,
-              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let sizeNum = attrs[.size] as? NSNumber else {
+        guard totalMemoryBytes > 0, let fileSize = fileBytes(atPath: path) else {
             return
         }
-        let fileSize = sizeNum.uint64Value
         guard fileSize > 0 else { return }
         let headroom: UInt64 = 512 * 1_048_576
         let (withHeadroom, overflow) = fileSize.addingReportingOverflow(headroom)
         if fileSize > totalMemoryBytes || (fileSize > 1_073_741_824 && (overflow || withHeadroom > totalMemoryBytes)) {
             let fileStr = LLMDescriptor.formatMemory(fileSize)
-            let ramStr = LLMDescriptor.formatMemory(totalMemoryBytes)
+            let ramStr = LLMDescriptor.formatDeviceMemory(totalMemoryBytes)
             throw LLMError.incompatibleHardware(
                 "Model file is \(fileStr), which does not fit in this device's \(ramStr) memory"
             )
         }
+    }
+
+    #if canImport(Metal)
+    /// A Metal working set to budget against in place of this GPU's, for tests.
+    @TaskLocal package static var metalWorkingSetForTesting: UInt64?
+
+    /// What a Metal model of the file at `path` needs from this Mac's GPU, and the GPU's working set; nil on a phone,
+    /// without a Metal GPU, or when the file can't be read.
+    static func metalBudget(path: String) -> (budget: LLMMetalBudget, workingSet: UInt64)? {
+        guard !LLMDeviceCapabilities.defaultIsConstrainedMobileOS,
+              let workingSet = metalWorkingSetForTesting ?? MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize,
+              workingSet > 0,
+              let resident = metalResidentBytes(path: path),
+              let budget = LLMMetalBudget(path: path, residentBytes: resident) else { return nil }
+        return (budget, workingSet)
+    }
+
+    /// Why this Mac's Metal GPU can't run the model file at `path` with a context of `context` tokens: its weights, its
+    /// KV caches at that context and 512MiB of headroom are larger than the GPU's working set. Nil when they fit.
+    static func metalContextRefusal(path: String, context: Int) -> String? {
+        guard let (budget, workingSet) = metalBudget(path: path),
+              !budget.fits(context: context, workingSet: workingSet) else { return nil }
+        return budget.refusal(context: min(max(1, context), budget.maxPositions), workingSet: workingSet,
+                              contextWasSet: true)
+    }
+
+    /// The bytes of the file at `path` that its Metal model keeps in GPU buffers: the whole file, except for Gemma 4,
+    /// which leaves its per-layer embedding tables (from `ple_embed.q8` to the end) on the CPU side when they don't fit.
+    package static func metalResidentBytes(path: String) -> UInt64? {
+        if AntContainer.header(atPath: path).flatMap({ AntLLMFamily(rawValue: $0.family) }) == .gemma4,
+           let w = try? Gemma4Weights(path: path) {
+            return UInt64(w.gpuPrefixSize)
+        }
+        return fileBytes(atPath: path)
+    }
+    #endif
+
+    /// The size of the file at `path`, through any symbolic links to it; a link's own size is a few bytes.
+    package static func fileBytes(atPath path: String) -> UInt64? {
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return ((try? FileManager.default.attributesOfItem(atPath: target))?[.size] as? NSNumber)?.uint64Value
     }
 
     private static func resolveBackendForLoad(
@@ -670,6 +872,7 @@ public final class LLM: @unchecked Sendable {
         isDiffusion: Bool,
         supportsMetal: Bool,
         supportsVulkan: Bool,
+        autoUsesVulkan: Bool,
         hasCUDA: Bool
     ) throws -> LLMBackend {
         var available: [String] = []
@@ -683,7 +886,7 @@ public final class LLM: @unchecked Sendable {
         case .auto:
             if supportsMetal { return .metal }
             if hasCUDA { return .cuda }
-            if supportsVulkan { return .vulkan }
+            if supportsVulkan && autoUsesVulkan { return .vulkan }
             return .cpu
 
         case .cpu:
@@ -712,6 +915,7 @@ public final class LLM: @unchecked Sendable {
             #if canImport(CAntGPU)
             if supportsVulkan { return .vulkan }
             if !LLMVulkanContext.isAvailable {
+                if let why = LLMVulkanHealth.unvalidatedGPU() { throw LLMError.unsupportedBackend(why) }
                 throw LLMError.unsupportedBackend("Vulkan backend requested, but no Vulkan GPU is available on this device (available: \(availText))")
             }
             throw LLMError.unsupportedBackend("Vulkan backend requested, but this model shape is not supported on Vulkan (available: \(availText))")
@@ -750,14 +954,40 @@ public final class LLM: @unchecked Sendable {
         hasCUDA = false
         #endif
         #if canImport(Metal)
-        let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
+        var hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
+        // The context a Metal model runs at when the caller set none and the default doesn't fit the working set.
+        var metalDefaultContext: Int?
+        var metalContextNote: String?
+        if hasMetalDevice, let (budget, workingSet) = Self.metalBudget(path: path) {
+            let def = min(Self.recommendedDefaultContext(forFamilyID: hdr.family, maxPositions: budget.maxPositions),
+                          budget.maxPositions)
+            if let fits = budget.context(requested: context, defaultContext: def, workingSet: workingSet) {
+                if context == nil && fits < def {
+                    metalDefaultContext = fits
+                    metalContextNote = budget.cappedNote(context: fits, defaultContext: def, workingSet: workingSet)
+                }
+            } else {
+                // Explicit Metal is refused; .auto runs on the CPU.
+                let refused = context.map { min(max(1, $0), budget.maxPositions) } ?? min(LLMMetalBudget.minimumContext, def)
+                let why = budget.refusal(context: refused, workingSet: workingSet, contextWasSet: context != nil)
+                if checkHardware && (backend == .metal || backend == .gpu) { throw LLMError.incompatibleHardware(why) }
+                if backend == .auto { hasMetalDevice = false }
+            }
+        }
         #else
         let hasMetalDevice = false
+        let metalDefaultContext: Int? = nil
+        let metalContextNote: String? = nil
         #endif
         #if canImport(CAntGPU)
         let hasVulkanDevice = LLMVulkanContext.isAvailable
+        // Under .auto: not a GPU that stopped responding earlier in this process, nor a shared-memory GPU for a file
+        // larger than half the system memory.
+        let autoUsesVulkan = hasVulkanDevice && LLMVulkanHealth.refusedReason == nil
+            && !LLMVulkanHealth.autoPrefersCPU(path: path)
         #else
         let hasVulkanDevice = false
+        let autoUsesVulkan = false
         #endif
 
         let info: LLMModelInfo
@@ -776,6 +1006,7 @@ public final class LLM: @unchecked Sendable {
                     isDiffusion: true,
                     supportsMetal: hasMetalDevice,
                     supportsVulkan: hasVulkanDevice,
+                    autoUsesVulkan: autoUsesVulkan,
                     hasCUDA: hasCUDA
                 )
                 info = LLMModelInfo(
@@ -811,6 +1042,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: hasVulkanDevice,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .qwen35, vocab: s.vocab, layers: s.layers, width: s.width,
@@ -825,6 +1057,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: hasVulkanDevice,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .gemma4, vocab: s.vocab, layers: s.layers, width: s.width,
@@ -843,6 +1076,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: supportsVulkan,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .hybrid, vocab: s.vocab, layers: s.layers, width: s.width,
@@ -862,6 +1096,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: supportsVulkan,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .inkling, vocab: s.vocabUnpad, layers: s.layers, width: s.width,
@@ -875,6 +1110,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: hasVulkanDevice,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .dense, vocab: s.vocab, layers: s.layers, width: s.width,
@@ -889,6 +1125,7 @@ public final class LLM: @unchecked Sendable {
                         isDiffusion: false,
                         supportsMetal: supportsMetal,
                         supportsVulkan: supportsVulkan,
+                        autoUsesVulkan: autoUsesVulkan,
                         hasCUDA: hasCUDA
                     )
                     info = LLMModelInfo(family: .gptoss, vocab: s.vocab, layers: s.layers, width: s.width,
@@ -917,17 +1154,26 @@ public final class LLM: @unchecked Sendable {
             resolvedFormat: format
         )
         let resolvedContext: Int
+        var contextNote: String?
         if let context {
             resolvedContext = min(max(1, context), info.maxPositions)
         } else {
-            resolvedContext = Self.recommendedDefaultContext(
+            let recommended = Self.recommendedDefaultContext(
                 forFamilyID: info.familyID,
                 maxPositions: info.maxPositions
             )
+            // On a Metal GPU whose working set can't hold the KV caches at the default, the largest context that fits.
+            if info.backend == .metal, let metalDefaultContext {
+                resolvedContext = min(recommended, metalDefaultContext)
+                contextNote = metalContextNote
+            } else {
+                resolvedContext = recommended
+            }
         }
         return LLM(path: path, info: info, preferredBackend: backend, tokenizer: tokenizer,
                    chatFormat: format, chatTemplate: resolvedTemplate,
-                   defaultContext: resolvedContext, threads: threads)
+                   defaultContext: resolvedContext, defaultContextNote: contextNote, threads: threads,
+                   checkHardware: checkHardware)
     }
 
     private static func resolveChatTemplate(
@@ -1041,26 +1287,41 @@ public final class LLM: @unchecked Sendable {
         allowCUDA: Bool
     ) throws -> LLMSession {
         let ctx = min(max(1, context ?? defaultContext), baseInfo.maxPositions)
+        infoLock.lock(); let loadReason = loadFallbackReason; infoLock.unlock()
         return try LLMSession(path: path, family: baseInfo.family, familyID: baseInfo.familyID,
                               isDiffusion: baseInfo.isDiffusion, canvasLength: baseInfo.canvasLength,
                               eos: baseInfo.eos, tokenizer: tokenizer,
                               chatFormat: chatFormat, chatTemplate: chatTemplate,
                               instructions: instructions, context: ctx,
                               threads: threads, backend: backend ?? preferredBackend,
-                              allowCUDA: allowCUDA || baseInfo.isDiffusion)
+                              allowCUDA: allowCUDA || baseInfo.isDiffusion, checkHardware: checkHardware,
+                              inheritedFallbackReason: (backend ?? preferredBackend) == preferredBackend
+                                  ? loadReason : nil)
+    }
+
+    /// Whether a one-shot request may open on CUDA: greedy and diffusion always, sampled ones when the library draws
+    /// on the GPU.
+    private func cudaAllowed(_ options: LLMOptions) -> Bool {
+        #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
+        return CUDALLMHandle.mayRun(options.sampling, isDiffusion: baseInfo.isDiffusion)
+        #else
+        return baseInfo.isDiffusion || options.sampling == .greedy
+        #endif
     }
 
     public func respond(to prompt: String, instructions: String? = nil, options: LLMOptions = .init()) async throws -> String {
-        let allowCUDA = baseInfo.isDiffusion || options.sampling == .greedy
+        let allowCUDA = cudaAllowed(options)
         let s = try openSession(instructions: instructions, allowCUDA: allowCUDA)
         if allowCUDA { recordSessionOutcome(s) }
+        defer { if allowCUDA { recordSessionOutcome(s) } }
         return try await s.respond(to: prompt, options: options)
     }
 
     public func respond(to messages: [LLMMessage], options: LLMOptions = .init()) async throws -> String {
-        let allowCUDA = baseInfo.isDiffusion || options.sampling == .greedy
+        let allowCUDA = cudaAllowed(options)
         let s = try openSession(allowCUDA: allowCUDA)
         if allowCUDA { recordSessionOutcome(s) }
+        defer { if allowCUDA { recordSessionOutcome(s) } }
         return try await s.respond(to: messages, options: options)
     }
 
@@ -1072,16 +1333,20 @@ public final class LLM: @unchecked Sendable {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let work = Task.detached(priority: .userInitiated) {
+                let allowCUDA = self.cudaAllowed(options)
+                var opened: LLMSession?
                 do {
-                    let allowCUDA = self.baseInfo.isDiffusion || options.sampling == .greedy
                     let s = try self.openSession(instructions: instructions, allowCUDA: allowCUDA)
+                    opened = s
                     if allowCUDA { self.recordSessionOutcome(s) }
                     for try await chunk in s.stream(prompt, options: options, onDiffusionStep: onDiffusionStep) {
                         if Task.isCancelled { break }
                         continuation.yield(chunk)
                     }
+                    if allowCUDA { self.recordSessionOutcome(s) }
                     continuation.finish()
                 } catch {
+                    if allowCUDA, let s = opened { self.recordSessionOutcome(s) }
                     continuation.finish(throwing: error)
                 }
             }
@@ -1096,16 +1361,20 @@ public final class LLM: @unchecked Sendable {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let work = Task.detached(priority: .userInitiated) {
+                let allowCUDA = self.cudaAllowed(options)
+                var opened: LLMSession?
                 do {
-                    let allowCUDA = self.baseInfo.isDiffusion || options.sampling == .greedy
                     let s = try self.openSession(allowCUDA: allowCUDA)
+                    opened = s
                     if allowCUDA { self.recordSessionOutcome(s) }
                     for try await chunk in s.stream(messages, options: options, onDiffusionStep: onDiffusionStep) {
                         if Task.isCancelled { break }
                         continuation.yield(chunk)
                     }
+                    if allowCUDA { self.recordSessionOutcome(s) }
                     continuation.finish()
                 } catch {
+                    if allowCUDA, let s = opened { self.recordSessionOutcome(s) }
                     continuation.finish(throwing: error)
                 }
             }
@@ -1118,9 +1387,10 @@ public final class LLM: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) throws -> Generation {
-        let allowCUDA = baseInfo.isDiffusion || options.sampling == .greedy
+        let allowCUDA = cudaAllowed(options)
         let s = try openSession(allowCUDA: allowCUDA)
         if allowCUDA { recordSessionOutcome(s) }
+        defer { if allowCUDA { recordSessionOutcome(s) } }
         return try s.generate(prompt: prompt, options: options, onDiffusionStep: onDiffusionStep)
     }
 
@@ -1131,17 +1401,21 @@ public final class LLM: @unchecked Sendable {
     ) -> AsyncThrowingStream<Int, Error> {
         AsyncThrowingStream { continuation in
             let work = Task.detached(priority: .userInitiated) {
+                let allowCUDA = self.cudaAllowed(options)
+                var opened: LLMSession?
                 do {
-                    let allowCUDA = self.baseInfo.isDiffusion || options.sampling == .greedy
                     let s = try self.openSession(allowCUDA: allowCUDA)
+                    opened = s
                     if allowCUDA { self.recordSessionOutcome(s) }
                     _ = try s.generate(prompt: prompt, options: options, onDiffusionStep: onDiffusionStep) { tok in
                         if Task.isCancelled { return false }
                         continuation.yield(tok)
                         return true
                     }
+                    if allowCUDA { self.recordSessionOutcome(s) }
                     continuation.finish()
                 } catch {
+                    if allowCUDA, let s = opened { self.recordSessionOutcome(s) }
                     continuation.finish(throwing: error)
                 }
             }
@@ -1209,6 +1483,7 @@ public final class LLMSession: @unchecked Sendable {
     private let threads: Int
     private let defaultEOS: Int
     private let preferredBackend: LLMBackendPreference
+    private let checkHardware: Bool
     private var engine: Engine?
     private let lock = NSRecursiveLock()
     private var hasTurns = false
@@ -1216,8 +1491,13 @@ public final class LLMSession: @unchecked Sendable {
     private var lastTurnTokens: [Int] = []
     private var pendingToken: Int?
     private var unalignedMTPPrefix: [Int]?
+    /// Tests set this to run CPU MTP whatever the host's CPU; nil follows CPUMTPPolicy.
+    var cpuMTPDraftLengthOverride: Int??
     private var _lastGenerationStats: LLMGenerationStats?
     private var _backendFallbackReason: String?
+    /// Whether a call on the current engine has finished; until one has, a GPU that stops answering under `.auto` hands
+    /// the session to the CPU.
+    private var engineHasRun = false
 
     /// Reason why this session fell back from a GPU backend to CPU under `.auto`, or `nil` when no fallback occurred.
     public var backendFallbackReason: String? {
@@ -1290,7 +1570,8 @@ public final class LLMSession: @unchecked Sendable {
         let llm = try await LLM.load(descriptor, context: context, threads: threads,
                                      cacheRoot: cacheRoot, checkHardware: checkHardware,
                                      backend: backend, onProgress: onProgress)
-        return try llm.session(instructions: instructions, context: context, backend: backend)
+        // The load's backend, which is the CPU when the GPU can't hold the model at the context.
+        return try llm.session(instructions: instructions, context: context)
     }
     #endif
 
@@ -1298,7 +1579,8 @@ public final class LLMSession: @unchecked Sendable {
                      canvasLength: Int?, eos: Int, tokenizer: LLMTokenizer?,
                      chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate? = nil,
                      instructions: String?, context: Int, threads: Int,
-                     backend: LLMBackendPreference = .auto, allowCUDA: Bool = true) throws {
+                     backend: LLMBackendPreference = .auto, allowCUDA: Bool = true,
+                     checkHardware: Bool = true, inheritedFallbackReason: String? = nil) throws {
         self.path = path
         self.family = family
         self.familyID = familyID
@@ -1308,15 +1590,16 @@ public final class LLMSession: @unchecked Sendable {
         self.threads = threads
         self.defaultEOS = eos
         self.preferredBackend = backend
+        self.checkHardware = checkHardware
         self.tokenizer = tokenizer
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate
         self.instructions = instructions
         let opened = try Self.openEngine(path: path, family: family, isDiffusion: isDiffusion,
                                          context: context, threads: threads,
-                                         backend: backend, allowCUDA: allowCUDA)
+                                         backend: backend, allowCUDA: allowCUDA, checkHardware: checkHardware)
         self.engine = opened.engine
-        self._backendFallbackReason = opened.fallbackReason
+        self._backendFallbackReason = opened.fallbackReason ?? inheritedFallbackReason
     }
 
     package init(
@@ -1340,6 +1623,7 @@ public final class LLMSession: @unchecked Sendable {
         self.threads = 0
         self.defaultEOS = eos
         self.preferredBackend = .auto
+        self.checkHardware = true
         self.tokenizer = tokenizer
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate ?? LLMChatTemplate.bundled(for: chatFormat)
@@ -1370,7 +1654,13 @@ public final class LLMSession: @unchecked Sendable {
     }
 
     #if canImport(Metal)
-    private static func openMetalEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int) throws -> Engine {
+    private static func openMetalEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int,
+                                        checkHardware: Bool) throws -> Engine {
+        // The open would succeed and the first command buffer fail out of GPU memory, unless the caller turned the
+        // hardware checks off.
+        if checkHardware, let why = LLM.metalContextRefusal(path: path, context: context) {
+            throw LLMError.incompatibleHardware(why)
+        }
         if isDiffusion {
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             return .diffusionGemmaMetal(try DiffusionGemmaMetalModel(path: path, context: context))
@@ -1447,6 +1737,12 @@ public final class LLMSession: @unchecked Sendable {
         }
     }
 
+    /// Why a session runs on `backend` after the backends tried before it failed to open; nil when none failed, so
+    /// no move is left unreported.
+    package static func fallbackReason(_ failures: [String], to backend: LLMBackend) -> String? {
+        failures.isEmpty ? nil : "\(failures.joined(separator: "; ")); falling back to \(backend.displayName)"
+    }
+
     private static func openEngine(
         path: String,
         family: AntLLMFamily,
@@ -1454,7 +1750,8 @@ public final class LLMSession: @unchecked Sendable {
         context: Int,
         threads: Int,
         backend: LLMBackendPreference,
-        allowCUDA: Bool
+        allowCUDA: Bool,
+        checkHardware: Bool = true
     ) throws -> (engine: Engine, fallbackReason: String?) {
         let avail = availableBackendSummary(isDiffusion: isDiffusion)
         do {
@@ -1468,7 +1765,8 @@ public final class LLMSession: @unchecked Sendable {
                     throw LLMError.unsupportedBackend("Metal backend requested, but no Metal GPU is available on this device (available: \(avail))")
                 }
                 do {
-                    return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context), nil)
+                    return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                                                   checkHardware: checkHardware), nil)
                 } catch let e as LLMError {
                     throw e
                 } catch {
@@ -1481,7 +1779,7 @@ public final class LLMSession: @unchecked Sendable {
             case .cuda:
                 #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
                 if !isDiffusion && !allowCUDA {
-                    throw LLMError.unsupportedBackend("CUDA backend only supports greedy sampling (temperature 0) for autoregressive models")
+                    throw LLMError.unsupportedBackend("CUDA backend requested with sampling, but this CUDA library picks the most likely token only: update libantcuda_llm, or pass temperature 0")
                 }
                 guard CUDALLMHandle.probeAvailable() else {
                     throw LLMError.unsupportedBackend("CUDA backend requested, but no CUDA runtime or NVIDIA GPU is available on this device (available: \(avail))")
@@ -1500,6 +1798,7 @@ public final class LLMSession: @unchecked Sendable {
             case .vulkan:
                 #if canImport(CAntGPU)
                 guard LLMVulkanContext.isAvailable else {
+                    if let why = LLMVulkanHealth.unvalidatedGPU() { throw LLMError.unsupportedBackend(why) }
                     throw LLMError.unsupportedBackend("Vulkan backend requested, but no Vulkan GPU is available on this device (available: \(avail))")
                 }
                 do {
@@ -1520,27 +1819,30 @@ public final class LLMSession: @unchecked Sendable {
                     do {
                         return (.cuda(try CUDALLMHandle(path: path, context: context)), nil)
                     } catch {
-                        gpuFailures.append("CUDA: \(error)")
+                        gpuFailures.append("CUDA failed (\(error))")
                     }
                 }
                 #endif
                 #if canImport(Metal)
                 if MTLCreateSystemDefaultDevice() != nil {
                     do {
-                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context), nil)
+                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                                                   checkHardware: checkHardware),
+                                fallbackReason(gpuFailures, to: .metal))
                     } catch let e as LLMError {
-                        gpuFailures.append("Metal: \(e.description)")
+                        gpuFailures.append("Metal failed (\(e.description))")
                     } catch {
-                        gpuFailures.append("Metal: \(error)")
+                        gpuFailures.append("Metal failed (\(error))")
                     }
                 }
                 #endif
                 #if canImport(CAntGPU)
                 if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads), nil)
+                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads),
+                                fallbackReason(gpuFailures, to: .vulkan))
                     } catch {
-                        gpuFailures.append("Vulkan: \(error)")
+                        gpuFailures.append("Vulkan failed (\(error))")
                     }
                 }
                 #endif
@@ -1561,25 +1863,33 @@ public final class LLMSession: @unchecked Sendable {
                 }
                 #endif
                 #if canImport(Metal)
-                if MTLCreateSystemDefaultDevice() != nil {
+                if let refusal = LLM.metalContextRefusal(path: path, context: context) {
+                    fallbackNotes.append(refusal)
+                } else if MTLCreateSystemDefaultDevice() != nil {
                     do {
-                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context), nil)
+                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                                                   checkHardware: checkHardware),
+                                fallbackReason(fallbackNotes, to: .metal))
                     } catch {
                         fallbackNotes.append("Metal failed (\(error))")
                     }
                 }
                 #elseif canImport(CAntGPU)
-                if LLMVulkanContext.isAvailable {
+                if let refused = LLMVulkanHealth.refusedReason {
+                    fallbackNotes.append("earlier in this process, \(refused)")
+                } else if LLMVulkanHealth.autoPrefersCPU(path: path) {
+                    fallbackNotes.append("the model file is larger than half the system memory, which this Vulkan GPU shares")
+                } else if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads), nil)
+                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads),
+                                fallbackReason(fallbackNotes, to: .vulkan))
                     } catch {
                         fallbackNotes.append("Vulkan failed (\(error))")
                     }
                 }
                 #endif
                 let cpuEngine = try openCPUEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads)
-                let reason = fallbackNotes.isEmpty ? nil : "\(fallbackNotes.joined(separator: "; ")); falling back to CPU"
-                return (cpuEngine, reason)
+                return (cpuEngine, fallbackReason(fallbackNotes, to: .cpu))
             }
         } catch let e as LLMError {
             throw e
@@ -1760,6 +2070,9 @@ public final class LLMSession: @unchecked Sendable {
         } catch let e as LLMError {
             throw e
         } catch {
+            if let failure = LLMVulkanHealth.deviceFailure(in: error) {
+                throw LLMError.unsupportedBackend("the Vulkan GPU stopped responding: \(failure)")
+            }
             throw LLMError.invalidInput("\(error)")
         }
     }
@@ -2079,10 +2392,16 @@ public final class LLMSession: @unchecked Sendable {
         tokens: [Int],
         options: LLMOptions,
         resetCache: Bool,
-        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
-        onToken: ((Int) -> Bool)?
+        onDiffusionStep callerOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
+        onToken callerOnToken: ((Int) -> Bool)?
     ) throws -> Generation {
         guard !tokens.isEmpty else { throw LLMError.invalidInput("prompt cannot be empty") }
+        // Counts what reached the caller, so a call is retried on the CPU only when the caller has seen nothing of it.
+        var delivered = 0
+        let onToken: ((Int) -> Bool)? = callerOnToken.map { callback in { token in delivered += 1; return callback(token) } }
+        let onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = callerOnDiffusionStep.map { callback in
+            { event in delivered += 1; return callback(event) }
+        }
         guard options.maxTokens >= 0 else { throw LLMError.invalidInput("maxTokens must be non-negative") }
         if isDiffusion {
             let diffOpts = options.diffusion ?? .default
@@ -2091,9 +2410,9 @@ public final class LLMSession: @unchecked Sendable {
 
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
         let cudaNeedsSwitch: Bool
-        if case .cuda(let m) = engine, !m.isDiffusion, options.sampling != .greedy {
+        if case .cuda(let m) = engine, !m.isDiffusion, !m.canSample(options.sampling) {
             guard resetCache || (m.position == 0 && pendingToken == nil) else {
-                throw LLMError.invalidInput("CUDA backend only supports greedy sampling; pass temperature: 0 or start the session with non-greedy sampling")
+                throw LLMError.invalidInput("this model cannot sample on CUDA with these settings mid-session; pass temperature: 0, or start the session with these sampling settings")
             }
             cudaNeedsSwitch = true
         } else {
@@ -2101,22 +2420,63 @@ public final class LLMSession: @unchecked Sendable {
         }
         if cudaNeedsSwitch {
             if preferredBackend == .cuda {
-                throw LLMError.unsupportedBackend("CUDA backend only supports greedy sampling (temperature 0) for autoregressive models")
+                throw LLMError.unsupportedBackend("CUDA backend requested, but this model cannot sample on CUDA with these settings; pass temperature 0, or a top-k of at most 1024")
             }
             // Release the CUDA model before opening Vulkan/CPU so GPU VRAM is freed first.
             self.engine = nil
             let opened = try Self.openEngine(path: path, family: family, isDiffusion: isDiffusion,
                                              context: maxContext, threads: threads,
-                                             backend: preferredBackend, allowCUDA: false)
+                                             backend: preferredBackend, allowCUDA: false,
+                                             checkHardware: checkHardware)
             self.engine = opened.engine
+            self.engineHasRun = false
             self._backendFallbackReason = opened.fallbackReason ?? (
                 Self.backendOf(opened.engine) == .cpu
-                    ? "CUDA does not support non-greedy sampling; falling back to CPU"
+                    ? "CUDA cannot sample this model with these settings; falling back to CPU"
                     : nil
             )
         }
         #endif
 
+        do {
+            return try runOnEngine(tokens: tokens, options: options, resetCache: resetCache,
+                                   onDiffusionStep: onDiffusionStep, onToken: onToken, delivered: { delivered })
+        } catch let fallback as VulkanFallback {
+            // runOnEngine's frame held the Vulkan model and has ended, so this drops its last reference: the GPU
+            // model is freed before the CPU one opens, and a device the size of a Pi never holds both.
+            self.engine = nil
+            cpuFallbackWillOpenForTesting?()
+            self.engine = try Self.openCPUEngine(path: path, family: family, isDiffusion: isDiffusion,
+                                                 context: maxContext, threads: threads)
+            self.engineHasRun = false
+            self._backendFallbackReason = fallback.reason
+            return try runLocked(tokens: tokens, options: options, resetCache: resetCache,
+                                 onDiffusionStep: callerOnDiffusionStep, onToken: callerOnToken)
+        }
+    }
+
+    /// A Vulkan GPU that stopped responding on a session's first call, under .auto: the call runs again on the CPU.
+    private struct VulkanFallback: Error { let reason: String }
+
+    /// Called after a session drops its Vulkan model and before it opens the CPU one, for tests.
+    package var cpuFallbackWillOpenForTesting: (() -> Void)?
+
+    /// The model object the session runs on, for tests to hold weakly.
+    package var engineObjectForTesting: AnyObject? {
+        lock.lock(); defer { lock.unlock() }
+        guard let engine else { return nil }
+        return Mirror(reflecting: engine).children.first?.value as AnyObject?
+    }
+
+    /// One call on the session's current engine. `delivered` counts what reached the caller so far.
+    private func runOnEngine(
+        tokens: [Int],
+        options: LLMOptions,
+        resetCache: Bool,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
+        onToken: ((Int) -> Bool)?,
+        delivered: () -> Int
+    ) throws -> Generation {
         guard let activeEngine = engine else {
             throw LLMError.loadFailed("session engine is unavailable after a failed backend switch")
         }
@@ -2182,18 +2542,41 @@ public final class LLMSession: @unchecked Sendable {
         do {
             let gen: Generation
             var diffusionMetrics: LLMDiffusionMetrics? = nil
+            var speculation: LLMSpeculationCounts? = nil
+            // false when the backend can't say whether it drafted, so the stats read nil rather than false.
+            var speculationReported = true
             var clearPending = false
             var nextUnalignedMTPPrefix: [Int]? = nil
             switch activeEngine {
             case .qwen35(let m):
-                if options.maxTokens > 0, options.sampling == .greedy, resetCache, onToken == nil,
-                   m.weights.hasMTP,
+                // CPU MTP runs on a turn that starts from a clean cache. Kernels that stream CPU MTP let it stream and
+                // sample as plain decoding does, and also run it on a follow-up turn after an MTP turn, which replays the
+                // whole history (unalignedMTPPrefix). Before them it runs only when the caller resets the cache, greedy
+                // and without onToken, so a follow-up, streaming or sampled call decodes one token at a time.
+                // On a CPU where drafting measured slower than plain, it decodes one token at a time.
+                let mtpK = cpuMTPDraftLengthOverride ?? CPUMTPPolicy.draftLength()
+                #if ANTKERNELS_HAS_CPU_MTP_STREAMING
+                let mtpFits = options.speculative && options.maxTokens > 0 && effectiveResetCache
+                #else
+                let mtpFits = options.speculative && options.maxTokens > 0 && options.sampling == .greedy
+                    && resetCache && onToken == nil
+                #endif
+                if mtpFits, let mtpK, m.weights.hasMTP,
                    basePos + inputTokens.count + options.maxTokens + 3 <= maxContext {
-                    let stats = try m.generateMTP(prompt: inputTokens, maxTokens: options.maxTokens,
+                    #if ANTKERNELS_HAS_CPU_MTP_STREAMING
+                    let stats = try m.generateMTP(prompt: inputTokens, maxTokens: options.maxTokens, mtpK: mtpK,
+                                                  sampling: options.sampling, stop: options.stopTokens,
+                                                  resetCache: effectiveResetCache, onToken: onToken)
+                    let stopped = stats.stopped
+                    #else
+                    let stats = try m.generateMTP(prompt: inputTokens, maxTokens: options.maxTokens, mtpK: mtpK,
                                                   stop: options.stopTokens, resetCache: effectiveResetCache)
                     let stopped = options.maxTokens > 0 && stats.tokens.count < options.maxTokens
+                    #endif
                     gen = Generation(tokens: stats.tokens, stopped: stopped, promptTokens: inputTokens.count,
                                      prefillSeconds: stats.prefillSeconds, decodeSeconds: stats.decodeSeconds)
+                    speculation = .ran(rounds: stats.totalRounds, drafted: stats.totalDrafted,
+                                       accepted: stats.totalAccepted, method: .mtp)
                     nextUnalignedMTPPrefix = inputTokens + stats.tokens
                     clearPending = true
                 } else {
@@ -2234,23 +2617,41 @@ public final class LLMSession: @unchecked Sendable {
             #endif
             #if canImport(Metal)
             case .qwen35Metal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             case .gemma4Metal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             case .hybridMetal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             case .inklingMetal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             case .denseMetal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             case .gptossMetal(let m):
+                m.setSpeculating(options.speculative)
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             case .diffusionGemmaMetal(let m):
                 let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(options: options, onDiffusionStep: onDiffusionStep)
@@ -2270,16 +2671,53 @@ public final class LLMSession: @unchecked Sendable {
             #endif
             #endif
             #if canImport(CAntGPU)
+            #if ANTKERNELS_HAS_VULKAN_SPECULATION
+            case .qwen35Vulkan(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+            case .gemma4Vulkan(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+            case .hybridVulkan(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+            case .inklingVulkan(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+            case .denseVulkan(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+            #else
+            // Kernels without the switch draft on Vulkan only through these two calls, greedy and from a clean cache,
+            // and Inkling's MTP runs inside generate whatever the options say, without saying how it went.
             case .qwen35Vulkan(let m):
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
             case .gemma4Vulkan(let m):
-                if options.maxTokens > 0, options.sampling == .greedy, resetCache, m.hasAssistant {
+                if options.speculative, options.maxTokens > 0, options.sampling == .greedy, resetCache, m.hasAssistant {
                     gen = try m.generateAssistant(prompt: inputTokens, maxTokens: options.maxTokens,
                                                   stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
-                } else if options.maxTokens > 0, options.sampling == .greedy, resetCache, m.hasEagle3 {
+                    speculation = m.eagle3Counts(method: .assistant)
+                } else if options.speculative, options.maxTokens > 0, options.sampling == .greedy, resetCache,
+                          m.hasEagle3 {
                     gen = try m.generateEagle3(prompt: inputTokens, maxTokens: options.maxTokens,
                                                stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                    speculation = m.eagle3Counts(method: .eagle3)
                 } else {
                     gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                          stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
@@ -2290,14 +2728,17 @@ public final class LLMSession: @unchecked Sendable {
             case .inklingVulkan(let m):
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculationReported = false
             case .denseVulkan(let m):
-                if options.maxTokens > 0, options.sampling == .greedy, resetCache, m.hasEagle3 {
+                if options.speculative, options.maxTokens > 0, options.sampling == .greedy, resetCache, m.hasEagle3 {
                     gen = try m.generateEagle3(prompt: inputTokens, maxTokens: options.maxTokens,
                                                stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                    speculation = m.eagle3Counts(method: .eagle3)
                 } else {
                     gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                          stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
                 }
+            #endif
             case .gptossVulkan(let m):
                 gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
@@ -2338,8 +2779,13 @@ public final class LLMSession: @unchecked Sendable {
                     nextUnalignedMTPPrefix = inputTokens + gen.tokens
                     clearPending = true
                 } else {
-                    gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, stop: options.stopTokens,
-                                         resetCache: resetCache, onToken: onToken)
+                    gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                         stop: options.stopTokens, resetCache: resetCache,
+                                         speculative: options.speculative, onToken: onToken)
+                    speculation = m.lastSpeculationCounts
+                    // A library from kernels v0.1.1 or earlier drafts on its own and says nothing about it, and a
+                    // library whose report failed can't say either.
+                    speculationReported = m.reportsSpeculation
                 }
             #endif
             case .diffusionCoordinator(let coord):
@@ -2360,6 +2806,8 @@ public final class LLMSession: @unchecked Sendable {
                 nextUnalignedMTPPrefix = inputTokens + gen.tokens
                 clearPending = true
             }
+            // Every backend clears its counts when a call starts, so counts with no rounds mean no draft ran.
+            if speculation?.rounds == 0 { speculation = nil }
             if resetCache { hasTurns = false }
             unalignedMTPPrefix = nextUnalignedMTPPrefix
             pendingToken = (clearPending || gen.stopped) ? nil : gen.tokens.last
@@ -2368,8 +2816,14 @@ public final class LLMSession: @unchecked Sendable {
                 generatedTokens: gen.tokens.count,
                 prefillSeconds: gen.prefillSeconds,
                 decodeSeconds: gen.decodeSeconds,
-                diffusion: diffusionMetrics
+                diffusion: diffusionMetrics,
+                verifySteps: speculation?.rounds ?? 0,
+                draftedTokens: speculation?.drafted ?? 0,
+                acceptedDraftTokens: speculation?.accepted ?? 0,
+                speculativeMethod: speculation?.method,
+                speculationReported: speculationReported
             )
+            engineHasRun = true
             return gen
         } catch {
             let posAfter = Self.enginePosition(activeEngine)
@@ -2392,6 +2846,19 @@ public final class LLMSession: @unchecked Sendable {
             }
             if let e = error as? LLMError { throw e }
             if let e = error as? NonFiniteLogits { throw LLMError.nonFiniteLogits(step: e.step) }
+            if let failure = LLMVulkanHealth.deviceFailure(in: error) {
+                // Under .auto, a GPU that opened but stops answering before any call on it finished hands the session
+                // to the CPU, and the call runs again there, unless the caller already saw part of it.
+                if preferredBackend == .auto, Self.backendOf(activeEngine) == .vulkan, !engineHasRun, delivered() == 0 {
+                    let cause = "the Vulkan GPU stopped responding (\(failure))"
+                    let reason = "\(cause); falling back to CPU"
+                    if LLMVulkanHealth.refuse(cause) {
+                        FileHandle.standardError.write(Data("Desert Ant LLM: \(reason) for the rest of this process\n".utf8))
+                    }
+                    throw VulkanFallback(reason: reason)
+                }
+                throw LLMError.unsupportedBackend("the Vulkan GPU stopped responding: \(failure)")
+            }
             throw LLMError.invalidInput("\(error)")
         }
     }
