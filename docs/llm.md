@@ -9,7 +9,7 @@ The `LLM` product runs on the same Desert Ant runtime as our specialized models.
 Add `desert-ant-core` with Swift Package Manager and depend on the `LLM` product:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 ```swift
@@ -163,35 +163,120 @@ let summary = try await LLM.load(.gemma4E4B).respond(to: "Summarize:\n\(clean)")
 
 Desert Ant supports seven open-weight autoregressive models plus [DiffusionGemma-26B-A4B-it](diffusion.md). Every supported open-weight model uses the Apache-2.0 license. We exclude models under non-permissive community licenses.
 
-| Model | Upstream | Architecture | Footprint | Min memory | Preset | Backends | License |
+| Model | Upstream | Architecture | Silver / Standard download | Silver / Standard min memory | Preset | Backends | License |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | 35B MoE (3B active), hybrid | 25GB (`m3`) / 23GB (`x`) | 32GB | `.qwen4_35B_A3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | MoE with short-conv layers | 16GB | 24GB | `.inkling2Mini` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA | Local `.antk` | 12GB | `LLM.load(path:)` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Qwen3.5-4B | `Qwen/Qwen3.5-4B` | 4B hybrid DeltaNet + GQA | 2.2GB | 6GB | `.qwen35_4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Gemma 4 E4B | `google/gemma-4-E4B-it` | 4B effective, PLE hybrid | 5.2GB | 8GB | `.gemma4E4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Gemma 4 E2B | `google/gemma-4-E2B-it` | 2B effective, PLE hybrid | 3.5GB | 6GB | `.gemma4E2B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Ministral 3 3B | `mistralai/Ministral-3-3B-Instruct-2512-BF16` | 3B dense GQA | 1.8GB | 4GB | `.ministral3_3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| DiffusionGemma-26B-A4B-it | `google/diffusiongemma-26B-A4B-it` | 26B MoE (4B active), block diffusion | 14.23GB (NL4) / 11.37GB (NL3 Silver) | 24GB / 16GB | [Diffusion guide](diffusion.md) | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | 35B MoE (3B active), hybrid | 20.62GB / 27.40GB | 32GB / 32GB | `.qwen4_35B_A3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | MoE with short-conv layers | 10.67GB / 17.78GB | 16GB / 24GB | `.inkling2Mini` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA | 4.79GB / 5.19GB | 8GB / 12GB | `.qwen35_9B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen3.5-4B | `Qwen/Qwen3.5-4B` | 4B hybrid DeltaNet + GQA | 2.16GB / 2.44GB | 4GB / 6GB | `.qwen35_4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Gemma 4 E4B | `google/gemma-4-E4B-it` | 4B effective, PLE hybrid | 5.26GB / 5.75GB | 6GB / 8GB devices | `.gemma4E4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Gemma 4 E2B | `google/gemma-4-E2B-it` | 2B effective, PLE hybrid | 3.75GB / 3.88GB | 4GB / 6GB | `.gemma4E2B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Ministral 3 3B | `mistralai/Ministral-3-3B-Instruct-2512-BF16` | 3B dense GQA | 1.74GB / 2.06GB | 3GB / 4GB | `.ministral3_3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| DiffusionGemma-26B-A4B-it | `google/diffusiongemma-26B-A4B-it` | 26B MoE (4B active), block diffusion | 11.37GB / 14.23GB | 16GB / 24GB | `.diffusionGemma26B` ([guide](diffusion.md)) | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 
-Curated presets download on demand through `ModelStore`, cache locally, and verify SHA-256 checksums before loading. Models without a preset (such as `Qwen3.5-9B` or custom conversions) load with `LLM.load(path:)`.
+In the min memory column, 8GB devices means 7.25GiB of physical memory: an 8GB device reports a little less than 8GiB, and an 8GB iPhone reports 7.5GiB. A plain 8GB means 8GiB, which those devices don't reach.
+
+Each preset in the table loads the Desert Ant Silver edition. Add `Standard` to the name for the Standard file, as in `.gemma4E2BStandard`; `.gemma4E2BSilver` and the other `Silver` names still work and load the same file as the plain name. `LLMDescriptor.silver` and `LLMDescriptor.standard` list every model's preset in one edition.
+
+Curated presets download on demand through `ModelStore`, cache locally, and verify SHA-256 checksums before loading. Custom conversions load with `LLM.load(path:)`.
 
 ## Editions and speculative decoding
 
 ### Standard and Desert Ant Silver editions
 
-Each model ships as a single `.antk` file:
+Each model ships as two `.antk` files in the same Hub repo, with the same API:
 
-- **Standard (NL4 / MXFP4):** Default 4-bit nonlinear quantization for full quality on machines with enough memory (for example 24GB+ Macs and 24GB+ GPUs for large MoE models).
-- **Desert Ant Silver (NL3 / compact profiles):** Higher-compression 3-bit and mixed-precision profiles that shrink memory footprints to fit tighter devices (such as 16GB Macs for DiffusionGemma Silver or 32GB Macs for the `qwen4-x` profile) while keeping the same API and `.antk` format.
+- **Desert Ant Silver (default):** 3-bit and mixed-precision profiles that fit tighter devices, such as 16GB Macs for DiffusionGemma or Inkling-2-Mini. The plain presets (`.gemma4E2B`, `.qwen35_4B` and the rest) load this file.
+- **Standard (NL4 / MXFP4):** 4-bit nonlinear quantization, for machines with memory to spare. Load it with the `Standard` presets (`.gemma4E2BStandard`, `.qwen35_4BStandard` and the rest).
+
+### Changes from 7.0.0
+
+In 7.0.0, `.gemma4E2B`, `.gemma4E4B`, `.qwen35_4B`, `.qwen4_35B_A3B`, `.inkling2Mini`, `.ministral3_3B` and `.diffusionGemma26B` loaded the Standard file, and Qwen3.5-9B shipped only as `.qwen35_9BSilver`. From 7.0.1 every plain preset loads Silver, so the first load after an upgrade downloads the Silver file. The SDK finds a cached file by repo, revision, file name and SHA-256, so a cached Standard file never loads in place of Silver. `.qwen35_9BSilver` and `.diffusionGemma26BSilver` still name the Silver files.
+
+Preset ids follow the file: `.gemma4E2B` now has the id `gemma4-e2b-silver`, and `gemma4-e2b-nl4` belongs to `.gemma4E2BStandard`. Code that stores or compares `LLMDescriptor.id` should expect the new ids.
+
+To stay on Standard, switch to the `Standard` preset. A file whose bytes changed in 7.0.1 pins the v0.2.1 revision, and loading it removes the older copy of the same file. A file whose bytes did not change keeps the revision it was first published under, so a cached copy loads without a download.
+
+The table shows what happens to the file each model cached under 7.0.0:
+
+| Model | File cached by 7.0.0 | In 7.0.1 |
+| --- | --- | --- |
+| Gemma 4 E2B | `ant/gemma4-e2b-nl4.antk` at v0.2.0 | Unused: `.gemma4E2BStandard` loads the v0.2.1 file |
+| Gemma 4 E4B | `ant/gemma4-e4b-nl4.antk` at v0.2.0 | Unused: `.gemma4E4BStandard` loads the v0.2.1 file |
+| Qwen3.5-4B | `ant/qwen35-4b-nl4.antk` at v0.2.0 | Unused: `.qwen35_4BStandard` loads the v0.2.1 file. `.qwen35_4B` loads Silver from the same v0.2.0 folder |
+| Qwen3.5-9B | `ant/qwen35-9b-silver.antk` at v0.1.0 | Loaded by `.qwen35_9B` |
+| Qwen4-35B-A3B | `ant/qwen4-m3.antk` at v0.1.2 | Unused: `.qwen4_35B_A3BStandard` loads the v0.2.1 file |
+| Inkling-2-Mini | `ant/inkling2-mini-nv4-nl4.antk` at v0.2.0 | Unused: `.inkling2MiniStandard` loads the v0.2.1 file |
+| Ministral 3 3B | `ant/ministral3-3b-nl4.antk` at v0.2.0 | Unused: `.ministral3_3BStandard` loads the v0.2.1 file |
+| DiffusionGemma-26B-A4B-it | `ant/diffusiongemma-26b-a4b-nl4.antk` at v0.1.0 | Loaded by `.diffusionGemma26BStandard` |
+
+A Silver download leaves Standard files alone in case the app uses both, so a file no preset loads, or a Standard file an app that moved to Silver no longer loads, stays on disk. To free the space, remove every cached weight file that none of the app's presets pin. The loop works file by file because one revision folder can hold both editions, as Qwen3.5-4B's v0.2.0 folder does. An app that passes its own `cacheRoot` to `LLM.load` builds the store with `ModelStore(cacheRoot:)` and the same folder:
+
+```swift
+import Foundation
+import LLM
+import ModelStore
+
+let presets: [LLMDescriptor] = [.qwen35_4B] // every preset of this model the app loads
+let files = FileManager.default
+for folder in ModelStore().downloadedModels(repo: "desert-ant-labs/qwen35-4b") {
+    let revision = (folder as NSString).lastPathComponent
+    let keep = Set(presets.filter { $0.revision == revision }.compactMap(\.file))
+    let weights = (folder as NSString).appendingPathComponent("ant")
+    for name in (try? files.contentsOfDirectory(atPath: weights)) ?? [] where !keep.contains("ant/\(name)") {
+        try? files.removeItem(atPath: (weights as NSString).appendingPathComponent(name))
+    }
+    if keep.isEmpty { try? files.removeItem(atPath: folder) }
+}
+```
 
 ### Speculative decoding
 
-When an `.antk` file includes draft weights, `LLMSession` accelerates greedy decoding automatically with lossless target verification:
+When an `.antk` file includes draft weights, `LLMSession` drafts several tokens ahead and has the model verify them in one pass:
 
-- **Native MTP (Multi-Token Prediction):** `Qwen3.5` (Metal and non-streaming single-turn CPU; streaming and multi-turn CPU continuations fall back to standard greedy decode) and `Inkling-2-Mini` (Metal and Vulkan) predict and verify multiple tokens per forward pass.
-- **Assistant MTP:** `Gemma 4` (`E2B` and `E4B`) on Metal and Vulkan runs a baked-in assistant draft head verified in one batched forward pass on fresh-cache turns.
-- **EAGLE-3:** `Ministral 3 3B` and `Gemma 4` on Metal and Vulkan run EAGLE-3 on fresh-cache turns when an EAGLE-3 draft head is present.
+- **Native MTP (Multi-Token Prediction):** `Qwen3.5`, `Qwen4-35B-A3B` and `Inkling-2-Mini` on Metal and Vulkan, and `Qwen3.5` on AMD Zen 4 and Zen 5 CPUs (the AMD parts with AVX-512) for a greedy call that resets the cache and doesn't stream. Other CPUs decode `Qwen3.5` one token at a time, with `speculative` on or off: drafting measured slower than plain on an Apple M4 and an Intel Lunar Lake. On every CPU, a drafted reply has the tokens plain decoding gives. A CPU call that drafts keeps drafting to its end, with no backoff to plain decoding when drafts miss.
+- **Assistant MTP:** `Gemma 4` (`E2B` and `E4B`) on Metal and Vulkan runs a baked-in assistant draft head verified in one batched forward pass.
+- **EAGLE-3:** `Ministral 3 3B` and `Gemma 4` on Metal, Vulkan and CUDA when an EAGLE-3 draft head is present. CUDA runs EAGLE-3 for Gemma 4, since it has no assistant support.
+
+Pass `LLMOptions(speculative: false)` to decode one token at a time, for example to measure what the draft adds. `session.lastGenerationStats` says what speculation did in the last call: `usedSpeculation`, `speculativeMethod` (`.mtp`, `.eagle3` or `.assistant`), `verifySteps` (verify rounds), `draftedTokens`, `acceptedDraftTokens`, and `draftAcceptance`, the share of drafted tokens the model kept. `usedSpeculation` is `true` or `false` when the backend reports it and `nil` when it can't say.
+
+Some rows depend on the Ant Kernels release: for Metal and Vulkan, the one the SDK is built against, pinned in `Package.swift`; for CUDA, the library the app loads.
+
+| Backend | Kernels | `speculative: false` | `usedSpeculation` |
+| --- | --- | --- | --- |
+| Metal, Gemma 4 and Ministral | Any | Turns drafting off | Reported |
+| Metal, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.2 or later | Turns drafting off | Reported |
+| Metal, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.1 or earlier | Turns drafting off | `nil` |
+| CUDA | v0.1.2 or later | Turns drafting off | Reported |
+| CUDA | v0.1.1 or earlier | Ignored: the library drafts when the model has an EAGLE-3 head | `nil` |
+| Vulkan, Gemma 4, Ministral, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.2 or later | Turns drafting off | Reported |
+| Vulkan, Gemma 4 and Ministral | v0.1.1 or earlier | Turns drafting off; drafting runs on greedy calls that reset the cache | Reported |
+| Vulkan, Inkling-2-Mini | v0.1.1 or earlier | Ignored: greedy calls draft with MTP | `nil` |
+| CPU, Qwen3.5 | Any | Turns drafting off | Reported |
+| Every other backend and model | Any | No draft runs | `false` |
+
+`speculativeMethod` names the draft on every row that reports. The one exception is Gemma 4 on Metal with kernels that don't say whether its assistant or its EAGLE-3 draft ran: there the method is `nil` while the counts are real.
+
+```swift
+let gen = try session.generate(prompt: ids, options: LLMOptions(maxTokens: 256))
+if let stats = session.lastGenerationStats, stats.usedSpeculation == true, let acceptance = stats.draftAcceptance {
+    let method = stats.speculativeMethod?.rawValue ?? "draft"
+    print("\(method): \(stats.verifySteps) rounds, \(Int(acceptance * 100))% of drafts accepted")
+}
+```
+
+With a Standard file, drafting never changes a reply. With a Silver file, drafting is chosen for speed and checked for quality: a drafted reply can differ from plain decoding with the same seed, and the same seed, device and settings always give the same reply.
+
+On a Mac, a model file drafts only when drafting runs at least 1.05x faster than plain decoding on M4 and newer Macs, and no more than 5% slower on average on any Mac. By default, models on iPhone and iPad decode one token at a time.
+
+To turn drafting off for one call, pass `speculative: false` in `LLMOptions`:
+
+```swift
+let reply = try await session.respond(
+    to: "Write a haiku about sand.",
+    options: LLMOptions(maxTokens: 128, temperature: 0.7, seed: 42, speculative: false)
+)
+```
 
 ## Hardware preflight
 
@@ -231,14 +316,15 @@ if let stats = session.lastGenerationStats {
 The `LLM` product picks the fastest available backend automatically with no manual shader compilation:
 
 - **Apple (macOS, iOS, tvOS, visionOS):** Metal GPU kernels (Metal 4 MPP matrix prefill on supported hardware and Metal 3.1 compute kernels across Apple silicon), falling back to NEON and Accelerate CPU.
-- **Linux and Windows with NVIDIA GPU:** CUDA via `libantcuda_llm.so` or `antcuda_llm.dll`, loaded dynamically with zero overhead when absent. On CUDA, autoregressive `LLM` calls use greedy sampling (`temperature: 0`); non-greedy autoregressive calls fall back to Vulkan or CPU.
+- **Linux and Windows with NVIDIA GPU:** CUDA via `libantcuda_llm.so` or `antcuda_llm.dll`, loaded dynamically with zero overhead when absent. On CUDA, autoregressive `LLM` calls decode greedily or sample with a top-k of at most 1024; other sampling settings, or a CUDA library from kernels v0.1.1 or earlier, fall back to Vulkan or CPU.
 - **Linux and Windows with AMD, Intel, or other GPUs:** Vulkan compute kernels (`CAntGPU`), falling back to AVX2/AVX-512 or Arm64 SDOT/i8mm CPU.
 
 ### Explicit backend selection and fallback
 
 `LLM.load(...)`, `LLM.session(...)`, `LLMSession.open(...)`, and `checkCompatibility(on:preferredBackend:alreadyDownloaded:)` accept `LLMBackendPreference`:
 
-- `.auto` (default): Selects the fastest available GPU backend and falls back to CPU if GPU initialization fails.
+- `.auto` (default): Selects the fastest available GPU backend and falls back to CPU if GPU initialization fails. A Vulkan GPU that opens but stops responding on a session's first call (a lost device, or a submission still running after 10s) hands that session to the CPU, which runs the call again; `.auto` then skips that GPU for the rest of the process, and `checkCompatibility` reports the CPU for it. On a Vulkan GPU that shares system memory (an integrated GPU), `.auto` runs a model whose file is larger than half the system memory on the CPU from the start.
+- On a Mac, a model has to fit the Metal working set (`recommendedMaxWorkingSetSize`) with its KV caches at the session's context and 512MiB of headroom, or Metal opens it and then runs out of GPU memory on a call. Every model but DiffusionGemma starts its caches at 4096 tokens and doubles them as a conversation grows, and each growth holds the old caches beside the new ones, so the check counts both. With no context set, `LLM.load` picks the largest power of two up to the default that fits, at least 4096 tokens, and `defaultContext` and `defaultContextNote` say what it picked and why. A context you set that doesn't fit is refused, and the error names the largest one that does. A model that doesn't fit at 4096 tokens runs on the CPU under `.auto`; `.metal` and `.gpu` refuse it, as does `checkCompatibility`. On a 16GB M1, DiffusionGemma Silver gets 16384 tokens and Inkling 2 Mini Silver 4096.
 - `.gpu`: Requires Metal, CUDA, or Vulkan and throws `LLMError.unsupportedBackend` instead of falling back to CPU.
 - `.metal`, `.cuda`, `.vulkan`, `.cpu`: Pins execution to that backend and throws `LLMError.unsupportedBackend` if unavailable or unsupported by the model.
 
@@ -257,7 +343,7 @@ if let reason = session.backendFallbackReason {
 Every runtime failure throws a typed `LLMError`:
 
 - `.incompatibleHardware(String)`: The device does not meet memory, disk, or GPU requirements.
-- `.unsupportedBackend(String)`: The requested backend is unavailable on this platform or does not support the model.
+- `.unsupportedBackend(String)`: The requested backend is unavailable on this platform or does not support the model, or its GPU stopped responding.
 - `.missingTokenizer(String)`: No embedded or sibling `tokenizer.json` was found.
 - `.loadFailed(String)`: The `.antk` file could not be opened or parsed.
 - `.unsupportedFamily(String)`: The container family ID is not a supported LLM family.
@@ -294,7 +380,7 @@ For diffusion-specific C ABI usage (`akc_llm_generate_diffusion`), see [Diffusio
 ## Limits
 
 - Large MoE models (`Qwen4-35B-A3B`, `Inkling-2-Mini`, `DiffusionGemma-26B-A4B-it`) require desktop-class memory (16GB to 32GB+) and do not fit in iOS app memory limits.
-- CUDA autoregressive generation supports greedy sampling (`temperature: 0`). Requesting temperature sampling switches to Vulkan or CPU.
+- CUDA autoregressive generation samples with a top-k of at most 1024. A larger top-k switches to Vulkan or CPU.
 - The `LLM` product supports Swift and the CUDA C ABI. Kotlin and JavaScript SDKs currently cover Desert Ant's specialized models only.
 
 ## License
