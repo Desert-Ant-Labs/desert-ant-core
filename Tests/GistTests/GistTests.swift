@@ -55,6 +55,11 @@ struct GistTests {
         }
     }
 
+    @Test func englishVariantTopics() async throws {
+        let recipe = try await Gist(variant: .english).classify("A one-pan roast chicken recipe for weeknights")
+        #expect(recipe.contains { $0.slug == "food-drink" }, "got \(recipe.map(\.slug))")
+    }
+
     /// `classify` always returns the top topic even when nothing clears the tuned
     /// threshold, and never more than `topK`.
     @Test func rankingAndTopK() async throws {

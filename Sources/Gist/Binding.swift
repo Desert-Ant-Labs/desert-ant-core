@@ -37,9 +37,7 @@ extension Gist: BoundModel {
 
 /// How the generic bindings construct Gist.
 ///
-/// Always the default (multilingual) variant: `make` has no variant slot.
-/// Selecting the English build from Kotlin or JS needs a variant on the shared
-/// ABI, not a change here.
+/// `gist` is the multilingual model, `gist/english` the English one.
 public enum GistBinding: ComputeUnitsBinding {
     public static let id = GistModel.id
 
@@ -49,5 +47,16 @@ public enum GistBinding: ComputeUnitsBinding {
 
     public static func make(cacheRoot: String?, directory: String?, computeUnits: ComputeUnits) -> any BoundModel {
         Gist(directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
+    }
+
+    public static func make(variant: String, cacheRoot: String?, directory: String?) -> (any BoundModel)? {
+        make(variant: variant, cacheRoot: cacheRoot, directory: directory, computeUnits: .all)
+    }
+
+    public static func make(variant: String, cacheRoot: String?, directory: String?,
+                            computeUnits: ComputeUnits) -> (any BoundModel)? {
+        GistVariant(rawValue: variant).map {
+            Gist(variant: $0, directory: directory, cacheRoot: cacheRoot, computeUnits: computeUnits)
+        }
     }
 }
