@@ -9,7 +9,7 @@ Converted .antk weights for Qwen3.5-4B, packaged for the Desert Ant SDK.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
 | **Upstream** | [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) (Apache-2.0) |
-| **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/qwen35-4b/tree/v0.2.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/qwen35-4b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
@@ -23,7 +23,7 @@ Use Qwen3.5-4B for general chat, coding help, and reasoning on laptops, desktops
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -55,16 +55,18 @@ For multi-turn sessions, thinking mode, and explicit backend selection, see the 
 
 ## Files and editions
 
-This repository provides two quantized editions plus the upstream tokenizer:
+This repository provides two quantized editions plus the upstream tokenizer. `LLM.load(.qwen35_4B)` loads Desert Ant Silver; `.qwen35_4BStandard` loads Standard.
 
-- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across all layers.
 - **Desert Ant Silver (sub-4-bit):** Mixed 3-bit and 4-bit quantization (3-bit FFN layers, 4-bit DeltaNet and full attention) with Qwen3.5's native multi-token prediction (MTP) head embedded inside the single weight file.
+- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across all layers.
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/qwen35-4b-nl4.antk` | Standard 4-bit (NL4) | 2.38GB | `5f139ea8679cab6cd7f0d0e4f04c5b99f2b404d305ed83ef5819d5f2f09c9798` |
 | `ant/qwen35-4b-silver.antk` | Desert Ant Silver (sub-4-bit: 3-bit FFN, 4-bit attention, embedded native MTP) | 2.16GB | `8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e` |
+| `ant/qwen35-4b-nl4.antk` | Standard 4-bit (NL4) | 2.44GB | `4bc92f1f78b456abd12b7245a626ff33b7152aac1c646e0c5a9d2a3972f436bf` |
 | `tokenizer.json` | Upstream tokenizer | 12.8MB | `5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42` |
+
+`ant/qwen35-4b-silver.antk` pins v0.2.0, the tag it was first published under, since its bytes did not change. The Standard file pins v0.2.1.
 
 ## Performance (Desert Ant SDK 7.0)
 
@@ -88,8 +90,10 @@ Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, id
 | --- | --- | ---: | ---: | ---: |
 | Upstream BF16 | BF16 (`Qwen/Qwen3.5-4B`) | 72.11% (411/570) | 89.00% (178/200) | 81.71% (134/164) |
 | `llama.cpp` Q4_K_M | 4-bit Q4_K_M (2.74GB) | 70.70% (403/570) | 85.00% (170/200) | 84.15% (138/164) |
-| Desert Ant Standard (NL4) | 4-bit NL4 (2.38GB) | 71.23% (406/570) | 87.50% (175/200) | 78.66% (129/164) |
+| Desert Ant Standard (NL4) | 4-bit NL4 (2.44GB) | 71.23% (406/570) | 87.50% (175/200) | 78.66% (129/164) |
 | Desert Ant Silver | Sub-4-bit: 3-bit NL3 FFN AWQ+GPTQ + 4-bit NL4 DeltaNet/attention, embedded native MTP (2.16GB) | 72.81% (415/570) | 89.00% (178/200) | 70.12% (115/164) |
+
+The v0.2.1 Standard file adds the native MTP head. Its model weights are byte-identical to the v0.2.0 file these results were measured on.
 
 Speculative decoding on `qwen35-4b-silver.antk` with native MTP (`K=2`, 32k shortlist) matched non-speculative greedy output on 1024/1024 tokens (100.00% parity across 4 GSM8K and 4 HumanEval prompts, 128 tokens each).
 
@@ -98,7 +102,7 @@ Speculative decoding on `qwen35-4b-silver.antk` with native MTP (`K=2`, 32k shor
 - Quantized 4-bit and sub-4-bit Silver weights are lossy relative to the upstream BF16 checkpoint.
 - Capability boundaries, factual accuracy, and safety behavior follow the upstream `Qwen/Qwen3.5-4B` model.
 - Sustained decode speeds on phones are lower than cold-run burst speeds under thermal throttling, as shown in the table above.
-- CUDA autoregressive decoding currently uses greedy sampling; non-greedy sampling runs on Metal, Vulkan, or CPU.
+- On CUDA, autoregressive decoding samples with a top-k of at most 1024; a larger top-k runs on Vulkan or CPU.
 
 ## Built on
 

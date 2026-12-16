@@ -9,7 +9,7 @@ Converted .antk weights for Mistral AI's Ministral 3 3B Instruct, packaged for t
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
 | **Upstream** | [mistralai/Ministral-3-3B-Instruct-2512-BF16](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16) (Apache-2.0) |
-| **Weights** | [v0.2.0](https://huggingface.co/desert-ant-labs/ministral3-3b/tree/v0.2.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/ministral3-3b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
@@ -23,7 +23,7 @@ Use Ministral 3 3B for low-latency chat, drafting, extraction, and local assista
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -55,15 +55,15 @@ For multi-turn sessions, chat templates, and explicit backend selection, see the
 
 ## Files and editions
 
-This repository provides two quantized editions plus a standalone EAGLE-3 speculative draft head and the upstream tokenizer:
+This repository provides two quantized editions, a standalone EAGLE-3 speculative draft head, and the upstream tokenizer. `LLM.load(.ministral3_3B)` loads Desert Ant Silver; `.ministral3_3BStandard` loads Standard. Both editions carry the EAGLE-3 head inside the file.
 
-- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across all transformer layers.
 - **Desert Ant Silver (sub-4-bit):** Mixed 3-bit and 4-bit quantization (3-bit interior layers 3-24; 4-bit layers 0-2 and 25) for lower memory use and faster decode.
+- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across all transformer layers.
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/ministral3-3b-nl4.antk` | Standard 4-bit (NL4) | 1.95GB | `85de9b998338bb1b3c7bd19a2f9c34672814b5b9bf77b0c78f8d2bf49e005835` |
-| `ant/ministral-3-3b-silver.antk` | Desert Ant Silver (sub-4-bit: 3-bit layers 3-24, 4-bit layers 0-2 and 25) | 1.63GB | `2a5088f4613fce4238f5e59239dd324aa40ef35f5dfda4e226b8bef287effbbc` |
+| `ant/ministral-3-3b-silver.antk` | Desert Ant Silver (sub-4-bit: 3-bit layers 3-24, 4-bit layers 0-2 and 25, EAGLE-3 head) | 1.74GB | `8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894` |
+| `ant/ministral3-3b-nl4.antk` | Standard 4-bit (NL4, EAGLE-3 head) | 2.06GB | `962bb674764ac0d98ad16916bc5cfe7be0e38d96301757430fced1532b25ec6f` |
 | `ant/ministral-3-3b-eagle3.antk` | EAGLE-3 speculative draft head (4-bit NL4) | 117.0MB | `17fcb8e3fbe5a5d31b848718234486cf3cce2b914189c6985a7efce574767798` |
 | `tokenizer.json` | Upstream tokenizer | 17.1MB | `d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135` |
 
@@ -89,8 +89,10 @@ Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, id
 | --- | --- | ---: | ---: | ---: |
 | Upstream BF16 | BF16 (`mistralai/Ministral-3-3B-Instruct-2512-BF16`) | 72.63% (414/570) | 89.50% (179/200) | 72.56% (119/164) |
 | `llama.cpp` Q4_K_M | 4-bit Q4_K_M (2.15GB) | 71.23% (406/570) | 90.50% (181/200) | 73.78% (121/164) |
-| Desert Ant Standard (NL4) | 4-bit NL4 (1.95GB) | 71.40% (407/570) | 87.50% (175/200) | 76.22% (125/164) |
-| Desert Ant Silver | Sub-4-bit: 3-bit NL3 AWQ+GPTQ layers 3-24, 4-bit NL4 layers 0-2 and 25 (1.63GB) | 69.30% (395/570) | 87.00% (174/200) | 70.12% (115/164) |
+| Desert Ant Standard (NL4) | 4-bit NL4 (2.06GB) | 71.40% (407/570) | 87.50% (175/200) | 76.22% (125/164) |
+| Desert Ant Silver | Sub-4-bit: 3-bit NL3 AWQ+GPTQ layers 3-24, 4-bit NL4 layers 0-2 and 25 (1.74GB) | 69.30% (395/570) | 87.00% (174/200) | 70.12% (115/164) |
+
+The v0.2.1 Standard and Silver files add the EAGLE-3 draft head. Their model weights are byte-identical to the v0.2.0 files these results were measured on.
 
 Speculative decoding on `ministral-3-3b-silver.antk` with EAGLE-3 (`K=4`) matched non-speculative greedy output on 1024/1024 tokens (100.00% parity across 4 GSM8K and 4 HumanEval prompts, 128 tokens each).
 
@@ -99,7 +101,7 @@ Speculative decoding on `ministral-3-3b-silver.antk` with EAGLE-3 (`K=4`) matche
 - Quantized 4-bit and sub-4-bit Silver weights are lossy relative to the upstream BF16 checkpoint.
 - Capability boundaries, factual accuracy, and safety behavior follow the upstream `mistralai/Ministral-3-3B-Instruct-2512-BF16` model.
 - Sustained decode speeds on phones are lower than cold-run burst speeds under thermal throttling, as shown in the table above.
-- CUDA autoregressive decoding currently uses greedy sampling; non-greedy sampling runs on Metal, Vulkan, or CPU.
+- On CUDA, autoregressive decoding samples with a top-k of at most 1024; a larger top-k runs on Vulkan or CPU.
 
 ## Built on
 

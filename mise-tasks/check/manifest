@@ -202,7 +202,9 @@ if (String(llmIds) !== String([...llmIds].sort())) fail("manifest.json", "llms m
 
 const catalogSrc = existsSync("Sources/LLM/LLMCatalog.swift") ? readFileSync("Sources/LLM/LLMCatalog.swift", "utf8") : "";
 const catalogLLMs = new Map();
-for (const m of catalogSrc.matchAll(/LLMDescriptor\(([\s\S]*?)\n    \)/g)) {
+// Each descriptor's arguments run to the first line holding only its `)`, at whatever indent, so a descriptor built
+// inside a closure (diffusionGemma26BSilver) ends at its own parenthesis rather than the next descriptor's.
+for (const m of catalogSrc.matchAll(/LLMDescriptor\(\s*\n([\s\S]*?)\n[ \t]*\)/g)) {
   const body = m[1];
   const str = (k) => body.match(new RegExp(`${k}:\\s*"([^"]*)"`))?.[1];
   const sym = (k) => body.match(new RegExp(`${k}:\\s*\\.([A-Za-z0-9_]+)`))?.[1];
@@ -221,8 +223,20 @@ for (const m of catalogSrc.matchAll(/LLMDescriptor\(([\s\S]*?)\n    \)/g)) {
   });
 }
 
-for (const id of catalogLLMs.keys()) {
-  if (!llmIds.includes(id)) fail(`llms/${id}`, "declared in LLMCatalog.swift but missing from manifest.json");
+// A descriptor is either a manifest entry's weights (same id) or one of its variants: the other edition of the same
+// model, pinned to the same repo, file, sha256 and revision.
+const variantPins = llms.flatMap((m) =>
+  (m.variants ?? []).map((v) => ({ llm: m.id, repo: m.weights?.repo, revision: v.revision ?? m.weights?.revision, file: v.file, sha256: v.sha256 }))
+);
+for (const [id, d] of catalogLLMs) {
+  if (llmIds.includes(id)) continue;
+  const pin = variantPins.find((v) => v.repo === d.repo && v.file === d.file);
+  if (!pin) {
+    fail(`llms/${id}`, "declared in LLMCatalog.swift but missing from manifest.json, as an entry or a variant");
+    continue;
+  }
+  eq(`llms/${pin.llm}/${id}`, pin.revision, d.revision, "variant revision");
+  eq(`llms/${pin.llm}/${id}`, pin.sha256, d.sha256, "variant sha256");
 }
 
 for (const m of llms) {
@@ -281,6 +295,7 @@ for (const m of llms) {
   for (const v of m.variants ?? []) {
     if (!v.file || !/^ant\/.+\.antk$/.test(v.file)) fail(`${at}/${v.id}`, `variant file must match ant/*.antk`);
     if (!v.sha256 || !/^[0-9a-f]{64}$/.test(v.sha256)) fail(`${at}/${v.id}`, "variant sha256 must be 64 lowercase hex characters");
+    if (v.revision !== undefined && !/^v\d+\.\d+\.\d+$/.test(v.revision)) fail(`${at}/${v.id}`, "variant revision must be a vX.Y.Z tag");
   }
   const cat = catalogLLMs.get(m.id);
   if (!cat) {
