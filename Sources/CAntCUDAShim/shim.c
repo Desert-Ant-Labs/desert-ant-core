@@ -70,6 +70,12 @@
     X(akc_status, akc_llm_generate_diffusion,                                                                           \
       (akc_llm *, const int32_t *, int, int, const int32_t *, int, const akc_llm_diffusion_options *, int32_t *, int *, \
        int *, akc_llm_diffusion_stats *, akc_llm_token_cb, akc_llm_diffusion_step_cb, void *, int))                     \
+    X(int, akc_llm_can_sample, (akc_llm *, const akc_llm_sampling *))                                                   \
+    X(akc_status, akc_llm_generate_sampled,                                                                             \
+      (akc_llm *, const int32_t *, int, int, const int32_t *, int, const akc_llm_sampling *, int32_t *, int *, int *,   \
+       akc_llm_token_cb, void *, int))                                                                                  \
+    X(akc_status, akc_llm_set_speculative, (akc_llm *, int))                                                            \
+    X(akc_status, akc_llm_last_spec_stats, (akc_llm *, akc_llm_spec_stats *))                                           \
     X(void, akc_llm_close, (akc_llm *))
 
 struct acs_lib {
@@ -108,7 +114,16 @@ static int resolve_all(acs_lib *l, acs_resolve resolve, void *ctx, char *err, in
         l->akc_llm_rewind = NULL;
         l->akc_llm_generate = NULL;
         l->akc_llm_generate_diffusion = NULL;
+        l->akc_llm_can_sample = NULL;
+        l->akc_llm_generate_sampled = NULL;
+        l->akc_llm_set_speculative = NULL;
+        l->akc_llm_last_spec_stats = NULL;
         l->akc_llm_close = NULL;
+    }
+    /* both or neither, like the sampling pair */
+    if (!l->akc_llm_set_speculative || !l->akc_llm_last_spec_stats) {
+        l->akc_llm_set_speculative = NULL;
+        l->akc_llm_last_spec_stats = NULL;
     }
     int abi = l->akc_abi_version();
     if (abi != AKC_ABI_VERSION) {
@@ -134,25 +149,6 @@ int acs_open_resolver(acs_resolve resolve, void *ctx, acs_lib **out, char *err, 
 
 #if ACS_DLOPEN
 static void *dl_resolve(void *ctx, const char *symbol) { return dlsym(ctx, symbol); }
-
-/* Where dlopen would find libantcuda.so: LD_LIBRARY_PATH's folders, then the usual library folders. 0 when none holds
- * it; dlopen then searches its own cache by name. */
-static int find_library_named(const char *soname, char *out, size_t size) {
-    static const char *const usual[] = {"/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64",
-                                        "/usr/lib", "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu", "/lib64", "/lib"};
-    const char *env = getenv("LD_LIBRARY_PATH");
-    for (const char *d = env; d && *d;) {
-        const char *end = strchr(d, ':');
-        size_t n = end ? (size_t)(end - d) : strlen(d);
-        if (n > 0 && (size_t)snprintf(out, size, "%.*s/%s", (int)n, d, soname) < size && access(out, F_OK) == 0) return 1;
-        d = end ? end + 1 : NULL;
-    }
-    for (size_t i = 0; i < sizeof usual / sizeof usual[0]; i++) {
-        if ((size_t)snprintf(out, size, "%s/%s", usual[i], soname) < size && access(out, F_OK) == 0) return 1;
-    }
-    return 0;
-}
-static int find_library(char *out, size_t size) { return find_library_named("libantcuda.so", out, size); }
 
 /* Whether the file at `p` holds every byte its loaded segments name. dlopen maps a shared object's segments by their
  * headers, so one cut short (a partial copy, a full disk) maps past the end of its file, and the first touch there
@@ -205,6 +201,22 @@ static int resolve_llm_only(acs_lib *l, acs_resolve resolve, void *ctx, char *er
                                                     const akc_llm_diffusion_options *, int32_t *, int *, int *,
                                                     akc_llm_diffusion_stats *, akc_llm_token_cb,
                                                     akc_llm_diffusion_step_cb, void *, int))resolve(ctx, "akc_llm_generate_diffusion");
+    l->akc_llm_can_sample = (int (*)(akc_llm *, const akc_llm_sampling *))resolve(ctx, "akc_llm_can_sample");
+    l->akc_llm_generate_sampled = (akc_status (*)(akc_llm *, const int32_t *, int, int, const int32_t *, int,
+                                                  const akc_llm_sampling *, int32_t *, int *, int *, akc_llm_token_cb,
+                                                  void *, int))resolve(ctx, "akc_llm_generate_sampled");
+    /* both or neither: a library with one of them samples on the host like one without either */
+    if (!l->akc_llm_can_sample || !l->akc_llm_generate_sampled) {
+        l->akc_llm_can_sample = NULL;
+        l->akc_llm_generate_sampled = NULL;
+    }
+    l->akc_llm_set_speculative = (akc_status (*)(akc_llm *, int))resolve(ctx, "akc_llm_set_speculative");
+    l->akc_llm_last_spec_stats = (akc_status (*)(akc_llm *, akc_llm_spec_stats *))resolve(ctx, "akc_llm_last_spec_stats");
+    /* both or neither: a library with one of them reports and switches no speculation, like one without either */
+    if (!l->akc_llm_set_speculative || !l->akc_llm_last_spec_stats) {
+        l->akc_llm_set_speculative = NULL;
+        l->akc_llm_last_spec_stats = NULL;
+    }
     l->akc_llm_close = (void (*)(akc_llm *))resolve(ctx, "akc_llm_close");
     if (!l->akc_last_error || !l->akc_process_lost || !l->akc_llm_abi_version || !l->akc_llm_open ||
         !l->akc_llm_reset || !l->akc_llm_generate || !l->akc_llm_close) {
@@ -222,40 +234,332 @@ static int resolve_llm_only(acs_lib *l, acs_resolve resolve, void *ctx, char *er
     return AKC_OK;
 }
 
-int acs_open_library(const char *path, acs_lib **out, char *err, int errlen) {
+int acs_open_llm_resolver(acs_resolve resolve, void *ctx, acs_lib **out, char *err, int errlen) {
     *out = NULL;
+    acs_lib *l = calloc(1, sizeof *l);
+    if (!l) { say(err, errlen, "out of memory%s%s", NULL, NULL); return AKC_OUT_OF_MEMORY; }
+    atomic_init(&l->lost, 0);
+    int r = resolve_llm_only(l, resolve, ctx, err, errlen);
+    if (r != AKC_OK) { free(l); return r; }
+    *out = l;
+    return AKC_OK;
+}
+
+#if ACS_DLOPEN || ACS_WIN32_DL
+/* Loading a library by path or by search. Each platform below gives is_file, open_at (load one file or name, then
+ * bind it), open_searched (try each place in turn) and open_named (a path the caller chose, no search). */
+typedef int (*acs_bind)(acs_lib *l, acs_resolve resolve, void *ctx, char *err, int errlen);
+
+#define ACS_REASON 512
+/* What a search reports when nothing loads: the first reason about a file that was there (damaged, another ABI, not
+ * trusted), since it names the file to fix, and only failing that the first "not found". */
+typedef struct {
+    char specific[ACS_REASON];
+    char generic[ACS_REASON];
+} acs_reasons;
+
+static void keep(char *slot, const char *why) {
+    if (!*slot && why && *why) snprintf(slot, ACS_REASON, "%s", why);
+}
+
+static int give_reasons(const acs_reasons *why, char *err, int errlen) {
+    say(err, errlen, "%s%s", *why->specific ? why->specific : why->generic, NULL);
+    return AKC_NO_LIBRARY;
+}
+
+/* A handle around the loaded library `dl`, bound by `bind`. On failure `unload` drops the library and err names
+ * `where`. */
+static int bind_loaded(void *dl, acs_resolve resolve, void (*unload)(void *), const char *where, acs_bind bind,
+                       acs_lib **out, char *err, int errlen) {
+    acs_lib *l = calloc(1, sizeof *l);
+    if (!l) {
+        unload(dl);
+        say(err, errlen, "out of memory%s%s", NULL, NULL);
+        return AKC_OUT_OF_MEMORY;
+    }
+    atomic_init(&l->lost, 0);
+    char why[384] = "";
+    int r = bind(l, resolve, dl, why, (int)sizeof why);
+    if (r != AKC_OK) {
+        free(l);
+        unload(dl);
+        say(err, errlen, "%s: %s", where, why);
+        return r;
+    }
+    l->dl = dl;
+    *out = l;
+    return AKC_OK;
+}
+#endif
+
 #if ACS_DLOPEN
-    /* The file dlopen will map, checked first: a damaged one is an error here rather than a crash in dlopen. */
-    char found[4096], why[160] = "";
-    const int named = path && *path, have = named || find_library(found, sizeof found);
-    const char *p = named ? path : have ? found : "libantcuda.so";
-    if (have && !elf_whole(p, why, sizeof why)) {
-        if (err && errlen > 0) snprintf(err, (size_t)errlen, "libantcuda.so at %s is damaged: %s", p, why);
+#define ACS_ASR_NAME "libantcuda.so"
+#define ACS_LLM_NAME "libantcuda_llm.so"
+#define ACS_PATH 4096
+
+static void dl_unload(void *dl) { dlclose(dl); }
+
+static int is_file(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* The running executable's folder; 0 when /proc/self/exe can't be read. The kernel resolves symlinks there, so a link
+ * to the executable still names the folder the executable sits in. */
+static int exe_folder(char *out, size_t size) {
+    ssize_t n = readlink("/proc/self/exe", out, size - 1);
+    if (n <= 0 || (size_t)n >= size - 1) return 0;
+    out[n] = 0;
+    char *slash = strrchr(out, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    return 1;
+}
+
+/* Whether `file` in the executable's folder `dir` may load without anyone naming it: only its owner or root may have
+ * put it there. A folder every user can write (an executable copied into /tmp), a group-writable folder another user
+ * owns, a file another user owns, a file every user can write and a file its group can write each let someone else
+ * plant the library, so each is skipped. 0 and why when it isn't trusted. */
+static int trusted_beside(const char *dir, const char *file, char *why, size_t size) {
+    struct stat d, f;
+    const uid_t me = geteuid();
+    if (stat(dir, &d) != 0 || stat(file, &f) != 0) {
+        snprintf(why, size, "its owner can't be read");
+        return 0;
+    }
+    if (d.st_mode & S_IWOTH) {
+        snprintf(why, size, "its folder is writable by every user");
+        return 0;
+    }
+    if ((d.st_mode & S_IWGRP) && d.st_uid != me && d.st_uid != 0) {
+        snprintf(why, size, "its folder is group-writable and owned by uid %u", (unsigned)d.st_uid);
+        return 0;
+    }
+    if (f.st_uid != me && f.st_uid != 0) {
+        snprintf(why, size, "it is owned by uid %u", (unsigned)f.st_uid);
+        return 0;
+    }
+    if (f.st_mode & S_IWOTH) {
+        snprintf(why, size, "it is writable by every user");
+        return 0;
+    }
+    if (f.st_mode & S_IWGRP) {
+        snprintf(why, size, "it is writable by its group");
+        return 0;
+    }
+    return 1;
+}
+
+/* Loads `p`, a path or a bare name for dlopen's own search, and binds it. `label` names the library in messages;
+ * `check` runs elf_whole first. *found is 0 only when dlopen found no file for a bare name. */
+static int open_at(const char *label, const char *p, int check, acs_bind bind, acs_lib **out, char *err, int errlen,
+                   int *found) {
+    char why[160] = "";
+    *found = 1;
+    if (check && !elf_whole(p, why, sizeof why)) {
+        if (err && errlen > 0) snprintf(err, (size_t)errlen, "%s at %s is damaged: %s", label, p, why);
         return AKC_NO_LIBRARY;
     }
     void *dl = dlopen(p, RTLD_NOW | RTLD_LOCAL);
     if (!dl) {
-        const char *why = dlerror();
-        say(err, errlen, "can't load libantcuda.so: %s%s", why ? why : p, NULL);
+        const char *dlerr = dlerror();
+        *found = check;
+        say(err, errlen, "can't load %s: %s", label, dlerr ? dlerr : p);
         return AKC_NO_LIBRARY;
     }
-    int r = acs_open_resolver(dl_resolve, dl, out, err, errlen);
-    if (r != AKC_OK) { dlclose(dl); return r; }
-    (*out)->dl = dl;
-    return AKC_OK;
+    return bind_loaded(dl, dl_resolve, dl_unload, p, bind, out, err, errlen);
+}
+
+/* The copy of `name` at `p`, when there is one. AKC_NO_LIBRARY keeps its reason and sends the search on. */
+static int try_copy(const char *name, const char *p, acs_bind bind, acs_lib **out, acs_reasons *why, int *seen) {
+    if (!is_file(p)) return AKC_NO_LIBRARY;
+    *seen = 1;
+    char err[ACS_REASON] = "";
+    int found;
+    int r = open_at(name, p, 1, bind, out, err, (int)sizeof err, &found);
+    if (r == AKC_NO_LIBRARY) keep(why->specific, err);
+    return r;
+}
+
+/* `name` from the first place holding a copy that loads: the executable's folder when trusted_beside allows it,
+ * LD_LIBRARY_PATH's folders, the usual library folders, and last, when none of those holds the file, dlopen's own
+ * search by name. A copy that fails (damaged, another ABI, not trusted) sends the search on to the next place. */
+static int open_searched(const char *name, acs_bind bind, acs_lib **out, acs_reasons *why) {
+    static const char *const usual[] = {"/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu",
+                                        "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu",
+                                        "/lib64", "/lib"};
+    char dir[ACS_PATH], p[ACS_PATH + 64];
+    int seen = 0, r;
+    if (exe_folder(dir, sizeof dir) && (size_t)snprintf(p, sizeof p, "%s/%s", dir, name) < sizeof p && is_file(p)) {
+        char untrusted[160];
+        if (trusted_beside(dir, p, untrusted, sizeof untrusted)) {
+            if ((r = try_copy(name, p, bind, out, why, &seen)) != AKC_NO_LIBRARY) return r;
+        } else {
+            char skipped[ACS_PATH + 256];
+            seen = 1;
+            snprintf(skipped, sizeof skipped, "skipped %s: %s", p, untrusted);
+            keep(why->specific, skipped);
+        }
+    }
+    for (const char *d = getenv("LD_LIBRARY_PATH"); d && *d;) {
+        const char *end = strchr(d, ':');
+        size_t n = end ? (size_t)(end - d) : strlen(d);
+        if (n > 0 && (size_t)snprintf(p, sizeof p, "%.*s/%s", (int)n, d, name) < sizeof p &&
+            (r = try_copy(name, p, bind, out, why, &seen)) != AKC_NO_LIBRARY)
+            return r;
+        d = end ? end + 1 : NULL;
+    }
+    for (size_t i = 0; i < sizeof usual / sizeof usual[0]; i++) {
+        if ((size_t)snprintf(p, sizeof p, "%s/%s", usual[i], name) < sizeof p &&
+            (r = try_copy(name, p, bind, out, why, &seen)) != AKC_NO_LIBRARY)
+            return r;
+    }
+    /* dlopen's search by name would reach a file already refused above, through LD_LIBRARY_PATH or the executable's
+     * run path, and map a damaged one unchecked */
+    if (seen) return AKC_NO_LIBRARY;
+    char err[ACS_REASON] = "";
+    int found;
+    r = open_at(name, name, 0, bind, out, err, (int)sizeof err, &found);
+    if (r == AKC_NO_LIBRARY) keep(found ? why->specific : why->generic, err);
+    return r;
+}
+
+static int open_named(const char *label, const char *path, acs_bind bind, acs_lib **out, char *err, int errlen) {
+    int found;
+    return open_at(label, path, 1, bind, out, err, errlen, &found);
+}
 #elif ACS_WIN32_DL
-    const char *p = (path && *path) ? path : "antcuda.dll";
-    HMODULE hm = LoadLibraryA(p);
+#define ACS_ASR_NAME "antcuda.dll"
+#define ACS_LLM_NAME "antcuda_llm.dll"
+#define ACS_WPATH 4096
+
+static void win_unload(void *hm) { FreeLibrary((HMODULE)hm); }
+
+/* UTF-8, as every path and name reaches the shim, to UTF-16 for the W calls, so an install folder outside the ANSI
+ * code page still loads. 0 when it doesn't fit. */
+static int widen(const char *s, wchar_t *out, int n) { return MultiByteToWideChar(CP_UTF8, 0, s, -1, out, n) > 0; }
+
+static void narrow(const wchar_t *s, char *out, int n) {
+    if (WideCharToMultiByte(CP_UTF8, 0, s, -1, out, n, NULL, NULL) <= 0) snprintf(out, (size_t)n, "a path too long to show");
+}
+
+static int is_file(const wchar_t *p) {
+    DWORD attrs = GetFileAttributesW(p);
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int is_absolute(const wchar_t *p, size_t n) {
+    return (n >= 3 && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/')) ||
+           (n >= 2 && (p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/'));
+}
+
+/* `dir` (its first n characters) joined with `name` into out; 0 when it doesn't fit. */
+static int join(wchar_t *out, size_t size, const wchar_t *dir, size_t n, const char *name) {
+    wchar_t wname[MAX_PATH];
+    if (!widen(name, wname, MAX_PATH)) return 0;
+    while (n > 0 && (dir[n - 1] == L'\\' || dir[n - 1] == L'/')) n--;
+    const size_t m = wcslen(wname);
+    if (n + 1 + m + 1 > size) return 0;
+    memmove(out, dir, n * sizeof *out);
+    out[n] = L'\\';
+    memcpy(out + n + 1, wname, (m + 1) * sizeof *out);
+    return 1;
+}
+
+/* Loads `p` and binds it. A full path loads with LOAD_WITH_ALTERED_SEARCH_PATH, so the library's own dependencies
+ * resolve from its folder; a bare name searches only the application's folder, System32 and AddDllDirectory's
+ * folders, never the working directory that LoadLibrary's default search reaches. *found is 0 only when a bare name
+ * found no file. */
+static int open_at(const wchar_t *p, int full, acs_bind bind, acs_lib **out, char *err, int errlen, int *found) {
+    char where[ACS_WPATH];
+    narrow(p, where, (int)sizeof where);
+    HMODULE hm = LoadLibraryExW(p, NULL, full ? LOAD_WITH_ALTERED_SEARCH_PATH : LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    *found = 1;
     if (!hm) {
-        char code[32];
-        snprintf(code, sizeof code, "error %lu", (unsigned long)GetLastError());
-        say(err, errlen, "can't load %s: %s", p, code);
+        const DWORD code = GetLastError();
+        char text[32];
+        *found = full || code != ERROR_MOD_NOT_FOUND;
+        snprintf(text, sizeof text, "error %lu", (unsigned long)code);
+        say(err, errlen, "can't load %s: %s", where, text);
         return AKC_NO_LIBRARY;
     }
-    int r = acs_open_resolver(win_resolve, (void *)hm, out, err, errlen);
-    if (r != AKC_OK) { FreeLibrary(hm); return r; }
-    (*out)->dl = (void *)hm;
-    return AKC_OK;
+    return bind_loaded((void *)hm, win_resolve, win_unload, where, bind, out, err, errlen);
+}
+
+/* The copy at `p`, when there is one. AKC_NO_LIBRARY keeps its reason and sends the search on. */
+static int try_copy(const wchar_t *p, acs_bind bind, acs_lib **out, acs_reasons *why, int *seen) {
+    if (!is_file(p)) return AKC_NO_LIBRARY;
+    *seen = 1;
+    char err[ACS_REASON] = "";
+    int found;
+    int r = open_at(p, 1, bind, out, err, (int)sizeof err, &found);
+    if (r == AKC_NO_LIBRARY) keep(why->specific, err);
+    return r;
+}
+
+/* `name` from the first place holding a copy that loads: the executable's folder, then PATH's absolute folders, then,
+ * when none holds the file, LoadLibraryEx's safe search by name. LoadLibrary always searched the application's folder
+ * first, so loading from there adds nothing a user could plant; a relative PATH entry, "." included, is skipped,
+ * since it would search the working directory. A copy that fails sends the search on to the next place. */
+static int open_searched(const char *name, acs_bind bind, acs_lib **out, acs_reasons *why) {
+    wchar_t exe[ACS_WPATH], p[ACS_WPATH];
+    int seen = 0, r;
+    const DWORD n = GetModuleFileNameW(NULL, exe, ACS_WPATH);
+    if (n > 0 && n < ACS_WPATH) {
+        wchar_t *slash = wcsrchr(exe, L'\\'), *fwd = wcsrchr(exe, L'/');
+        if (fwd && (!slash || fwd > slash)) slash = fwd;
+        if (slash && join(p, ACS_WPATH, exe, (size_t)(slash - exe), name) &&
+            (r = try_copy(p, bind, out, why, &seen)) != AKC_NO_LIBRARY)
+            return r;
+    }
+    const DWORD len = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    wchar_t *path = len ? malloc(len * sizeof *path) : NULL;
+    if (path && GetEnvironmentVariableW(L"PATH", path, len) < len) {
+        for (const wchar_t *d = path; d && *d;) {
+            const wchar_t *end = wcschr(d, L';'), *e = d;
+            size_t m = end ? (size_t)(end - d) : wcslen(d);
+            if (m >= 2 && e[0] == L'"' && e[m - 1] == L'"') { e++; m -= 2; }
+            if (is_absolute(e, m) && join(p, ACS_WPATH, e, m, name) &&
+                (r = try_copy(p, bind, out, why, &seen)) != AKC_NO_LIBRARY) {
+                free(path);
+                return r;
+            }
+            d = end ? end + 1 : NULL;
+        }
+    }
+    free(path);
+    if (seen) return AKC_NO_LIBRARY;
+    wchar_t wname[MAX_PATH];
+    char err[ACS_REASON] = "";
+    int found = 0;
+    if (!widen(name, wname, MAX_PATH)) return AKC_NO_LIBRARY;
+    r = open_at(wname, 0, bind, out, err, (int)sizeof err, &found);
+    if (r == AKC_NO_LIBRARY) keep(found ? why->specific : why->generic, err);
+    return r;
+}
+
+/* A path the caller chose. One with a folder in it loads as a full path; a bare name gets the safe search. */
+static int open_named(const char *label, const char *path, acs_bind bind, acs_lib **out, char *err, int errlen) {
+    wchar_t w[ACS_WPATH], full[ACS_WPATH];
+    int found;
+    if (!widen(path, w, ACS_WPATH)) {
+        say(err, errlen, "can't load %s: its path is too long%s", label, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    const DWORD n = (wcschr(w, L'\\') || wcschr(w, L'/')) ? GetFullPathNameW(w, ACS_WPATH, full, NULL) : 0;
+    return n > 0 && n < ACS_WPATH ? open_at(full, 1, bind, out, err, errlen, &found)
+                                  : open_at(w, 0, bind, out, err, errlen, &found);
+}
+#endif
+
+/* path NULL searches; see antcuda_shim.h for the order. */
+int acs_open_library(const char *path, acs_lib **out, char *err, int errlen) {
+    *out = NULL;
+#if ACS_DLOPEN || ACS_WIN32_DL
+    if (path && *path) return open_named("libantcuda.so", path, resolve_all, out, err, errlen);
+    acs_reasons why = {"", ""};
+    const int r = open_searched(ACS_ASR_NAME, resolve_all, out, &why);
+    return r == AKC_NO_LIBRARY ? give_reasons(&why, err, errlen) : r;
 #else
     (void)path;
     say(err, errlen, "CUDA runs only on Linux and Windows%s%s", NULL, NULL);
@@ -267,59 +571,16 @@ int acs_open_llm_library(const char *path, acs_lib **out, char *err, int errlen)
     *out = NULL;
     const char *envPath = (!path || !*path) ? getenv("ANT_CUDA_LLM_LIB") : NULL;
     const char *req = (path && *path) ? path : (envPath && *envPath ? envPath : NULL);
-#if ACS_DLOPEN
-    const char *candidates[2] = {req ? req : "libantcuda_llm.so", req ? NULL : "libantcuda.so"};
-    for (int i = 0; i < 2 && candidates[i]; i++) {
-        char found[4096], why[160] = "";
-        int named = (i == 0 && req != NULL);
-        int have = named || find_library_named(candidates[i], found, sizeof found);
-        const char *p = named ? candidates[i] : (have ? found : candidates[i]);
-        if (have && !elf_whole(p, why, sizeof why)) {
-            if (err && errlen > 0) snprintf(err, (size_t)errlen, "%s is damaged: %s", p, why);
-            continue;
-        }
-        void *dl = dlopen(p, RTLD_NOW | RTLD_LOCAL);
-        if (!dl) {
-            const char *dlerr = dlerror();
-            say(err, errlen, "can't load %s: %s", p, dlerr ? dlerr : "not found");
-            continue;
-        }
-        acs_lib *l = calloc(1, sizeof *l);
-        if (!l) { dlclose(dl); return AKC_OUT_OF_MEMORY; }
-        atomic_init(&l->lost, 0);
-        int r = resolve_llm_only(l, dl_resolve, dl, err, errlen);
-        if (r == AKC_OK) {
-            l->dl = dl;
-            *out = l;
-            return AKC_OK;
-        }
-        free(l);
-        dlclose(dl);
+#if ACS_DLOPEN || ACS_WIN32_DL
+    if (req) return open_named("CUDA LLM library", req, resolve_llm_only, out, err, errlen);
+    /* the LLM library first, then libantcuda.so, which carries the same calls; each searched in every place */
+    static const char *const names[] = {ACS_LLM_NAME, ACS_ASR_NAME};
+    acs_reasons why = {"", ""};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const int r = open_searched(names[i], resolve_llm_only, out, &why);
+        if (r != AKC_NO_LIBRARY) return r;
     }
-    return AKC_NO_LIBRARY;
-#elif ACS_WIN32_DL
-    const char *candidates[2] = {req ? req : "antcuda_llm.dll", req ? NULL : "antcuda.dll"};
-    for (int i = 0; i < 2 && candidates[i]; i++) {
-        HMODULE hm = LoadLibraryA(candidates[i]);
-        if (!hm) {
-            char code[32];
-            snprintf(code, sizeof code, "error %lu", (unsigned long)GetLastError());
-            say(err, errlen, "can't load %s: %s", candidates[i], code);
-            continue;
-        }
-        acs_lib *l = calloc(1, sizeof *l);
-        if (!l) { FreeLibrary(hm); return AKC_OUT_OF_MEMORY; }
-        atomic_init(&l->lost, 0);
-        int r = resolve_llm_only(l, win_resolve, (void *)hm, err, errlen);
-        if (r == AKC_OK) {
-            l->dl = (void *)hm;
-            *out = l;
-            return AKC_OK;
-        }
-        free(l);
-        FreeLibrary(hm);
-    }
-    return AKC_NO_LIBRARY;
+    return give_reasons(&why, err, errlen);
 #else
     (void)req;
     say(err, errlen, "CUDA LLM runs only on Linux and Windows%s%s", NULL, NULL);
@@ -622,6 +883,9 @@ void acs_decoder_close(acs_lib *l, akc_decoder *d) {
 int acs_has_llm(acs_lib *l) { return l && l->akc_llm_open != NULL; }
 int acs_has_llm_diffusion(acs_lib *l) { return acs_has_llm(l) && l->akc_llm_generate_diffusion != NULL; }
 int acs_has_llm_rewind(acs_lib *l) { return acs_has_llm(l) && l->akc_llm_rewind != NULL; }
+int acs_has_llm_sampling(acs_lib *l) {
+    return acs_has_llm(l) && l->akc_llm_can_sample != NULL && l->akc_llm_generate_sampled != NULL;
+}
 
 #define ACS_NEED_LLM(l, err, errlen)                                                                                    \
     if (!acs_has_llm(l)) {                                                                                              \
@@ -682,6 +946,53 @@ int acs_llm_generate_diffusion(acs_lib *l, akc_llm *m, const int32_t *prompt, in
                   l->akc_llm_generate_diffusion(m, prompt, prompt_len, max_new, stops, nstops, diff_opts, tokens, count,
                                                 stopped, stats_out, token_cb, step_cb, user_ctx, timeout_ms),
                   "akc_llm_generate_diffusion", err, errlen);
+}
+
+int acs_llm_can_sample(acs_lib *l, akc_llm *m, const akc_llm_sampling *s) {
+    if (!m || !acs_has_llm_sampling(l) || acs_lost(l)) return 0;
+    return l->akc_llm_can_sample(m, s) != 0;
+}
+
+int acs_llm_generate_sampled(acs_lib *l, akc_llm *m, const int32_t *prompt, int prompt_len, int max_new,
+                             const int32_t *stops, int nstops, const akc_llm_sampling *s, int32_t *tokens, int *count,
+                             int *stopped, akc_llm_token_cb cb, void *user_ctx, int timeout_ms, char *err, int errlen) {
+    if (count) *count = 0;
+    if (stopped) *stopped = 0;
+    if (!acs_has_llm_sampling(l)) {
+        say(err, errlen, "this CUDA library samples on the host only (no akc_llm_generate_sampled)%s%s", NULL, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    ACS_GUARD(l, err, errlen)
+    return status(l,
+                  l->akc_llm_generate_sampled(m, prompt, prompt_len, max_new, stops, nstops, s, tokens, count, stopped,
+                                              cb, user_ctx, timeout_ms),
+                  "akc_llm_generate_sampled", err, errlen);
+}
+
+int acs_has_llm_speculation(acs_lib *l) {
+    return acs_has_llm(l) && l->akc_llm_set_speculative != NULL && l->akc_llm_last_spec_stats != NULL;
+}
+
+int acs_llm_set_speculative(acs_lib *l, akc_llm *m, int enabled, char *err, int errlen) {
+    if (!acs_has_llm_speculation(l)) {
+        say(err, errlen, "this CUDA library has no speculation switch (akc_llm_set_speculative)%s%s", NULL, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    ACS_GUARD(l, err, errlen)
+    return status(l, l->akc_llm_set_speculative(m, enabled), "akc_llm_set_speculative", err, errlen);
+}
+
+int acs_llm_last_spec_stats(acs_lib *l, akc_llm *m, akc_llm_spec_stats *out, char *err, int errlen) {
+    if (out) {
+        memset(out, 0, sizeof *out);
+        out->struct_size = (int)sizeof *out;
+    }
+    if (!acs_has_llm_speculation(l)) {
+        say(err, errlen, "this CUDA library reports no speculation (akc_llm_last_spec_stats)%s%s", NULL, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    ACS_GUARD(l, err, errlen)
+    return status(l, l->akc_llm_last_spec_stats(m, out), "akc_llm_last_spec_stats", err, errlen);
 }
 
 void acs_llm_close(acs_lib *l, akc_llm *m) {
