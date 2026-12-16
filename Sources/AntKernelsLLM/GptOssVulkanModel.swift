@@ -139,7 +139,17 @@ public final class GptOssVulkanModel: @unchecked Sendable {
     }
 
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
+        var logits = computeLogits ? [Float](repeating: 0, count: weights.shape.vocab) : []
+        try step(tokenId: tokenId, logits: &logits)
+        return logits
+    }
+
+    /// One step that writes the logits into `logits`, which holds the vocabulary's floats, or skips them when it is
+    /// empty. Sampled decoding passes the same array every token instead of allocating one.
+    func step(tokenId: Int, logits: inout [Float]) throws {
         let s = weights.shape
+        let computeLogits = !logits.isEmpty
+        precondition(!computeLogits || logits.count == s.vocab)
         guard tokenId >= 0 && tokenId < s.vocab else {
             throw AntKernelsError.format("token \(tokenId) outside vocab 0..<\(s.vocab)")
         }
@@ -147,7 +157,6 @@ public final class GptOssVulkanModel: @unchecked Sendable {
             throw AntKernelsError.format("position \(position) reached context limit \(maxContext)")
         }
         fillInput(tokenId: tokenId)
-        var logits = computeLogits ? [Float](repeating: 0, count: s.vocab) : []
         let st: Int32 = hBuf.withUnsafeBufferPointer { hp in
             if computeLogits {
                 return logits.withUnsafeMutableBufferPointer { lp in
@@ -158,7 +167,6 @@ public final class GptOssVulkanModel: @unchecked Sendable {
             }
         }
         guard st == AG_OK else { throw AntKernelsError.format("GPT-OSS Vulkan step failed (\(st))") }
-        return logits
     }
 
     public func stepGreedy(tokenId: Int, computeLogits: Bool = true) throws -> Int {
@@ -239,13 +247,13 @@ public final class GptOssVulkanModel: @unchecked Sendable {
             var logits = try step(tokenId: prompt.last!, computeLogits: true)
             let t1 = ant_now()
             while out.count < maxTokens {
-                guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
+                guard logits.withUnsafeBufferPointer(Picker.allFinite) else { throw NonFiniteLogits(step: out.count) }
                 let next = logits.withUnsafeBufferPointer { picker.pick($0) }
                 if stops.contains(next) { stopped = true; break }
                 out.append(next)
                 if let onToken, !onToken(next) { break }
                 if out.count == maxTokens { break }
-                logits = try step(tokenId: next, computeLogits: true)
+                try step(tokenId: next, logits: &logits)
             }
             return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
                               prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)

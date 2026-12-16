@@ -276,10 +276,10 @@ let tongueProducts: [Product] = [
     ? [.library(name: "TongueAndroid", type: .dynamic, targets: ["TongueNative"])]
     : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
-// v0.1.1 is v0.1.0's xcframework with the framework metadata App Store Connect and Xcode require.
-let antKernelsVersion = "v0.1.1"
+// v0.1.2 keeps v0.1.1's xcframework packaging: its platforms, minimum OS versions and versioned macOS bundle.
+let antKernelsVersion = "v0.1.2"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "29c57d2efab1d0e552439c6456dc932dd408690ec72bddae31cd76c5a9643a5d"
+let antKernelsXCFrameworkChecksum = "878dab2e0245a3f0d163b013480074d3923f0439091a1d2ab06317739b11b026"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
@@ -287,7 +287,41 @@ let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
 let useAppleBinaryAntKernels = false
 #endif
 
+// DAL_ANTKERNELS_XCFRAMEWORK=<path to an AntKernels.xcframework> builds against that one instead of the pinned
+// release, to try kernels before they ship. SwiftPM takes a local binary target's path relative to the package only,
+// so an absolute path is rewritten that way.
+let localAntKernelsXCFramework = ProcessInfo.processInfo.environment["DAL_ANTKERNELS_XCFRAMEWORK"].map { path -> String in
+    let base = URL(fileURLWithPath: Context.packageDirectory).standardizedFileURL.pathComponents
+    let target = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: Context.packageDirectory))
+        .standardizedFileURL.pathComponents
+    var shared = 0
+    while shared < min(base.count, target.count), base[shared] == target[shared] { shared += 1 }
+    return (Array(repeating: "..", count: base.count - shared) + target[shared...]).joined(separator: "/")
+}
+
 let antKernelsHasDiffusionGemma = true
+// The speculation APIs the Ant Kernels have, each its own compile condition, so core builds against kernels that
+// ship some and not others; a model or backend whose API is missing decodes plainly and reports no speculation.
+// Kernels v0.1.2 has control and vulkan, so a build turns those on. DAL_ANTKERNELS_SPECULATION names another set,
+// comma separated, for kernels that have more or fewer: `all`, or `none` for v0.1.1 and earlier:
+//   control  Metal models switch speculation per call and report it (SpeculationStats, lastSpeculationStats)
+//   method   SpeculationStats names the draft that ran (SpeculationMethod)
+//   vulkan   Vulkan Gemma 4, dense and Inkling models take `speculative` and report lastSpeculationStats
+//   cpu-mtp  CPU Qwen3.5 MTP samples and streams (generateMTP's sampling and onToken)
+//   draft-kind  Metal Gemma 4 and dense models say which draft their last call ran (lastDraftKind)
+let antKernelsSpeculationAPIs: Set<String> = {
+    let all: Set<String> = ["control", "method", "vulkan", "cpu-mtp", "draft-kind"]
+    let named = (ProcessInfo.processInfo.environment["DAL_ANTKERNELS_SPECULATION"] ?? "control,vulkan")
+        .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+    return named.contains("all") || named.contains("1") ? all : all.intersection(named)
+}()
+let antKernelsSpeculationDefines: [String: String] = [
+    "control": "ANTKERNELS_HAS_SPECULATION_CONTROL",
+    "method": "ANTKERNELS_HAS_SPECULATION_METHOD",
+    "vulkan": "ANTKERNELS_HAS_VULKAN_SPECULATION",
+    "cpu-mtp": "ANTKERNELS_HAS_CPU_MTP_STREAMING",
+    "draft-kind": "ANTKERNELS_HAS_DRAFT_KIND",
+]
 
 let antKernelsLLM: [Target.Dependency] = useAppleBinaryAntKernels
     ? []
@@ -298,7 +332,8 @@ let llmProducts: [Product] = [
     .library(name: "LLM", targets: ["LLM"]),
 ]
 
-let llmSwiftSettings: [SwiftSetting] = antKernelsHasDiffusionGemma ? [.define("ANTKERNELS_HAS_DIFFUSION_GEMMA")] : []
+let llmSwiftSettings: [SwiftSetting] = (antKernelsHasDiffusionGemma ? [.define("ANTKERNELS_HAS_DIFFUSION_GEMMA")] : [])
+    + antKernelsSpeculationAPIs.sorted().compactMap { antKernelsSpeculationDefines[$0].map { .define($0) } }
 
 let llmTargets: [Target] = [
     .target(
@@ -318,6 +353,7 @@ let llmTargets: [Target] = [
             antKernels,
         ] + antKernelsLLM + [
             .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+            .target(name: "CAntCUDAFake", condition: .when(platforms: [.linux, .macOS, .iOS, .tvOS, .visionOS])),
         ],
         swiftSettings: llmSwiftSettings
     ),
@@ -522,11 +558,11 @@ let cAntGPULinkerSettings: [LinkerSetting] = useAppleBinaryAntKernels ? [] : [
 ]
 
 let antKernelsTarget: Target = useAppleBinaryAntKernels
-    ? .binaryTarget(
+    ? (localAntKernelsXCFramework.map { .binaryTarget(name: "AntKernels", path: $0) } ?? .binaryTarget(
         name: "AntKernels",
         url: antKernelsXCFrameworkURL,
         checksum: antKernelsXCFrameworkChecksum
-    )
+    ))
     : .target(
         name: "AntKernels",
         dependencies: [
@@ -805,7 +841,9 @@ let testTargets: [Target] = [
         .testTarget(
             name: "InferenceTests",
             dependencies: ["Inference", "SelectionTestSupport", antKernelsOffApple,
-                           .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms))]
+                           .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+                           // CUDALibraryDamageTests calls the shim directly; without this it compiles out.
+                           .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux]))]
         ),
         .testTarget(name: "AudioDSPTests", dependencies: ["AudioDSP"]),
         .testTarget(name: "AudioIOTests", dependencies: ["AudioIO", "TestSupport"]),

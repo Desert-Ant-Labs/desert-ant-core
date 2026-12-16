@@ -168,6 +168,20 @@ public final class InklingVulkanModel: @unchecked Sendable {
     private var hBuf: [Float]
 
     public var position: Int { Int(al_ink_position(handle)) }
+    /// What speculation did in the last generate call: nil unless at least one verify round ran.
+    public private(set) var lastSpeculationStats: SpeculationStats?
+    /// Whether generate drafts with the MTP head, where the file has one. Takes effect on the next call.
+    public var speculative: Bool
+    /// A sampled step whose logits the next generate calls treat as non-finite, for the tests.
+    package var nonFiniteStepForTesting: Int?
+
+    private func recordRound(drafted: Int, accepted: Int) {
+        var st = lastSpeculationStats ?? SpeculationStats()
+        st.rounds += 1
+        st.drafted += drafted
+        st.accepted += accepted
+        lastSpeculationStats = st
+    }
 
     private static func makeMatDesc(_ m: AntLLMMatrix) -> al_ink_mat_desc {
         let codesBytes: Int
@@ -212,7 +226,8 @@ public final class InklingVulkanModel: @unchecked Sendable {
         al_ink_ctrl_desc(down: emptyMatDesc, gain: emptyMatDesc, forget: emptyMatDesc)
     }
 
-    public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
+    public init(path: String, context: Int = 2048, deviceIndex: Int = -1, speculative: Bool = true) throws {
+        self.speculative = speculative
         let w = try InklingWeights(path: path)
         guard !w.layers.isEmpty else {
             throw AntKernelsError.format("\(path) is missing Inkling layer weights")
@@ -401,6 +416,21 @@ public final class InklingVulkanModel: @unchecked Sendable {
         self.hBuf = [Float](repeating: 0, count: s.width)
     }
 
+    /// Where the model runs and each fallback a failed allocation or pipeline build made in its open or first batch
+    /// prefill: experts and unembedding placement and why, coopmat, the prefill batch rows, and each kernel at the
+    /// driver's subgroup size or whose build failed. Two models on one device with the same placement run the same
+    /// kernels on the same rows.
+    public var placement: String {
+        var buf = [CChar](repeating: 0, count: 1280)
+        let n = Int(al_ink_placement(handle, &buf, Int32(buf.count)))
+        if n >= buf.count {
+            buf = [CChar](repeating: 0, count: n + 1)
+            _ = al_ink_placement(handle, &buf, Int32(buf.count))
+        }
+        let len = buf.firstIndex(of: 0) ?? buf.count
+        return String(decoding: buf.prefix(len).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
     deinit {
         al_ink_close(handle)
     }
@@ -534,13 +564,15 @@ public final class InklingVulkanModel: @unchecked Sendable {
         let stops = stop ?? [weights.shape.eos]
         var out: [Int] = [], stopped = false
 
-        let useMtp: Bool
-        if case .greedy = sampling, al_ink_has_mtp(handle) != 0, maxTokens > 1 {
-            useMtp = true
-        } else {
-            useMtp = false
-        }
-        al_ink_mtp_set_enabled(handle, useMtp ? 1 : 0)
+        // With the draft head on, every forward also feeds its context. It is on only where this model speculates,
+        // and then on every turn, prefill only ones included, so the next turn drafts from the whole conversation.
+        // Off, decoding takes the plain path.
+        let hasMtp = al_ink_has_mtp(handle) != 0
+        let headWorks = sampling == .greedy || al_ink_mtp_sampled_ok(handle) != 0
+        let keepHead = hasMtp && speculative && headWorks
+        let useMtp = keepHead && maxTokens > 1
+        al_ink_mtp_set_enabled(handle, keepHead ? 1 : 0)
+        lastSpeculationStats = nil
 
         let t0 = ant_now()
         let runBody: () throws -> Generation = {
@@ -571,8 +603,13 @@ public final class InklingVulkanModel: @unchecked Sendable {
                         let rem = maxTokens - out.count
                         let curK = min(mtpK, rem - 1, self.maxContext - self.position - 1)
                         if curK <= 0 {
-                            _ = al_ink_mtp_flush(self.handle)
-                            al_ink_mtp_set_enabled(self.handle, 0)
+                            // A token decoded plainly at the end of the context joins the draft shortlist.
+                            if next >= 0 && next < vocabUnpad && candSet.insert(UInt32(next / 4)).inserted {
+                                candG.append(UInt32(next / 4))
+                                candG.withUnsafeBufferPointer { cp in
+                                    _ = al_ink_mtp_set_shortlist(self.handle, cp.baseAddress, Int32(cp.count))
+                                }
+                            }
                             next = try self.stepGreedy(tokenId: next, computeLogits: true)
                             continue
                         }
@@ -583,6 +620,7 @@ public final class InklingVulkanModel: @unchecked Sendable {
                         }
                         guard st == AG_OK else { throw AntKernelsError.format("Inkling Vulkan MTP step failed (\(st))") }
                         let m = Int(emitted)
+                        self.recordRound(drafted: curK, accepted: Int(accepted))
                         var hitStop = false
                         var keepM = m
                         var addedCand = false
@@ -628,15 +666,107 @@ public final class InklingVulkanModel: @unchecked Sendable {
                 var picker = Picker(sampling)
                 var logits = try self.step(tokenId: prompt.last!, computeLogits: true)
                 let t1 = ant_now()
-                while out.count < maxTokens {
-                    guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
-                    let next = logits.withUnsafeBufferPointer { picker.pick($0) }
-                    if stops.contains(next) { stopped = true; break }
-                    out.append(next)
-                    if let onToken, !onToken(next) { break }
-                    if out.count == maxTokens { break }
-                    logits = try self.step(tokenId: next, computeLogits: true)
+                let poison = self.nonFiniteStepForTesting
+                func pickPlain() throws -> Int {
+                    guard logits.withUnsafeBufferPointer({ pickable($0, step: out.count, poison: poison) }) else {
+                        throw NonFiniteLogits(step: out.count)
+                    }
+                    return logits.withUnsafeBufferPointer { picker.pick($0) }
                 }
+                guard maxTokens > 0 else {
+                    return Generation(tokens: out, stopped: false, promptTokens: prompt.count,
+                                      prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
+                }
+                var next = try pickPlain()
+                let vocabUnpad = self.weights.shape.vocabUnpad
+                var speculate = useMtp
+                var candG: [UInt32] = [], candSet = Set<UInt32>()
+                func addCandidate(_ tok: Int) -> Bool {
+                    guard tok >= 0 && tok < vocabUnpad else { return false }
+                    let g = UInt32(tok / 4)
+                    guard candSet.insert(g).inserted else { return false }
+                    candG.append(g)
+                    return true
+                }
+                func sendShortlist() {
+                    candG.withUnsafeBufferPointer { cp in
+                        _ = al_ink_mtp_set_shortlist(self.handle, cp.baseAddress, Int32(cp.count))
+                    }
+                }
+                if speculate {
+                    candG = self.buildMtpShortlist(prompt: prompt)
+                    candSet = Set(candG)
+                    _ = addCandidate(next)
+                    sendShortlist()
+                }
+                let mtpK = 3
+                var drafts = [Int32](repeating: 0, count: 8)
+                // Whether `next` still has to be written: a round writes its own picks, the last one included.
+                var unwritten = true
+                while true {
+                    if unwritten {
+                        if stops.contains(next) { stopped = true; break }
+                        out.append(next)
+                        if let onToken, !onToken(next) { break }
+                        if out.count == maxTokens { break }
+                    }
+                    unwritten = true
+                    let curK = min(mtpK, maxTokens - out.count - 1, self.maxContext - self.position - 1)
+                    var verified: (k: Int, logits: UnsafePointer<Float>, stride: Int)?
+                    if speculate && curK > 0 {
+                        var kOut: Int32 = 0, stride: Int32 = 0
+                        var lp: UnsafePointer<Float>?
+                        let st = drafts.withUnsafeMutableBufferPointer { dp in
+                            al_ink_mtp_verify_logits(self.handle, Int32(next), Int32(curK), dp.baseAddress, &kOut, &lp, &stride)
+                        }
+                        if st == AG_UNSUPPORTED {
+                            speculate = false
+                        } else {
+                            guard st == AG_OK, let lp else {
+                                throw AntKernelsError.format("Inkling Vulkan MTP verify failed (\(st))")
+                            }
+                            verified = (Int(kOut), lp, Int(stride))
+                        }
+                    }
+                    guard let verified else {
+                        // A token decoded plainly (at the end of the context, or after the GPU turned the draft
+                        // head's verify down) joins the draft shortlist.
+                        if speculate && addCandidate(next) { sendShortlist() }
+                        logits = try self.step(tokenId: next, computeLogits: true)
+                        next = try pickPlain()
+                        continue
+                    }
+                    // Pick at each verified position in order; a pick equal to the next draft accepts it.
+                    let anchor = next, written = out.count
+                    let walk = SampledDraftWalk.chain(
+                        count: verified.k + 1, drafted: { $0 == 0 ? anchor : Int(drafts[$0 - 1]) }, written: out.count,
+                        picker: &picker, poison: poison,
+                        logits: { UnsafeBufferPointer(start: verified.logits + $0 * verified.stride, count: vocabUnpad) },
+                        emit: { tok in
+                            if stops.contains(tok) { stopped = true; return false }
+                            out.append(tok)
+                            if let onToken, !onToken(tok) { return false }
+                            return out.count < maxTokens
+                        })
+                    let m = walk.nodes.count
+                    guard al_ink_mtp_accept(self.handle, Int32(m)) == AG_OK else {
+                        throw AntKernelsError.format("Inkling Vulkan MTP accept failed")
+                    }
+                    self.recordRound(drafted: verified.k, accepted: m - 1)
+                    // A verified position's logits were not finite: the cache holds what plain decoding has fed when
+                    // it throws.
+                    if let step = walk.nonFiniteStep {
+                        _ = al_ink_mtp_flush(self.handle)
+                        throw NonFiniteLogits(step: step)
+                    }
+                    if walk.ended { break }
+                    var added = false
+                    for tok in out[written...] { added = addCandidate(tok) || added }
+                    if added { sendShortlist() }
+                    next = walk.last
+                    unwritten = false
+                }
+                _ = al_ink_mtp_flush(self.handle)
                 return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
                                   prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
             }

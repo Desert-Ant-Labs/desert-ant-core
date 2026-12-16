@@ -54,6 +54,37 @@ int ag_devices(ag_device *out, int max, char *err, int errlen);
 const char *ag_code_name(int code);
 /// An integer from the environment, `def` when unset: the tuning switches (AG_*) read by the backend.
 int ag_env_int(const char *name, int def);
+/// Cooperative matrices off (nonzero) or back to the default (0) for LLM models this thread opens, as AG_NO_COOPMAT does
+/// for the whole process. Tests use it for a plain-kernel reference while other tests open models on other threads.
+void ag_thread_no_coopmat(int off);
+/// Whether the last LLM model this thread opened since ag_thread_no_coopmat enabled cooperative matrices: 1 with them,
+/// 0 without, -1 when the thread opened none. Tests check with it that a model really opened on their own thread.
+int ag_thread_last_open_coopmat(void);
+/// Tests only, on this thread: the `alloc`-th device memory allocation from now (1 the next) that succeeds is freed and
+/// fails as out of device memory, and the `pipeline`-th pipeline build that succeeds fails, each once; 0 leaves that kind
+/// alone. Calls the driver refuses anyway don't count, so each failure that fires is a new one. Other threads never see it,
+/// so a test can walk every allocation and build of a model it opens while other tests run. Resets the count
+/// ag_thread_faults_fired reads.
+void ag_thread_faults(int alloc, int pipeline);
+/// How many failures ag_thread_faults set up have fired on this thread since it was called.
+int ag_thread_faults_fired(void);
+/// Tests only, on this thread: Dense, Gemma 4 and Qwen3.5 models this thread opens prefill one layer a submission (1),
+/// in the device's longer segments (0), or as the device and AG_PREFILL_SPLIT decide (-1). Resets the count
+/// ag_thread_prefill_segments reads.
+void ag_thread_prefill_split(int split);
+/// The prefill submissions per chunk the last Dense, Gemma 4 or Qwen3.5 model on this thread chose, 0 before one did.
+int ag_thread_prefill_segments(void);
+/// The tiled FP32 prefill attention off (nonzero) or back to the default (0) for LLM models this thread opens, as
+/// AG_ATTN_TILE=0 does for the whole process. Without the cooperative matrix kernels, a model then prefills with the
+/// one-row attention kernel: tests use it as the reference for the tiled one.
+void ag_thread_no_attn_tile(int off);
+/// How many tiled prefill attention pipelines the LLM models this thread opened have built since the last
+/// ag_thread_no_attn_tile call: one per attention kind (Gemma 4 builds a sliding and a global one). Tests check with it
+/// which kernel a model really took.
+int ag_thread_attn_tile_pipelines(void);
+/// Tests only: Qwen3.5 models this thread opens run the tiled prefill attention without the sigmoid gate (nonzero), or
+/// with it (0). A negative control: a test of the tiled attention must see the difference.
+void ag_thread_attn_tile_no_gate(int on);
 
 typedef struct ag_ctx ag_ctx;
 typedef struct ag_buf ag_buf;
@@ -85,6 +116,12 @@ double ag_now_ms(void);
 int ag_lost(ag_ctx *c);
 /// Whether the context's device was left open (a submission or an idle wait that didn't end): nothing is freed on it.
 int ag_abandoned(ag_ctx *c);
+/// Tests only, on this context alone; a stream starts with none. With `fence_timeout`, each finished submission's wait
+/// reads as a timeout, so the device is abandoned, and with it the streams that share it. The close's idle wait, which
+/// only a root's close makes, is held for `slow_idle_ms`, as a stuck driver would, against a bound of `idle_timeout_ms`
+/// (0: the default 5s). All 0 turn them off. Contexts on other devices, such as the models other tests run at the same
+/// time, never see them.
+void ag_test_faults(ag_ctx *c, int fence_timeout, int slow_idle_ms, int idle_timeout_ms);
 /// What the latest ag_open is doing, for a caller that gave up on it: "compiling" while a pipeline builds, with that
 /// module's name from ag_open_module, else a phrase ("creating the device"). "uploading the weights" once it returned.
 const char *ag_open_stage(void);
@@ -108,6 +145,12 @@ int ag_load_compiler(int index);
 /// What ag_load_compiler does, every call: device `index` made and one small pipeline built, marked as compiling
 /// (ag_set_stage_hook). For tests; an app calls ag_load_compiler.
 int ag_compile_probe(int index);
+/// Tests only: on a UMA device `index` with a carve-out, its own device fills the device-local heap but for `leave_mb`
+/// (8GB at most) and, for `ms` milliseconds, frees and allocates `churn_mb` of it again and again (64MB at least),
+/// filling each buffer on the GPU. Other models then allocate and upload under memory churn, as when other processes
+/// share the GPU. Returns the cycles run: 0 on a discrete GPU or an iGPU without a carve-out, which it leaves alone, or
+/// when nothing could be filled; else a negative code.
+int ag_test_churn_device_memory(int index, int leave_mb, int churn_mb, int ms);
 /// The directory where ag_open keeps each device's compiled pipelines, so a later launch doesn't compile them again.
 /// NULL or "" (the default): no file.
 void ag_set_cache_dir(const char *dir);
@@ -212,7 +255,7 @@ int ag_decode_finish(ag_ctx *c, ag_dec *d, int *counts, int *tok, int *frm, int 
 int ag_decode_host(ag_ctx *c, ag_dec *d, const float *proj, int fs, int wm, int windows, const int *valid, int lanes, int blank,
                    const int *durations, int ndur, int maxT, int *counts, int *tok, int *frm, int *end);
 
-/// Voz's mel frontend on the device (fp32): the folded
+/// Voz's mel frontend on the device (v2 mel.onnx's arithmetic in fp32, not bit-exact to LiteRT): the folded
 /// pre-emphasis and STFT filter [514][800], the mel filterbank [128][257], the log guard and the std epsilon.
 typedef struct ag_melf ag_melf;
 int ag_has_mel(ag_ctx *c);

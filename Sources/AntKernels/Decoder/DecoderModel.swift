@@ -154,9 +154,67 @@ package struct Picker {
         return best
     }
 
+    /// The `k` most likely ids, higher logit first, then lower id: the first `k` of the whole vocabulary sorted that
+    /// way, found with a heap of `k` instead of sorting every id each token.
+    package static func topK(_ l: UnsafeBufferPointer<Float>, _ k: Int) -> [Int] {
+        let k = min(k, l.count)
+        guard k > 0 else { return [] }
+        // a before b in the order: a higher logit, or the same logit and a lower id.
+        @inline(__always) func before(_ a: Int, _ b: Int) -> Bool { l[a] > l[b] || (l[a] == l[b] && a < b) }
+        // A heap whose root is the last of the kept ids in the order, the first to go.
+        var heap = [Int]()
+        heap.reserveCapacity(k)
+        func siftUp(_ i: Int) {
+            var c = i
+            while c > 0 {
+                let p = (c - 1) / 2
+                guard before(heap[p], heap[c]) else { return }
+                heap.swapAt(p, c)
+                c = p
+            }
+        }
+        func siftDown(_ i: Int) {
+            var p = i
+            while true {
+                let a = 2 * p + 1, b = a + 1
+                var last = p
+                if a < heap.count && before(heap[last], heap[a]) { last = a }
+                if b < heap.count && before(heap[last], heap[b]) { last = b }
+                if last == p { return }
+                heap.swapAt(p, last)
+                p = last
+            }
+        }
+        for i in 0..<l.count {
+            if heap.count < k {
+                heap.append(i)
+                siftUp(heap.count - 1)
+            } else if before(i, heap[0]) {
+                heap[0] = i
+                siftDown(0)
+            }
+        }
+        return heap.sorted(by: before)
+    }
+
+    /// Whether every logit is finite. A NaN or an infinity times zero is NaN and a finite number times zero is zero,
+    /// so one vectorized pass sums those products and checks the sum.
+    package static func allFinite(_ l: UnsafeBufferPointer<Float>) -> Bool {
+        guard let base = l.baseAddress else { return true }
+        var acc = SIMD8<Float>(repeating: 0)
+        var i = 0
+        while i + 8 <= l.count {
+            acc += UnsafeRawPointer(base + i).loadUnaligned(as: SIMD8<Float>.self) * 0
+            i += 8
+        }
+        var tail: Float = 0
+        while i < l.count { tail += l[i] * 0; i += 1 }
+        return !(acc.sum() + tail).isNaN
+    }
+
     package mutating func pick(_ l: UnsafeBufferPointer<Float>) -> Int {
         guard case .topP(let k, let p, let temperature, _) = sampling, k > 1, temperature > 0 else { return Self.argmax(l) }
-        let top = l.indices.sorted { l[$0] > l[$1] || (l[$0] == l[$1] && $0 < $1) }.prefix(k)
+        let top = Self.topK(l, k)
         let m = l[top.first!]
         let w = top.map { exp(Double(l[$0] - m) / Double(temperature)) }
         let total = w.reduce(0, +)

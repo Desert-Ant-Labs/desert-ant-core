@@ -81,6 +81,7 @@ jobs:
       # npm rejects a trusted publish whose repository.url names another repo.
       - run: mise run check:npm-repo
       - run: mise run check:manifest
+      - run: Tools/sync-antkernels-llm.sh --verify
       - run: mise run check:links
       - run: mise run check:docs
       # The dry run renders against what the Hub actually serves, and it needs no

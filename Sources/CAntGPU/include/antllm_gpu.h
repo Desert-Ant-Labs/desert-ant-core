@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "antgpu.h"
 #include "antllm_eagle3_vk.h"
 #include "antllm_g4a_vk.h"
 #ifdef __cplusplus
@@ -10,6 +11,16 @@ extern "C" {
 typedef struct al_ctx al_ctx;
 typedef struct al_mat al_mat;
 typedef struct al_g4 al_g4;
+
+/// Why an LLM never runs on this device unless it is chosen by index, NULL when automatic selection may pick it. Only
+/// AMD, NVIDIA and Intel GPUs qualify: CPU implementations of Vulkan (llvmpipe, lavapipe), Broadcom's V3D (Raspberry
+/// Pi 5, whose prefill outlasts the submit timeout) and every other vendor (Qualcomm, Arm, Samsung, Imagination) are
+/// refused. al_open with index -1 then reports no device, so a caller asking whether LLMs run on Vulkan hears no.
+const char *al_auto_refusal(const ag_device *d);
+/// The device every LLM opens: `index` when it is one of the `n` listed; with index -1 the first discrete GPU, else the
+/// first other GPU, skipping devices the kernels can't run on and those al_auto_refusal names. -1 with the reason in err
+/// when none qualifies.
+int al_pick_device(const ag_device *list, int n, int index, char *err, int errlen);
 
 al_ctx *al_open(int index, int *code, char *err, int errlen);
 void al_close(al_ctx *c);
@@ -96,6 +107,28 @@ int al_g4_has_assistant(const al_g4 *g);
 int al_g4_assistant_prefill(al_g4 *g, const int32_t *prompt_ids, int count, int *out_first_tok);
 int al_g4_assistant_step(al_g4 *g, int anchor_tok, int draft_k,
                          int32_t *out_tokens, int *out_count, al_e3_stats *stats);
+
+/* Speculation the caller picks from, greedy or sampled. A prefill_begin call runs the prompt and returns the last
+ * position's logits (out_logits, vocab floats, softcapped) or its argmax. Each round, a draft call lays out the nodes
+ * from the anchor (node 0) and verify_nodes runs the target over them without moving the position; with want_logits
+ * the nodes' logits are read with verify_logits_row, otherwise out_argmax holds each node's argmax. commit then keeps
+ * `used` nodes (path, root first, and the token picked at each) and moves the position by `used`. plain_step decodes
+ * one token the plain way and keeps the draft in step. eagle3_finish ends a call, leaving the last position's draft
+ * entry for the next call's first prompt token, so a follow-up call keeps drafting from where this one stopped. */
+int al_g4_eagle3_prefill_begin(al_g4 *g, const int32_t *prompt_ids, int count, float *out_logits, int *out_first_tok);
+int al_g4_eagle3_draft(al_g4 *g, int anchor_tok, int draft_k, int tree_nodes, int max_depth, int beam_w,
+                       int32_t *out_toks, int32_t *out_parents, int *out_n);
+int al_g4_verify_nodes(al_g4 *g, const int32_t *toks, int n, int want_logits, int32_t *out_argmax);
+int al_g4_verify_logits_row(const al_g4 *g, int row, float *out_logits);
+int al_g4_eagle3_commit(al_g4 *g, const int32_t *path, const int32_t *tokens, int used);
+int al_g4_eagle3_plain_step(al_g4 *g, int tok, float *out_logits, int *out_argmax);
+int al_g4_eagle3_finish(al_g4 *g);
+int al_g4_assistant_prefill_begin(al_g4 *g, const int32_t *prompt_ids, int count, float *out_logits,
+                                  int *out_first_tok);
+/* Returns the node count (draft_k + 1, the anchor first) or a negative status. */
+int al_g4_assistant_draft(al_g4 *g, int anchor_tok, int draft_k, int32_t *out_toks);
+int al_g4_assistant_commit(al_g4 *g, int used);
+int al_g4_assistant_plain_step(al_g4 *g, int tok, float *out_logits, int *out_argmax);
 
 #ifdef __cplusplus
 }

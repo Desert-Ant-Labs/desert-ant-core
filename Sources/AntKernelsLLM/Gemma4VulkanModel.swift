@@ -24,8 +24,7 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
 
     public var position: Int { Int(al_g4_position(handle)) }
 
-    private static func makeMatDesc(_ m: AntLLMMatrix) throws -> al_g4_mat_desc {
-        try m.validateVulkanOuterScaleSupported()
+    private static func makeMatDesc(_ m: AntLLMMatrix) -> al_g4_mat_desc {
         let codesBytes: Int
         switch m.kind {
         case .nl4, .q4, .q5, .nv4: codesBytes = m.rows * m.cols / 2
@@ -63,7 +62,10 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
     public var hasAssistant: Bool { al_g4_has_assistant(handle) != 0 }
     public private(set) var lastEagle3Rounds: Int = 0
     public private(set) var lastEagle3Accepted: Int = 0
+    public private(set) var lastEagle3Proposed: Int = 0
     public private(set) var lastEagle3Emitted: Int = 0
+    /// The sampled step whose logits the model treats as non-finite, for tests.
+    package var nonFiniteStepForTesting: Int?
 
     public func loadAssistant(path: String) throws {
         var err = [CChar](repeating: 0, count: 256)
@@ -96,14 +98,15 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
 
     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
         let w = try Gemma4Weights(path: path)
+        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         let s = w.shape
         let ctx = min(max(1, context), s.maxPositions)
         self.maxContext = ctx
 
-        let layerDescs: [al_g4_layer_desc] = try w.layers.map { ly in
+        let layerDescs: [al_g4_layer_desc] = w.layers.map { ly in
             let qkvMat = ly.hasKV ? ly.qkv! : ly.q!
-            return try al_g4_layer_desc(
+            return al_g4_layer_desc(
                 is_global: ly.isGlobal ? 1 : 0,
                 has_kv: ly.hasKV ? 1 : 0,
                 prev_kv: Int32(ly.prevKV),
@@ -126,9 +129,6 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
             )
         }
 
-        let pleProjGlobalDesc = try Self.makeMatDesc(w.pleProj)
-        let headDesc = try Self.makeMatDesc(w.head)
-
         var code: Int32 = 0
         var err = [CChar](repeating: 0, count: 256)
         let h: OpaquePointer? = layerDescs.withUnsafeBufferPointer { lbp in
@@ -150,8 +150,8 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
                 inv_global: w.invGlobal,
                 ple_norm: w.pleNorm,
                 final_norm: w.finalNorm,
-                ple_proj_global: pleProjGlobalDesc,
-                head: headDesc,
+                ple_proj_global: Self.makeMatDesc(w.pleProj),
+                head: Self.makeMatDesc(w.head),
                 ple_embed_q8: w.pleEmbedQ8,
                 ple_embed_scales: w.pleEmbedScales,
                 layer_descs: lbp.baseAddress
@@ -171,6 +171,15 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
         self.pleBuf = [Float](repeating: 0, count: s.layers * s.pleDim)
         try? loadAssistant(path: path)
         try? loadEagle3(path: path)
+        // A file without a draft of its own speculates with one saved next to it, the assistant first.
+        if !hasAssistant && !hasEagle3 {
+            if let sibling = DraftSidecar.assistant(nextTo: path, width: s.width, vocab: s.vocab) {
+                try? loadAssistant(path: sibling)
+            } else if let sibling = DraftSidecar.eagle3(nextTo: path, width: s.width, vocab: s.vocab) {
+                try? loadEagle3(path: sibling)
+            }
+        }
+        speculative = VulkanAutoSpeculation.drafts(deviceName: deviceName)
     }
 
     deinit {
@@ -199,7 +208,17 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
     }
 
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
+        var logits = computeLogits ? [Float](repeating: 0, count: weights.shape.vocab) : []
+        try step(tokenId: tokenId, logits: &logits)
+        return logits
+    }
+
+    /// One step that writes the logits into `logits`, which holds the vocabulary's floats, or skips them when it is
+    /// empty. Sampled decoding passes the same array every token instead of allocating one.
+    func step(tokenId: Int, logits: inout [Float]) throws {
         let s = weights.shape
+        let computeLogits = !logits.isEmpty
+        precondition(!computeLogits || logits.count == s.vocab)
         guard tokenId >= 0 && tokenId < s.vocab else {
             throw AntKernelsError.format("token \(tokenId) outside vocab 0..<\(s.vocab)")
         }
@@ -207,7 +226,6 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
             throw AntKernelsError.format("position \(position) reached context limit \(maxContext)")
         }
         fillInputs(tokenId: tokenId)
-        var logits = computeLogits ? [Float](repeating: 0, count: s.vocab) : []
         let st: Int32 = hBuf.withUnsafeBufferPointer { hp in
             pleBuf.withUnsafeBufferPointer { pp in
                 if computeLogits {
@@ -220,7 +238,6 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
             }
         }
         guard st == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan step failed (\(st))") }
-        return logits
     }
 
     public func stepGreedy(tokenId: Int, computeLogits: Bool = true) throws -> Int {
@@ -293,143 +310,211 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
         guard st == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan prefill failed (\(st))") }
     }
 
-    public func generateAssistant(prompt: [Int], maxTokens: Int, draftK: Int = 4,
-                                  stop: Set<Int>? = nil, resetCache: Bool = true,
-                                  onToken: ((Int) -> Bool)? = nil) throws -> Generation {
-        guard hasAssistant else {
-            return try generate(prompt: prompt, maxTokens: maxTokens, sampling: .greedy, stop: stop,
-                                resetCache: resetCache, onToken: onToken)
-        }
+    /// Whether `generate` drafts with a loaded assistant or EAGLE-3 file. Takes effect on the next call.
+    /// On by default only where drafting has measured faster (`VulkanAutoSpeculation`: NVIDIA discrete GPUs and the
+    /// Radeon 780M on RADV). When on, every call drafts to its end, whatever its drafts accept; `lastSpeculationStats`
+    /// reports each call.
+    public var speculative = false
+    /// What speculative decoding did in the last call, or nil when no verify round ran.
+    public private(set) var lastSpeculationStats: SpeculationStats?
+    /// Tests' drafts by cache position, written over each round's before the target verifies them.
+    package var draftsForTesting: [Int: Int]?
+    /// Tests only: the chain length `generate` drafts, in place of the default.
+    package var draftKForTesting: Int?
+
+    private func checkStatus(_ st: Int32, _ what: String) throws {
+        guard st == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan \(what) failed (\(st))") }
+    }
+
+    private func speculate(prompt: [Int], maxTokens: Int, sampling: Sampling, stop: Set<Int>?, resetCache: Bool,
+                           onToken: ((Int) -> Bool)?, assistant: Bool, draftK: Int, treeNodes: Int,
+                           maxDepth: Int, beamWidth: Int) throws -> Generation {
+        lastSpeculationStats = nil
         guard !prompt.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let s = weights.shape
+        for tok in prompt where tok < 0 || tok >= s.vocab {
+            throw AntKernelsError.format("token \(tok) outside vocab 0..<\(s.vocab)")
+        }
         let basePos = resetCache ? 0 : position
         guard maxTokens >= 0, basePos + prompt.count + maxTokens <= maxContext else {
             throw AntKernelsError.format("\(basePos + prompt.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
         }
         if resetCache { reset() }
-        let stops = stop ?? [weights.shape.eos]
-        var out: [Int] = [], stopped = false
-        let prompt32 = prompt.map { Int32($0) }
-        var firstTok: Int32 = 0
-        let t0 = ant_now()
-        let pst = prompt32.withUnsafeBufferPointer { pp in
-            al_g4_assistant_prefill(handle, pp.baseAddress!, Int32(prompt32.count), &firstTok)
-        }
-        guard pst == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan Assistant prefill failed (\(pst))") }
-        let t1 = ant_now()
-        var anchor = Int(firstTok)
-        if maxTokens > 0 {
-            if stops.contains(anchor) {
-                stopped = true
-            } else {
-                out.append(anchor)
-                if let onToken, !onToken(anchor) {
-                    return Generation(tokens: out, stopped: false, promptTokens: prompt.count,
-                                      prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
+        let k = assistant ? max(1, min(draftK, Int(AL_G4A_MAX_DRAFT_K))) : draftK
+        let hooks = HostSpeculationHooks(
+            vocab: s.vocab, maxContext: maxContext,
+            position: { [self] in position },
+            prefill: { [self] lp in
+                var first: Int32 = -1
+                let st = prompt.map { Int32($0) }.withUnsafeBufferPointer { pp in
+                    assistant
+                        ? al_g4_assistant_prefill_begin(handle, pp.baseAddress!, Int32(pp.count), lp, &first)
+                        : al_g4_eagle3_prefill_begin(handle, pp.baseAddress!, Int32(pp.count), lp, &first)
                 }
-            }
+                try checkStatus(st, "speculative prefill")
+                return Int(first)
+            },
+            draft: { [self] anchor, toks, parents in
+                if assistant {
+                    let n = al_g4_assistant_draft(handle, Int32(anchor), Int32(k), toks)
+                    guard n > 0 else { throw AntKernelsError.format("Gemma4 Vulkan assistant draft failed (\(n))") }
+                    for j in 0..<Int(n) { parents[j] = Int32(j - 1) }
+                    return Int(n)
+                }
+                var n: Int32 = 0
+                try checkStatus(al_g4_eagle3_draft(handle, Int32(anchor), Int32(k), Int32(treeNodes), Int32(maxDepth),
+                                                   Int32(beamWidth), toks, parents, &n), "EAGLE-3 draft")
+                return Int(n)
+            },
+            verify: { [self] toks, n, wantLogits, argmax in
+                try checkStatus(al_g4_verify_nodes(handle, toks, Int32(n), wantLogits ? 1 : 0, argmax), "verify")
+            },
+            logitsRow: { [self] row, out in
+                try checkStatus(al_g4_verify_logits_row(handle, Int32(row), out), "verify logits")
+            },
+            commit: { [self] path, tokens in
+                let st = assistant
+                    ? al_g4_assistant_commit(handle, Int32(path.count))
+                    : al_g4_eagle3_commit(handle, path, tokens, Int32(path.count))
+                try checkStatus(st, "speculative commit")
+            },
+            plainStep: { [self] tok, lp in
+                var next: Int32 = -1
+                let st = assistant
+                    ? al_g4_assistant_plain_step(handle, Int32(tok), lp, &next)
+                    : al_g4_eagle3_plain_step(handle, Int32(tok), lp, &next)
+                try checkStatus(st, "speculative step")
+                return Int(next)
+            },
+            finish: { [self] in
+                if !assistant { try checkStatus(al_g4_eagle3_finish(handle), "EAGLE-3 finish") }
+            },
+            roundNodes: assistant ? k + 1 : (treeNodes > 0 ? treeNodes : draftK + 1),
+            overrideDrafts: draftsForTesting.map { tokens in
+                { toks, children, position in
+                    SpeculativeSampling.overrideDrafts(toks, children: children, position: position, tokens: tokens,
+                                                       vocab: s.vocab)
+                }
+            },
+            nonFiniteStep: nonFiniteStepForTesting)
+        let (gen, stats) = try HostSpeculation.run(prompt: prompt, maxTokens: maxTokens, sampling: sampling,
+                                                   stops: stop ?? [s.eos], onToken: onToken, hooks: hooks)
+        lastSpeculationStats = stats
+        lastEagle3Rounds = stats?.rounds ?? 0
+        lastEagle3Accepted = stats?.accepted ?? 0
+        lastEagle3Proposed = stats?.drafted ?? 0
+        lastEagle3Emitted = gen.tokens.count
+        return gen
+    }
+
+    /// Logits plain decoding computes for `prompt` then each of `tokens`, against what speculation's prefill and one
+    /// verify round over `tokens` compute: row 0 is the prompt's last position, row j + 1 follows `tokens[j]`.
+    package func verifyRowsForTesting(prompt: [Int], tokens: [Int]) throws -> (plain: [[Float]], spec: [[Float]]) {
+        let vocab = weights.shape.vocab
+        reset()
+        try prefillBatch(Array(prompt.dropLast()))
+        var plain = [try step(tokenId: prompt.last!)]
+        for t in tokens { plain.append(try step(tokenId: t)) }
+        reset()
+        var row = [Float](repeating: 0, count: vocab)
+        var first: Int32 = 0
+        let p32 = prompt.map { Int32($0) }
+        try checkStatus(p32.withUnsafeBufferPointer { pp in
+            hasAssistant
+                ? al_g4_assistant_prefill_begin(handle, pp.baseAddress!, Int32(pp.count), &row, &first)
+                : al_g4_eagle3_prefill_begin(handle, pp.baseAddress!, Int32(pp.count), &row, &first)
+        }, "prefill")
+        var spec = [row]
+        var toks = [Int32](repeating: 0, count: 32), parents = [Int32](repeating: 0, count: 32)
+        var n: Int32 = 0
+        if hasAssistant {
+            n = al_g4_assistant_draft(handle, Int32(tokens[0]), Int32(tokens.count - 1), &toks)
+        } else {
+            try checkStatus(al_g4_eagle3_draft(handle, Int32(tokens[0]), Int32(tokens.count - 1), 0, 0, 0, &toks,
+                                               &parents, &n), "draft")
         }
-        var emitted = [Int32](repeating: 0, count: 16)
-        var rounds = 0, accepted = 0, emittedTotal = 0
-        while !stopped && out.count < maxTokens {
-            var nOut: Int32 = 0
-            var stStats = al_e3_stats()
-            let sst = emitted.withUnsafeMutableBufferPointer { ep in
-                al_g4_assistant_step(handle, Int32(anchor), Int32(draftK), ep.baseAddress!, &nOut, &stStats)
-            }
-            guard sst == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan Assistant step failed (\(sst))") }
-            rounds += 1
-            accepted += Int(stStats.draft_accepted)
-            emittedTotal += Int(nOut)
-            var stopCb = false
-            for j in 0..<Int(nOut) {
-                let tok = Int(emitted[j])
-                if stops.contains(tok) { stopped = true; break }
-                out.append(tok)
-                if let onToken, !onToken(tok) { stopCb = true; break }
-                if out.count == maxTokens { break }
-            }
-            if stopCb || stopped { break }
-            anchor = Int(emitted[Int(nOut) - 1])
+        guard Int(n) == tokens.count else { throw AntKernelsError.format("draft laid out \(n) nodes") }
+        let t32 = tokens.map { Int32($0) }
+        var am = [Int32](repeating: 0, count: 32)
+        try checkStatus(al_g4_verify_nodes(handle, t32, n, 1, &am), "verify")
+        for r in 0..<Int(n) {
+            try checkStatus(al_g4_verify_logits_row(handle, Int32(r), &row), "row")
+            spec.append(row)
         }
-        lastEagle3Rounds = rounds
-        lastEagle3Accepted = accepted
-        lastEagle3Emitted = emittedTotal
-        return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
-                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
+        reset()
+        return (plain, spec)
+    }
+
+    /// The assistant's draft length `generate` uses: 4 tokens on E2B, 5 on E4B, and one more on the Radeon 780M on
+    /// RADV, where verifying a longer chain costs little. There, greedy, 4 prompts of 256 tokens, medians of 3: E2B
+    /// ran 69.5, 80.0 and 83.7 tok/s at K 3, 4 and 5; E4B 40.0, 43.2 and 44.7 at K 4, 5 and 6. On the RTX 5090, E2B
+    /// ran 2.37x plain at K 4 and 2.34x at K 5.
+    public var assistantDraftK: Int {
+        (weights.shape.width <= 1536 ? 4 : 5) + (deviceName == "AMD Radeon 780M Graphics (RADV PHOENIX)" ? 1 : 0)
+    }
+
+    public func generateAssistant(prompt: [Int], maxTokens: Int, draftK: Int? = nil, sampling: Sampling = .greedy,
+                                  stop: Set<Int>? = nil, resetCache: Bool = true,
+                                  onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        clearEagle3Stats()
+        guard hasAssistant else {
+            return try plainGenerate(prompt: prompt, maxTokens: maxTokens, sampling: sampling, stop: stop,
+                                     resetCache: resetCache, onToken: onToken)
+        }
+        return try speculate(prompt: prompt, maxTokens: maxTokens, sampling: sampling, stop: stop,
+                             resetCache: resetCache, onToken: onToken, assistant: true,
+                             draftK: draftK ?? assistantDraftK, treeNodes: 0, maxDepth: 0, beamWidth: 0)
     }
 
     public func generateEagle3(prompt: [Int], maxTokens: Int, draftK: Int = 2, treeNodes: Int = 0,
-                               maxDepth: Int = 5, beamWidth: Int = 4, stop: Set<Int>? = nil,
-                               resetCache: Bool = true, onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+                               maxDepth: Int = 5, beamWidth: Int = 4, sampling: Sampling = .greedy,
+                               stop: Set<Int>? = nil, resetCache: Bool = true,
+                               onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        clearEagle3Stats()
         if hasAssistant && treeNodes == 0 {
-            return try generateAssistant(prompt: prompt, maxTokens: maxTokens, draftK: draftK,
+            return try generateAssistant(prompt: prompt, maxTokens: maxTokens, draftK: draftK, sampling: sampling,
                                          stop: stop, resetCache: resetCache, onToken: onToken)
         }
         guard hasEagle3 else {
-            return try generate(prompt: prompt, maxTokens: maxTokens, sampling: .greedy, stop: stop,
-                                resetCache: resetCache, onToken: onToken)
+            return try plainGenerate(prompt: prompt, maxTokens: maxTokens, sampling: sampling, stop: stop,
+                                     resetCache: resetCache, onToken: onToken)
         }
-        guard !prompt.isEmpty else { throw AntKernelsError.format("an empty prompt") }
-        let basePos = resetCache ? 0 : position
-        guard maxTokens >= 0, basePos + prompt.count + maxTokens <= maxContext else {
-            throw AntKernelsError.format("\(basePos + prompt.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
-        }
-        if resetCache { reset() }
-        let stops = stop ?? [weights.shape.eos]
-        var out: [Int] = [], stopped = false
-        let prompt32 = prompt.map { Int32($0) }
-        var firstTok: Int32 = 0
-        let t0 = ant_now()
-        let pst = prompt32.withUnsafeBufferPointer { pp in
-            al_g4_eagle3_prefill(handle, pp.baseAddress!, Int32(prompt32.count), &firstTok)
-        }
-        guard pst == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan EAGLE-3 prefill failed (\(pst))") }
-        let t1 = ant_now()
-        var anchor = Int(firstTok)
-        if maxTokens > 0 {
-            if stops.contains(anchor) {
-                stopped = true
-            } else {
-                out.append(anchor)
-                if let onToken, !onToken(anchor) {
-                    return Generation(tokens: out, stopped: false, promptTokens: prompt.count,
-                                      prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
-                }
-            }
-        }
-        var emitted = [Int32](repeating: 0, count: 16)
-        var rounds = 0, accepted = 0, emittedTotal = 0
-        while !stopped && out.count < maxTokens {
-            var nOut: Int32 = 0
-            var stStats = al_e3_stats()
-            let sst = emitted.withUnsafeMutableBufferPointer { ep in
-                al_g4_eagle3_step(handle, Int32(anchor), Int32(draftK), Int32(treeNodes),
-                                  Int32(maxDepth), Int32(beamWidth), ep.baseAddress!, &nOut, &stStats)
-            }
-            guard sst == AG_OK else { throw AntKernelsError.format("Gemma4 Vulkan EAGLE-3 step failed (\(sst))") }
-            rounds += 1
-            accepted += Int(stStats.draft_accepted)
-            emittedTotal += Int(nOut)
-            var stopCb = false
-            for j in 0..<Int(nOut) {
-                let tok = Int(emitted[j])
-                if stops.contains(tok) { stopped = true; break }
-                out.append(tok)
-                if let onToken, !onToken(tok) { stopCb = true; break }
-                if out.count == maxTokens { break }
-            }
-            if stopCb || stopped { break }
-            anchor = Int(emitted[Int(nOut) - 1])
-        }
-        lastEagle3Rounds = rounds
-        lastEagle3Accepted = accepted
-        lastEagle3Emitted = emittedTotal
-        return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
-                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
+        // An EAGLE-3 chain drafts at most 5 tokens.
+        return try speculate(prompt: prompt, maxTokens: maxTokens, sampling: sampling, stop: stop,
+                             resetCache: resetCache, onToken: onToken, assistant: false, draftK: max(1, min(draftK, 5)),
+                             treeNodes: treeNodes, maxDepth: maxDepth, beamWidth: beamWidth)
     }
 
+    /// Decodes with the loaded assistant or EAGLE-3 draft when `speculative` is on, plainly otherwise; either way a seed
+    /// draws the same tokens.
     public func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>? = nil,
                          resetCache: Bool = true, onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        clearEagle3Stats()
+        if speculative && (hasAssistant || hasEagle3) {
+            if hasAssistant {
+                return try generateAssistant(prompt: prompt, maxTokens: maxTokens, draftK: draftKForTesting,
+                                             sampling: sampling, stop: stop, resetCache: resetCache, onToken: onToken)
+            }
+            return try generateEagle3(prompt: prompt, maxTokens: maxTokens, draftK: draftKForTesting ?? 2,
+                                      sampling: sampling, stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        return try plainGenerate(prompt: prompt, maxTokens: maxTokens, sampling: sampling, stop: stop,
+                                 resetCache: resetCache, onToken: onToken)
+    }
+
+    /// Every call starts from zero counts, so a call that throws, stops at its first token or decodes plainly never
+    /// reports the one before it.
+    private func clearEagle3Stats() {
+        lastSpeculationStats = nil
+        lastEagle3Rounds = 0
+        lastEagle3Accepted = 0
+        lastEagle3Proposed = 0
+        lastEagle3Emitted = 0
+    }
+
+    private func plainGenerate(prompt: [Int], maxTokens: Int, sampling: Sampling, stop: Set<Int>?,
+                               resetCache: Bool, onToken: ((Int) -> Bool)?) throws -> Generation {
+        lastSpeculationStats = nil
         guard !prompt.isEmpty else { throw AntKernelsError.format("an empty prompt") }
         let basePos = resetCache ? 0 : position
         guard maxTokens >= 0, basePos + prompt.count + maxTokens <= maxContext else {
@@ -460,13 +545,15 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
             var logits = try step(tokenId: prompt.last!, computeLogits: true)
             let t1 = ant_now()
             while out.count < maxTokens {
-                guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
+                guard logits.withUnsafeBufferPointer({
+                    SpeculativeSampling.pickable($0, step: out.count, poison: nonFiniteStepForTesting)
+                }) else { throw NonFiniteLogits(step: out.count) }
                 let next = logits.withUnsafeBufferPointer { picker.pick($0) }
                 if stops.contains(next) { stopped = true; break }
                 out.append(next)
                 if let onToken, !onToken(next) { break }
                 if out.count == maxTokens { break }
-                logits = try step(tokenId: next, computeLogits: true)
+                try step(tokenId: next, logits: &logits)
             }
             return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
                               prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)

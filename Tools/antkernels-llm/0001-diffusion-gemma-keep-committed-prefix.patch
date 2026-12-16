@@ -1,0 +1,65 @@
+Keep the committed prefix fixed on later CPU DiffusionGemma steps, so tokens already emitted never change.
+Kernels does not have this fix yet. Drop this file once it does.
+
+--- a/Sources/AntKernelsLLM/DiffusionGemmaModel.swift
++++ b/Sources/AntKernelsLLM/DiffusionGemmaModel.swift
+@@ -185,10 +185,21 @@
+                 }
+             }
+ 
+-            // Update canvas for next step
++            // Freeze already-committed prefix positions so emitted tokens never change on later steps
++            var frozenArgmax = newArgmax
++            for i in 0..<canvasCommittedTokens.count where i < L {
++                frozenArgmax[i] = canvasCommittedTokens[i]
++                accepted[i] = true
++            }
++
++            // Update canvas for next step, keeping committed prefix positions fixed
+             var nextCanvas = [Int](repeating: 0, count: L)
+             for i in 0..<L {
+-                nextCanvas[i] = accepted[i] ? denoiserSample[i] : Int(nextU64() % UInt64(s.vocab))
++                if i < canvasCommittedTokens.count {
++                    nextCanvas[i] = canvasCommittedTokens[i]
++                } else {
++                    nextCanvas[i] = accepted[i] ? denoiserSample[i] : Int(nextU64() % UInt64(s.vocab))
++                }
+             }
+             currentCanvas = nextCanvas
+ 
+@@ -199,18 +210,18 @@
+                 isStable = true
+             } else {
+                 isStable = (prevArgmaxHistory.count == diffusion.stabilityThreshold)
+-                    && prevArgmaxHistory.allSatisfy { $0 == newArgmax }
+-                prevArgmaxHistory.append(newArgmax)
++                    && prevArgmaxHistory.allSatisfy { $0 == frozenArgmax }
++                prevArgmaxHistory.append(frozenArgmax)
+                 if prevArgmaxHistory.count > diffusion.stabilityThreshold {
+                     prevArgmaxHistory.removeFirst()
+                 }
+             }
+-            argmaxCanvas = newArgmax
++            argmaxCanvas = frozenArgmax
+             let fullConverged = (isStable && meanH < diffusion.confidenceThreshold) || (stepRev == 1)
+ 
+             // Early EOS prefix-complete check (ABI_CONTRACT section 2.4.2)
+             var earlyEosIndex: Int? = nil
+-            if diffusion.earlyEosStop, let e = newArgmax.firstIndex(where: { stopSet.contains($0) }) {
++            if diffusion.earlyEosStop, let e = frozenArgmax.firstIndex(where: { stopSet.contains($0) }) {
+                 let prefixConfident = (0...e).allSatisfy { accepted[$0] && entropies[$0] <= diffusion.entropyBound }
+                 if prefixConfident || fullConverged {
+                     earlyEosIndex = e
+@@ -279,7 +290,11 @@
+         if stopped || cancelled || generated.count >= maxNew {
+             break
+         }
+-        prevFullCanvas = argmaxCanvas
++        var finalizedCanvas = argmaxCanvas
++        for i in 0..<canvasCommittedTokens.count where i < L {
++            finalizedCanvas[i] = canvasCommittedTokens[i]
++        }
++        prevFullCanvas = finalizedCanvas
+     }
+ 
+     let decodeSec = ant_now() - tDec0

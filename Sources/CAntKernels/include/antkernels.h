@@ -653,3 +653,7 @@ void ant_vit_attention(const float *qkv, int S, int W, int heads, const float *k
                        float *out, int h, int i0, int i1);
 
 #include "antkernels_enhance.h"
+
+/* Precompiled Metal bytecode lookup embedded into binary XCFramework slices.
+ * Returns NULL in source builds (where metallibs load from Resources or disk). */
+const void *ant_embedded_metallib(const char *name, size_t *out_size);

@@ -41,6 +41,9 @@ public final class Gemma4Model: @unchecked Sendable {
     private var pgBuf: [Float]
     private var scoresBuf: [Float]
     private var xqBuf: [Int8]
+    /// Off by default. On x86 CPUs without AVX-512 (and on Arm outside Apple platforms) single-token products round the
+    /// activations to int8 per 32 values; tests that hold a GPU to the CPU's arithmetic turn that off.
+    var exactActivations = false
     private var xsBuf: [Float]
 
     package var kvCacheElementCount: Int {
@@ -195,7 +198,9 @@ public final class Gemma4Model: @unchecked Sendable {
         var cm = mat.cMat()
         let rows = mat.rows
         let acc: Int32 = accumulate ? 1 : 0
-        ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xq, xs)
+        let xq: UnsafeMutablePointer<Int8>? = exactActivations ? nil : xq
+        let xs: UnsafeMutablePointer<Float>? = exactActivations ? nil : xs
+        if let xq, let xs { ant_llm_quant_x(x, Int32(n), Int32(mat.cols), xq, xs) }
         if threads == 1 || rows < 64 {
             ant_llm_matmul_rows_q8x(&cm, x, xq, xs, Int32(n), y, Int32(ldy), 0, Int32(rows), acc)
         } else {

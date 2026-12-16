@@ -28,7 +28,8 @@ uint64_t ao_allocated(ao_ctx *c);
 /// With AO_PROFILE=1: GPU time per op tag since the last call, to stderr.
 void ao_profile(ao_ctx *c);
 
-/// Weight formats, as an Ant Kernels file holds them.
+/// Weight formats, as an Ant Kernels file holds them. Each is one repack in ops.c and one decode in
+/// a kernels shader.
 enum {
     AO_Q8C = 1,   // int8 codes in eight-row panels of eight-byte tiles, an f32 scale a row (.codes, .cscales)
     AO_Q4 = 2,    // four-bit codes in four-row groups of 32-input blocks, an fp16 scale a row and block (.codes, .scales)
