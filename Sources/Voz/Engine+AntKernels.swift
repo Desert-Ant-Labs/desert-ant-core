@@ -474,7 +474,7 @@ final class AntEncoders {
                                           decodeBeside: el.decodeBeside, decode: el.decode,
                                           melFrames: c.validFrames, mels: c.nMels, width: c.jointHidden, vocabSize: c.vocabSize,
                                           callWindows: e.backend.options["transcribeBatch"].flatMap(Int.init),
-                                          poolRows: e.backend.options["poolRows"].flatMap(Int.init))
+                                          poolRows: GPUTestHooks.poolRows ?? e.backend.options["poolRows"].flatMap(Int.init))
                 },
                 check: { _, g in
                     if GPUOpen.isExiting { throw GPUOpen.Exiting() }

@@ -90,7 +90,7 @@ enum CUDARuntime: AntGPUBackend {
         let poolBatch = min(Int(AKC_MAX_WINDOWS), max(transcribeBatch, GPUTestHooks.poolBatch ?? o["poolBatch"].flatMap(Int.init)
                                                        ?? (large ? Int(AKC_MAX_WINDOWS) : transcribeBatch)))
         let maxWindows = transcribes && encoderBatch > 0 ? max(encoderBatch, poolBatch) : encoderBatch
-        let streams = max(1, entry.layout.streams ?? o["streams"].flatMap(Int.init) ?? 1)
+        let streams = max(1, GPUTestHooks.cudaStreams ?? entry.layout.streams ?? o["streams"].flatMap(Int.init) ?? 1)
         let openTimeout = o["openTimeoutMs"].flatMap(Int32.init) ?? 60_000
         let encodeTimeout = o["timeoutMs"].flatMap(Int32.init) ?? encodeTimeoutMs
         let encoding = try CUDAEncoding(lib: lib, ordinal: ordinal, weights: weights, bundle: files.directory.path, numerics: numerics,

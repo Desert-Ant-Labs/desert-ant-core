@@ -149,8 +149,9 @@ akc_status akc_encode_audio(akc_stream *s, const float *audio, long audio_sample
  * zero-duration tokens in a row advance one, a blank advances its duration or one) up to akc_valid_frames(samples[i])
  * frames, and returns tokens, their frames and durations as akc_decode does. Mel, encoder and decode of a batch size run
  * as one CUDA graph; only the audio goes up and only the tokens come down. A call whose windows are short enough that
- * cutting each to its own encoder frames (rounded up to 8) saves an eighth of the rows or more runs packed instead: no
- * padding rows between windows, launched without a graph, the same tokens (AKC_NO_PACK turns it off). Needs decode = 1. */
+ * cutting each to its own encoder frames (rounded up to 8) saves an eighth of the rows or more, or a call of 33 windows or
+ * more that it saves any row, runs packed instead: no padding rows between windows, launched without a graph, the same
+ * tokens (AKC_NO_PACK turns it off). Needs decode = 1. */
 akc_status akc_transcribe(akc_stream *s, const float *audio, long audio_samples, int nwin, const long *starts,
                           const int *samples, int max_tokens, int *counts, int *tokens, int *token_frames,
                           int *token_durations, int timeout_ms);
