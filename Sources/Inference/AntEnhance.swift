@@ -1,5 +1,5 @@
 // Speech enhancement networks (family 8) behind AntSession.
-#if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows) || os(WASI))
+#if canImport(AntKernels) && (os(Linux) || os(Android) || os(Windows) || DAL_WASM_ANT || DAL_ANT_NATIVE)
 import AntKernels
 import Synchronization
 
