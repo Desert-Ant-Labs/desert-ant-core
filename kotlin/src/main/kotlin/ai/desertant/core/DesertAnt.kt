@@ -108,16 +108,10 @@ object DesertAnt {
     fun clearRecentRuns() = RunHistory.clear()
 
     /**
-     * Check how the app set up the SDK, and return one message per problem,
-     * or an empty list when there is none. Each problem also goes to logcat
-     * (or to [logger]) as a warning, whatever [logLevel] says; a clean result
-     * is logged as information, which [logLevel] can silence.
-     *
-     * It checks that every model library is built for the ABI the app runs, that
-     * [configure] set an API key, and that the app holds the INTERNET permission.
-     *
-     * Optional, and meant for debugging. It reads the APKs' zip directories,
-     * so call it off the main thread.
+     * Returns any SDK setup issues found and logs them as warnings regardless of [logLevel].
+     * Checks the shared native library for the app's ABI, the API key, and the INTERNET
+     * permission. An unreadable APK makes the native library check inconclusive.
+     * Call off the main thread because this reads APKs.
      */
     @JvmStatic
     fun checkHealth(context: Context): List<String> {

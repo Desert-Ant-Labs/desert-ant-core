@@ -19,14 +19,10 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/mise/installs/java/temurin-21}"
 export PATH="$HOME/google-cloud-sdk/bin:$PATH"
 
-# The library's androidTest APK is self-instrumenting (its <instrumentation>
-# targetPackage is its own package), so it is both the app-under-test and the
-# test on Firebase Test Lab. The native libs (jniLibs) are inside it; the model
-# itself is downloaded by the test on first run.
-TEST_APK="build/outputs/apk/androidTest/debug/emo-debug-androidTest.apk"
+TEST_APK="build/outputs/apk/androidTest/debug/gist-debug-androidTest.apk"
 
-echo "==> Building the instrumented-test APK (native libs already staged in jniLibs)"
-./gradlew :assembleDebugAndroidTest -x buildSwiftNatives --no-daemon
+echo "==> Building the instrumented-test APK and the shared native library"
+"$HERE/../../gradlew" -p "$HERE/../.." :gist:assembleDebugAndroidTest --no-daemon
 [ -f "$TEST_APK" ] || { echo "error: $TEST_APK not found" >&2; exit 1; }
 echo "    $TEST_APK ($(du -h "$TEST_APK" | cut -f1))"
 

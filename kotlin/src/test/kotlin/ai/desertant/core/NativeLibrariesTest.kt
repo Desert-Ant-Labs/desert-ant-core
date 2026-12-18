@@ -7,7 +7,7 @@ import org.junit.Test
 class NativeLibrariesTest {
     @Test fun rejectsMismatchedKotlinBeforeLoadingTheNativeLibrary() {
         val error = assertThrows(IllegalStateException::class.java) {
-            NativeLibraries.loadModel("EmoAndroid", "0.0.1") {
+            NativeLibraries.loadModel("emo", "0.0.1") {
                 error("The version check must precede JNI")
             }
         }
@@ -17,8 +17,8 @@ class NativeLibrariesTest {
 
     @Test fun reportsBothVersionsForAMismatchedNativeLibrary() {
         val error = assertThrows(IllegalStateException::class.java) {
-            requireSdkVersion("EmoAndroid", "native library", "4.1.0", "4.2.0")
+            requireSdkVersion("emo", "libDesertAnt.so", "4.1.0", "4.2.0")
         }
-        assertTrue(error.message.orEmpty().contains("EmoAndroid: native library 4.1.0, core 4.2.0"))
+        assertTrue(error.message.orEmpty().contains("emo: libDesertAnt.so 4.1.0, core 4.2.0"))
     }
 }

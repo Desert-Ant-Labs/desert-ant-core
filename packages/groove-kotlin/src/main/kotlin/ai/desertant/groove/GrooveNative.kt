@@ -4,7 +4,7 @@ import ai.desertant.core.NativeLibraries
 import ai.desertant.core.NativeModelApi
 
 internal object GrooveNative : NativeModelApi {
-    override fun ensureLoaded() = NativeLibraries.loadModel("GrooveAndroid", SDK_VERSION, ::nativeSdkVersion)
+    override fun ensureLoaded() = NativeLibraries.loadModel("groove", SDK_VERSION, ::nativeSdkVersion)
     private external fun nativeSdkVersion(): ByteArray?
     override external fun create(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?): Long
     override external fun createWithComputeUnits(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?, computeUnits: Int): Long

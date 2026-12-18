@@ -132,22 +132,7 @@ def save_models(command, key):
 def metadata():
     manifest = json.loads((ROOT / 'manifest.json').read_text())
     models = [m for m in manifest['models'] if m['sdks'].get('kotlin', {}).get('status') == 'live']
-    # Product names come from the catalog, not the human-readable model name.
-    libraries = []
-    for model in models:
-        directory = ROOT / 'packages' / (model['id'] + '-kotlin')
-        if not (directory / 'src/main/AndroidManifest.xml').exists():
-            continue
-        for candidate in (ROOT / 'Sources').glob('*/Catalog.swift'):
-            contents = candidate.read_text()
-            if re.search(r'let id = "' + re.escape(model['id']) + '"', contents):
-                product = re.search(r'let product = "([^"]+)"', contents)
-                if product:
-                    libraries.append(product[1] + 'Android')
-                    break
-        else:
-            raise RuntimeError('No catalog product for ' + model['id'])
-    assert libraries, 'No native models discovered'
+    libraries = ['DesertAnt']
     return {'schema': 1, 'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
             'libraries': libraries, 'models': [{'id': m['id'], 'weights': m.get('weights')} for m in models]}
 

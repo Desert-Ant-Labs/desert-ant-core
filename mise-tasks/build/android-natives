@@ -1,41 +1,26 @@
 #!/usr/bin/env bash
-#MISE description="Cross-compile a model's Android JNI libraries into packages/<model>-kotlin/src/main/jniLibs"
+#MISE description="Cross-compile the shared Android JNI library into core"
 #MISE dir="{{config_root}}"
 #MISE depends=["android-sdk"]
 #MISE tools={swift={version="{{ vars.swift }}", os=["linux"]}}
-#USAGE arg "<model>" help="Model to cross-compile, or 'all'" default="all"
 #USAGE flag "--abi <abi>" help="ABIs to build: arm64-v8a (the default), x86_64, or all"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 dal_require_swift_packages
 
-# Invoked by the Gradle `preBuild` of each model module (see the
-# ai.desertant.model-sdk convention plugin), so `mise run build:android` is the
-# only entry point you normally need.
-#
-# Uses a static Swift stdlib, so the whole runtime is linked into a
-# dead-stripped, model-specific library instead of shipping the ~10 MB dynamic
-# runtime closure. The NDK C++ runtime is linked statically for the same reason.
-#
-# SWIFT_ANDROID_STATIC_BUILD drops JavaScriptKit from the manifest: its
-# swift-syntax macros build for the host and conflict with the -resource-dir that
-# static linking needs. The wasm/JS code is all `#if os(WASI)` anyway.
-
-# Windows hosts are out: the toolchain below is installed unattended from a
-# tarball (Linux) or through swiftly (macOS), and swift.org ships it for
-# Windows only as an interactive ~1 GB installer. Cross-
-# compiling from a Windows host is otherwise untested; build the AARs in WSL.
 if [ "$(dal_host_os)" = windows ]; then
     echo "skip: the ${DAL_SWIFT_ANDROID_SNAPSHOT:-Swift Android} toolchain has no unattended"
     echo "      Windows install; build the Android artifacts in WSL or on CI."
     exit 0
 fi
 
-api="${DAL_ANDROID_API:-24}"
+readonly DEFAULT_ANDROID_API=24
+readonly MIN_NDK_MAJOR=30
+readonly ANDROID_PRODUCT=DesertAntAndroid
+readonly SHARED_LIBRARY=libDesertAnt.so
+
+api="${DAL_ANDROID_API:-$DEFAULT_ANDROID_API}"
 export SWIFT_ANDROID_STATIC_BUILD=1
 
-# Which ABIs to build: --abi, else DAL_ANDROID_ABIS, else arm64-v8a (see
-# dal_android_abis). CI's emulator is x86_64, so CI sets that; publish:maven
-# and the release workflow pin both.
 abis=$(dal_android_abis "${usage_abi:-}")
 abi_pairs=""
 for abi in $abis; do
@@ -45,12 +30,7 @@ for abi in $abis; do
     esac
 done
 
-# Build against the official Swift Android SDK. Earlier release SDKs floored at
-# API 28 (Bionic gained posix_spawn there), which is why this used a 6.4.x
-# snapshot; the 6.4.1 release SDK supports API 23+, so minSdk 24 now builds on
-# a released toolchain. The host toolchain and the SDK must be the same build; a
-# mismatch fails with "missing required module 'SwiftAndroid'". Override the
-# trio to move on (a snapshot name and its branch work the same way).
+# The host compiler and Android SDK must match.
 snapshot="${DAL_SWIFT_ANDROID_SNAPSHOT:-swift-6.4.1-RELEASE}"
 branch="${DAL_SWIFT_ANDROID_BRANCH:-swift-6.4.1-release}"
 checksum="${DAL_SWIFT_ANDROID_SDK_CHECKSUM:-a356b79f8f1daa6ae3a66f4c556966ca20c0208b3659805cf30a83a0a31d6772}"
@@ -61,9 +41,6 @@ case "$snapshot" in
 esac
 sdk_url="https://download.swift.org/$branch/android-sdk/$snapshot/${snapshot}_android.artifactbundle.tar.gz"
 
-# On Linux, fetch the toolchain tarball into a cache dir (no swiftly: it has no
-# packages for every distro, and CI then needs no shell setup). On macOS the
-# toolchain ships as a .pkg, so use swiftly there.
 if [ "$(dal_host_os)" = darwin ]; then
     command -v swiftly > /dev/null 2>&1 \
         || { echo "error: swiftly is required on macOS to install the $snapshot toolchain" >&2; exit 1; }
@@ -73,9 +50,7 @@ if [ "$(dal_host_os)" = darwin ]; then
     }
     swift_snapshot() { swiftly run "$@" +"$swiftly_name"; }
 else
-    # Match the tarball to the host's Ubuntu release. The 24.04 build links
-    # GLIBC 2.38 and dies on 22.04 with "version `GLIBC_2.38' not found", so
-    # hardcoding one release silently ties this task to one runner image.
+    # The toolchain links against the host release's glibc.
     ubuntu=$(. /etc/os-release 2> /dev/null && echo "${VERSION_ID:-}")
     case "$ubuntu" in
         22.04 | 24.04 | 26.04) ;;
@@ -93,15 +68,10 @@ else
     swift_snapshot() { "$toolchain/usr/bin/$@"; }
 fi
 
-# The NDK: SwiftPM takes its sysroot from ANDROID_NDK_HOME, and the C++ runtime
-# below comes from the same NDK, the one ANDROID_NDK_VERSION pins (the
-# android-sdk dependency installs it). r30 is a floor as well as the pin: the
-# 6.4.1 SDK's static runtime is built against LLVM 21's libc++ and needs
-# std::__hash_memory, which only NDK r30's libc++ defines (r27 to r29 fail the
-# link).
+# Older NDKs lack std::__hash_memory, which the Swift SDK needs.
 ndk_version=$(dal_android_ndk_version)
-[ "${ndk_version%%.*}" -ge 30 ] \
-    || { echo "error: ANDROID_NDK_VERSION is $ndk_version; the 6.4.1 runtime needs NDK r30 or later" >&2; exit 1; }
+[ "${ndk_version%%.*}" -ge "$MIN_NDK_MAJOR" ] \
+    || { echo "error: ANDROID_NDK_VERSION is $ndk_version; the 6.4.1 runtime needs NDK r$MIN_NDK_MAJOR or later" >&2; exit 1; }
 ANDROID_NDK_HOME=$(dal_android_ndk)
 export ANDROID_NDK_HOME ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 echo "Android NDK: $ANDROID_NDK_HOME"
@@ -109,10 +79,6 @@ echo "Android NDK: $ANDROID_NDK_HOME"
 find_bundle() {
     local dir bundle
     while IFS= read -r dir; do
-        # _android specifically: a persistent runner also holds the wasm bundle
-        # for the same Swift version, and a bare *$snapshot* glob picks whichever
-        # is newest (the wasm one has no Android sysroot, so libc++_static.a for
-        # an Android arch is then "not found").
         bundle=$(ls -dt "$dir"/*"$snapshot"*_android.artifactbundle 2> /dev/null | head -1 || true)
         [ -n "$bundle" ] && { echo "$bundle"; return 0; }
     done < <(dal_swift_sdk_dirs)
@@ -126,17 +92,11 @@ if [ -z "$bundle" ]; then
 fi
 [ -n "$bundle" ] || { echo "error: no Android SDK bundle for $snapshot after install" >&2; exit 1; }
 
-# SwiftPM matches an SDK by triple (or id) across every search path, and a host
-# that still has an older snapshot's bundle, or this bundle under a second SDK
-# directory, then matches several and either refuses to pick or picks an
-# unconfigured copy. Building against a directory holding only this bundle is
-# the only disambiguation that holds; same reasoning as mise-tasks/test/android.
+# Isolate the matching SDK when several bundles support the same triple.
 sdkroot=".build-android/swift-sdks"
 rm -rf "$sdkroot" && mkdir -p "$sdkroot"
 ln -sfn "$bundle" "$sdkroot/$(basename "$bundle")"
 
-# Strip tool: llvm-strip/llvm-objcopy from PATH or the Swift toolchain bin, else
-# the NDK's. Both handle Android ELF from any host.
 strip_bin="" strip_mode=""
 swift_bin=$(dirname "$(command -v swift || echo /nonexistent/swift)")
 for candidate in llvm-strip "$swift_bin/llvm-strip" llvm-objcopy "$swift_bin/llvm-objcopy"; do
@@ -151,95 +111,65 @@ if [ -z "$strip_bin" ]; then
     [ -n "$candidate" ] && { strip_bin=$candidate; strip_mode=strip; }
 fi
 
-for model in $(dal_select "${usage_model:-all}" kotlin); do
-    product=$(dal_product "$model")
-    jni_libs="packages/$model-kotlin/src/main/jniLibs"
-    # Start empty, or a library left by an earlier build for another ABI would
-    # be packaged beside this one, built from older sources.
-    rm -rf "$jni_libs"
+jni_libs=kotlin/build/generated/swiftJniLibs
+# Never package an old library when switching the selected ABIs.
+rm -rf "$jni_libs"
 
-    for pair in $abi_pairs; do
-        abi=${pair%:*} arch=${pair#*:}
-        echo "== $product $abi ($arch) =="
+nm_bin=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm | head -1)
+[ -x "$nm_bin" ] || { echo "error: llvm-nm not found in the pinned NDK" >&2; exit 1; }
 
-        # No -resource-dir override: the SDK descriptor declares sdkRootPath and
-        # swiftStaticResourcesPath per triple and SwiftPM applies the static one.
-        # Overriding it by hand clobbers the sysroot association and breaks the
-        # Android overlay's SwiftAndroid module.
-        #
-        # Swift's static runtime response file asks for the C++ standard library
-        # by driver alias, so the NDK archive goes under every alias a model AAR
-        # could otherwise collide over.
-        #
-        # From the pinned NDK above, not the bundle: the bundle's ndk-sysroot is
-        # whatever NDK test:android last linked it to, and an older one there
-        # fails this link with an undefined std::__hash_memory.
-        cxx=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -path "*$arch-linux-android*" -name libc++_static.a 2> /dev/null | head -1 || true)
-        [ -n "$cxx" ] || { echo "error: libc++_static.a for $arch not found in $ANDROID_NDK_HOME" >&2; exit 1; }
-        cxx_dir=$(mktemp -d)
-        for alias in libc++.a libc++_shared.a libstdc++.a libstdc++_shared.a; do
-            ln -s "$cxx" "$cxx_dir/$alias"
-        done
-        # libc++_static.a is only half of the C++ runtime: the ABI library next
-        # to it defines __cxa_pure_virtual and the rest of the Itanium ABI, and
-        # libunwind backs its exception handling. Leaving them out still links
-        # (a shared object may carry undefined symbols) and then fails at
-        # dlopen on the device.
-        extra_libs=()
-        for name in libc++abi.a libunwind.a; do
-            found=$(find -L "$(dirname "$cxx")" -maxdepth 1 -name "$name" 2> /dev/null | head -1 || true)
-            [ -n "$found" ] && extra_libs+=(-Xlinker "$found")
-        done
+for pair in $abi_pairs; do
+    abi=${pair%:*} arch=${pair#*:}
+    echo "== $ANDROID_PRODUCT $abi ($arch) =="
 
-        # --static-swift-stdlib (SwiftPM), not -Xswiftc -static-stdlib: the
-        # latter only tells the compiler, so SwiftPM still resolves the dynamic
-        # swift-<arch> resources dir and the driver cannot find
-        # android/static-stdlib-args.lnk, which only exists under swift_static-.
-        #
-        # --no-undefined turns a missing runtime symbol into a link error here
-        # instead of an UnsatisfiedLinkError on a user's phone.
-        # Android APS2 packing works from API 23; RELR would raise our floor.
-        jobs=()
-        swift_jobs=$(dal_swift_jobs) || exit 1
-        [ -z "$swift_jobs" ] || jobs=(-j "$swift_jobs")
-        report_dir="$PWD/.build-android/reports/$model/$abi"
-        mkdir -p "$report_dir"
-        # Ask this build's toolchain, so a retained older layout cannot win.
-        dal_vendor_antkernels "android-$abi"
-        bin_path=$(DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release \
-            --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
-            --static-swift-stdlib --show-bin-path)
-        built="$bin_path/lib${product}Android.so"
-        # SwiftPM does not track the map sidecar. Removing a missing map's
-        # product forces the linker to regenerate it after a cache restore.
-        if [ ! -s "$report_dir/link.map" ]; then rm -f "$built"; fi
-        DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release ${jobs[@]+"${jobs[@]}"} \
-            --product "${product}Android" \
-            --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
-            --static-swift-stdlib -Xlinker --pack-dyn-relocs=android \
-            -Xlinker "-L$cxx_dir" \
-            ${extra_libs[@]+"${extra_libs[@]}"} -Xlinker --no-undefined \
-            -Xlinker "-Map=$report_dir/link.map"
-        rm -rf "$cxx_dir"
-
-        dest="$jni_libs/$abi"
-        mkdir -p "$dest"
-        [ -f "$built" ] || { echo "error: $built was not built" >&2; exit 1; }
-        cp "$built" "$dest/"
-
-        so="$dest/lib${product}Android.so"
-        case "$strip_mode" in
-            objcopy) "$strip_bin" --strip-unneeded "$so" "$so.stripped" && mv "$so.stripped" "$so" ;;
-            strip) "$strip_bin" --strip-unneeded "$so" ;;
-            *) echo "warning: no LLVM strip tool found; shipping an unstripped library" >&2 ;;
-        esac
-        python3 Tools/android/native_size.py "$report_dir" "$so" \
-            --swift "$snapshot" --ndk "$ndk_version" --api "$api" --litert none
+    # The Swift SDK can retain an older NDK sysroot. Use the pinned NDK archive.
+    cxx=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -path "*$arch-linux-android*" -name libc++_static.a 2> /dev/null | head -1 || true)
+    [ -n "$cxx" ] || { echo "error: libc++_static.a for $arch not found in $ANDROID_NDK_HOME" >&2; exit 1; }
+    cxx_dir=$(mktemp -d)
+    # The Swift runtime uses several driver aliases for libc++.
+    for alias in libc++.a libc++_shared.a libstdc++.a libstdc++_shared.a; do
+        ln -s "$cxx" "$cxx_dir/$alias"
+    done
+    extra_libs=()
+    for name in libc++abi.a libunwind.a; do
+        found=$(find -L "$(dirname "$cxx")" -maxdepth 1 -name "$name" 2> /dev/null | head -1 || true)
+        [ -n "$found" ] && extra_libs+=(-Xlinker "$found")
     done
 
-    # The AAR ships no model: it downloads the pinned revision on first use.
-    # Remove anything an older build staged into the AAR's classpath resources.
-    # Tongue is the exception: its 2 MB of weights are tracked files there.
-    [ "$model" = tongue ] || rm -rf "packages/$model-kotlin/src/main/resources"
-    du -sh "$jni_libs"
+    jobs=()
+    swift_jobs=$(dal_swift_jobs) || exit 1
+    [ -z "$swift_jobs" ] || jobs=(-j "$swift_jobs")
+    report_dir="$PWD/.build-android/reports/core/$abi"
+    mkdir -p "$report_dir"
+    dal_vendor_antkernels "android-$abi"
+    bin_path=$(DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release \
+        --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
+        --static-swift-stdlib --show-bin-path)
+    built="$bin_path/lib${ANDROID_PRODUCT}.so"
+    # SwiftPM can reuse a link against archives that have since changed.
+    rm -f "$built" "$report_dir/link.map"
+    # APS2 preserves API 24 compatibility. RELR needs a newer Android version.
+    DAL_ANDROID_ABI="$abi" swift_snapshot swift build --scratch-path .build-android -c release ${jobs[@]+"${jobs[@]}"} \
+        --product "$ANDROID_PRODUCT" \
+        --swift-sdks-path "$sdkroot" --swift-sdk "$arch-unknown-linux-android$api" \
+        --static-swift-stdlib -Xlinker --pack-dyn-relocs=android \
+        -Xlinker "-L$cxx_dir" \
+        ${extra_libs[@]+"${extra_libs[@]}"} -Xlinker --no-undefined \
+        -Xlinker -soname -Xlinker "$SHARED_LIBRARY" \
+        -Xlinker "-Map=$report_dir/link.map"
+    rm -rf "$cxx_dir"
+
+    dest="$jni_libs/$abi"
+    mkdir -p "$dest"
+    [ -f "$built" ] || { echo "error: $built was not built" >&2; exit 1; }
+    so="$dest/$SHARED_LIBRARY"
+    cp "$built" "$so"
+    case "$strip_mode" in
+        objcopy) "$strip_bin" --strip-unneeded "$so" "$so.stripped" && mv "$so.stripped" "$so" ;;
+        strip) "$strip_bin" --strip-unneeded "$so" ;;
+        *) echo "warning: no LLVM strip tool found; shipping an unstripped library" >&2 ;;
+    esac
+    python3 Tools/android/native_size.py "$report_dir" "$so" \
+        --swift "$snapshot" --ndk "$ndk_version" --api "$api" --litert none \
+        --nm "$nm_bin" --vendor "Vendor/antkernels/android-$abi/lib"
 done

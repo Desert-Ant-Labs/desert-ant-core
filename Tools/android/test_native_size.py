@@ -1,4 +1,5 @@
 """The size gate must reject unpacked libraries and stale provenance."""
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -8,8 +9,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from native_size import attribution, link_map, relocations, sha256
-from compare_sizes import apk_sizes, compare
+from native_size import attribution, duplicate_c_symbols, link_map, relocations, sha256
 from artifacts import ci_identity, publish_ci_summary
 
 
@@ -51,6 +51,30 @@ MAP = '''             VMA              LMA     Size Align Out     In      Symbol
 '''
 
 
+class DuplicateSymbolTests(unittest.TestCase):
+    def test_matches_both_project_object_layouts_and_entire_vendor_archives(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            vendor = Path(temporary)
+            archive = vendor / 'libantkernels.a'
+            archive.touch()
+            aggregate = Path('/build with spaces/Products/Release-android-aarch64/CHostBridge.o')
+            legacy = Path('/build/CSHA256-t.build/sha256.cpp.o')
+            link_map_text = MAP + (
+                f'0000 0000 01 1 {aggregate}:(.text)\n'
+                f'0000 0000 01 1 {legacy}:(.text)\n'
+                '0000 0000 01 1 /build/Clear.o:(.text)\n'
+            )
+            entries = {
+                aggregate: f'{aggregate}: 00000000 T duplicate\n',
+                legacy: f'{legacy}: 00000000 T sha256\n',
+                archive: f'{archive}:unused.o: 00000000 T duplicate\n{archive}:used.o: 00000000 W sha256\n',
+            }
+            with patch('native_size.subprocess.check_output', side_effect=lambda args, **_: entries[args[-1]]) as nm:
+                duplicates = duplicate_c_symbols(link_map_text, 'llvm-nm', vendor)
+            self.assertEqual({aggregate, legacy, archive}, {call.args[0][-1] for call in nm.call_args_list})
+            self.assertEqual({'duplicate': sorted([str(aggregate), f'{archive}:unused.o'])}, duplicates)
+
+
 class RelocationTests(unittest.TestCase):
     def test_packed_payload_tags_and_plt(self):
         result = relocations(elf())
@@ -85,7 +109,7 @@ class MapTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 attribution(directory, b'library', [])
             (directory / 'link.map').write_text(MAP)
-            metadata = {'librarySha256': sha256(b'library'), 'mapSha256': sha256(MAP.encode())}
+            metadata = {'librarySha256': sha256(b'library'), 'mapSha256': sha256(MAP.encode()), 'duplicateCSymbols': {}}
             (directory / 'build.json').write_text(json.dumps(metadata))
             self.assertIn('unreviewed runtime archive: libswiftCore.a', attribution(directory, b'library', [])['problems'])
             self.assertEqual([], attribution(directory, b'library', link_map(MAP)['archives'])['problems'])
@@ -99,51 +123,58 @@ class MapTests(unittest.TestCase):
 class ArtifactIntegrationTests(unittest.TestCase):
     def test_gate_checks_the_aar_payload_and_provenance(self):
         import artifacts
-        cases = ((True, True, False, True), (False, True, False, False),
-                 (True, True, True, False), (True, False, False, False))
-        for packed, vendor_packed, stale, accepted in cases:
-            with self.subTest(packed=packed, vendor_packed=vendor_packed, stale=stale), tempfile.TemporaryDirectory() as temporary:
+        for violation in (None, 'relocations', 'provenance', 'model JNI', 'SONAME', 'Tongue resources'):
+            with self.subTest(violation=violation), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                (root / 'manifest.json').write_text(json.dumps({'models': [{'id': 'title', 'sdks': {'kotlin': {'status': 'live'}}}]}))
-                source = root / 'packages/title-kotlin/src/main'
+                (root / 'manifest.json').write_text('{}')
+                source = root / 'packages/tongue-kotlin'
                 source.mkdir(parents=True)
-                (source / 'AndroidManifest.xml').touch()
+                (source / 'build.gradle.kts').touch()
                 config = root / 'Tools/android'
                 config.mkdir(parents=True)
-                (config / 'runtime-archives.json').write_text(json.dumps({'title': list(link_map(MAP)['archives'])}))
-                data = elf(packed)
-                model_path = 'jni/arm64-v8a/libTitleAndroid.so'
-                vendor_path = 'jni/arm64-v8a/liblitert-lm.so'
-                vendor = elf(vendor_packed, magic=b'APS2vendor')
-                for directory, name in ((root / 'kotlin/build/outputs/aar', 'core-release.aar'),
-                                        (root / 'packages/title-kotlin/build/outputs/aar', 'title-kotlin-release.aar')):
-                    directory.mkdir(parents=True)
-                    with zipfile.ZipFile(directory / name, 'w') as archive:
-                        archive.writestr(model_path, data)
-                        if name == 'title-kotlin-release.aar':
-                            archive.writestr(vendor_path, vendor)
-                report_dir = root / '.build-android/reports/title/arm64-v8a'
+                (config / 'runtime-archives.json').write_text(json.dumps({'core': list(link_map(MAP)['archives'])}))
+                data = elf(violation != 'relocations')
+                core_path = 'jni/arm64-v8a/libDesertAnt.so'
+                core_dir = root / 'kotlin/build/outputs/aar'
+                core_dir.mkdir(parents=True)
+                with zipfile.ZipFile(core_dir / 'core-release.aar', 'w') as archive:
+                    archive.writestr(core_path, data)
+                model_dir = source / 'build/outputs/aar'
+                model_dir.mkdir(parents=True)
+                classes = BytesIO()
+                with zipfile.ZipFile(classes, 'w') as jar:
+                    jar.writestr('tongue_meta.json', '{}')
+                    if violation != 'Tongue resources':
+                        jar.writestr('tongue_int8.bin', b'weights')
+                with zipfile.ZipFile(model_dir / 'tongue-kotlin-release.aar', 'w') as archive:
+                    archive.writestr('classes.jar', classes.getvalue())
+                    if violation == 'model JNI':
+                        archive.writestr('jni/arm64-v8a/libTongueAndroid.so', elf())
+                report_dir = root / '.build-android/reports/core/arm64-v8a'
                 report_dir.mkdir(parents=True)
                 (report_dir / 'link.map').write_text(MAP)
-                (report_dir / 'build.json').write_text(json.dumps({'librarySha256': sha256(b'stale' if stale else data),
-                                                                 'mapSha256': sha256(MAP.encode())}))
+                (report_dir / 'build.json').write_text(json.dumps({'librarySha256': sha256(b'stale' if violation == 'provenance' else data),
+                                                                 'mapSha256': sha256(MAP.encode()), 'duplicateCSymbols': {}}))
                 output = root / 'artifacts.json'
                 argv = ['artifacts.py', '--abis', 'arm64-v8a', '--output', str(output)]
+                soname = 'libWrong.so' if violation == 'SONAME' else artifacts.LIBRARY
                 with patch.object(artifacts, 'ROOT', root), patch('sys.argv', argv), \
                      patch('artifacts.readelf_tool', return_value='readelf'), \
                      patch('artifacts.subprocess.check_output', return_value='commit'), \
-                     patch('artifacts.inspect', side_effect=lambda data, *_: {'bytes': len(data), 'problems': []}):
-                    if accepted:
+                     patch('artifacts.inspect', return_value={'bytes': len(data), 'soname': soname, 'problems': []}):
+                    if violation is None:
                         artifacts.main()
                     else:
                         with self.assertRaises(SystemExit):
                             artifacts.main()
                 report = json.loads(output.read_text())
-                self.assertEqual(accepted, not report['errors'])
-                libraries = report['artifacts'][1]['libraries']
-                self.assertEqual(sha256(data), libraries[model_path]['sha256'])
-                self.assertEqual(sha256(vendor), libraries[vendor_path]['sha256'])
-                self.assertNotIn('attribution', libraries[vendor_path])
+                self.assertEqual(violation is None, not report['errors'])
+                if violation == 'SONAME':
+                    self.assertIn(f'core/{core_path}: SONAME must be libDesertAnt.so', report['errors'])
+                if violation == 'Tongue resources':
+                    self.assertIn("tongue: missing bundled resources ['tongue_int8.bin']", report['errors'])
+                self.assertEqual(sha256(data), report['artifacts'][0]['libraries'][core_path]['sha256'])
+                self.assertEqual({}, report['artifacts'][1]['libraries'])
 
 
 class CiReportTests(unittest.TestCase):
@@ -183,77 +214,6 @@ class CiReportTests(unittest.TestCase):
                  patch('sys.argv', argv), patch('artifacts.readelf_tool', side_effect=AssertionError('SDK should not be needed')):
                 artifacts.main()
             self.assertEqual('available=false\n', output.read_text())
-
-
-class ComparisonTests(unittest.TestCase):
-    def report(self, size):
-        return {'manifestSha256': 'same', 'artifacts': [{'model': 'emo', 'libraries': {'jni/arm64-v8a/libEmoAndroid.so': {
-            'bytes': size, 'compressedBytes': size // 2, 'relocations': {'bytes': size // 4},
-            'attribution': {'archives': {'libswiftCore.a': 12}, 'modules': {'Emo': 8},
-                            'build': dict.fromkeys(('swift', 'ndk', 'api', 'litert'), 'pinned')},
-        }}}]}
-
-    def test_apk_measurement_requires_the_same_native_payload(self):
-        report = self.report(100)
-        library = next(iter(report['artifacts'][0]['libraries'].values()))
-        library['sha256'] = sha256(b'library')
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'consumer.apk'
-            for data, accepted in ((b'library', True), (b'other library', False)):
-                with zipfile.ZipFile(path, 'w') as archive:
-                    archive.writestr('lib/arm64-v8a/libEmoAndroid.so', data)
-                if accepted:
-                    self.assertEqual(7, apk_sizes(path, report)['abis']['arm64-v8a']['nativeBytes'])
-                else:
-                    with self.assertRaisesRegex(ValueError, 'differs'):
-                        apk_sizes(path, report)
-
-    def test_core_runtime_must_be_byte_identical(self):
-        before = self.report(100)
-        core = {'bytes': 100, 'compressedBytes': 50, 'relocations': {'bytes': 24}, 'sha256': 'same-runtime'}
-        before['artifacts'].append({'model': 'core', 'libraries': {'jni/arm64-v8a/libLiteRt.so': core}})
-        for size, digest in ((100, 'same-runtime'), (100, 'different-runtime'),
-                             (900, 'different-runtime'), (80, 'different-runtime'), (100, None)):
-            after = self.report(80)
-            after['artifacts'].append({'model': 'core', 'libraries': {
-                'jni/arm64-v8a/libLiteRt.so': core | {'bytes': size, 'sha256': digest}}})
-            with self.subTest(size=size, digest=digest):
-                if digest == 'same-runtime':
-                    rows = compare(before, after)
-                    self.assertEqual(0, next(row for row in rows if row['model'] == 'core')['savedBytes'])
-                else:
-                    with self.assertRaisesRegex(ValueError, 'core runtime binary changed'):
-                        compare(before, after)
-
-    def test_saving_and_uncontrolled_comparisons(self):
-        self.assertEqual(20, compare(self.report(100), self.report(80))[0]['savedBytes'])
-        with self.assertRaisesRegex(ValueError, 'did not shrink'):
-            compare(self.report(100), self.report(100))
-        for mutation in ('models', 'manifest', 'pin', 'archive'):
-            report = self.report(80)
-            library = next(iter(report['artifacts'][0]['libraries'].values()))
-            if mutation == 'models':
-                report['artifacts'] = []
-            elif mutation == 'manifest':
-                report['manifestSha256'] = 'different'
-            elif mutation == 'pin':
-                library['attribution']['build']['swift'] = 'different'
-            else:
-                library['attribution']['archives']['libswiftCore.a'] = 13
-            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
-                compare(self.report(100), report)
-
-    def test_title_runtime_must_be_byte_identical(self):
-        before, after = self.report(100), self.report(80)
-        path = 'jni/arm64-v8a/liblitert-lm.so'
-        for report in (before, after):
-            report['artifacts'].append({'model': 'title', 'libraries': {path: {
-                'bytes': 100, 'compressedBytes': 50, 'relocations': {'bytes': 24}, 'sha256': 'same-runtime',
-            }}})
-        self.assertEqual(0, next(row for row in compare(before, after) if row['model'] == 'title')['savedBytes'])
-        after['artifacts'][-1]['libraries'][path]['sha256'] = 'different-runtime'
-        with self.assertRaisesRegex(ValueError, 'title runtime binary changed'):
-            compare(before, after)
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@ import ai.desertant.core.NativeLibraries
 import ai.desertant.core.NativeModelApi
 
 internal object EyeNative : NativeModelApi {
-    override fun ensureLoaded() = NativeLibraries.loadModel("EyeAndroid", SDK_VERSION, ::nativeSdkVersion)
+    override fun ensureLoaded() = NativeLibraries.loadModel("eye", SDK_VERSION, ::nativeSdkVersion)
     private external fun nativeSdkVersion(): ByteArray?
     override external fun create(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?): Long
     override external fun createWithComputeUnits(modelId: ByteArray, cacheRoot: ByteArray?, directory: ByteArray?, computeUnits: Int): Long

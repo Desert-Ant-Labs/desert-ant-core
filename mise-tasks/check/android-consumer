@@ -8,20 +8,6 @@
 #USAGE flag "--handshake-abi <abi>" help="Limit the staged consumer APKs to a single ABI"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 
-# Everything else Android here builds inside the root Gradle build, where the
-# models see :core as a project. A customer's app sees Maven coordinates, POMs
-# and Gradle module metadata instead, so this publishes the SDKs into a local
-# repo and builds androidconsumer/ against them: every SDK, called through its
-# public API from outside the build, packaged into a release APK that R8
-# minifies with the SDKs' consumer rules alone.
-#
-# The app builds with `sdk_kotlin` (kotlin in the catalog), the compiler the SDKs
-# themselves build with. It must support the AGP and Gradle the fixture builds
-# with (kotlinlang.org lists the ranges per release). `floor` (kotlinFloor) is
-# the language, API and stdlib version every SDK module is built against, and
-# the oldest Kotlin the README promises. We don't build an app on it: Kotlin's
-# own compatibility guarantees cover older minor versions, so only the README
-# agreement below is checked.
 catalog_version() {
     sed -nE "s/^$1[[:space:]]*=[[:space:]]*\"([^\"]+)\".*/\1/p" gradle/libs.versions.toml
 }
@@ -30,10 +16,6 @@ sdk_kotlin=$(catalog_version kotlin)
 [ -n "$floor" ] && [ -n "$sdk_kotlin" ] \
     || { echo "error: gradle/libs.versions.toml has no kotlinFloor or kotlin version" >&2; exit 1; }
 
-# The README's promise and the floor this proves have to agree, or the check
-# proves the wrong thing quietly (check:swift-floor does the same for Swift).
-# `|| true`: under pipefail a README with no such line would end the task here,
-# before the error below could say why.
 claimed=$(grep -oE 'Kotlin [0-9]+\.[0-9]+\+' README.md | head -1 | grep -oE '[0-9]+\.[0-9]+' || true)
 case "$floor" in
     "$claimed" | "$claimed".*) ;;
@@ -43,21 +25,14 @@ case "$floor" in
         ;;
 esac
 
-# No Windows host lane, for the reason build:android-natives gives: publishing
-# runs every model's preBuild, which is that cross-compile.
 if [ "$(dal_host_os)" = windows ]; then
     echo "skip: no Windows host lane for the Android cross-compile (see build:android-natives)"
     exit 0
 fi
 
-# Exported so the publish's preBuild reuses whatever build:android just built
-# instead of compiling another set of ABIs.
 DAL_ANDROID_ABIS=$(dal_android_abis "${usage_abi:-}")
 export DAL_ANDROID_ABIS
 
-# Every SDK needs a caller in the app, or a new model would pass without being
-# checked. The fixture takes its dependencies from this list rather than finding
-# the modules itself, so the rule for what counts as an SDK lives in one place.
 fixture=androidconsumer
 missing=0
 app_models=()
@@ -73,31 +48,24 @@ for model in $(dal_models_with kotlin); do
 done
 [ "$missing" = 0 ] || exit 1
 
-# A repo of its own, emptied first, rather than ~/.m2: an artifact some earlier
-# publish left there at the same version must not stand in for this tree's.
-# Gradle reads maven.repo.local when it publishes and when it resolves.
+# Isolate this run from artifacts published locally at the same version.
 repo="$PWD/$fixture/build/m2"
 rm -rf "$repo"
 version=$(dal_version)
 echo "== publishing ai.desertant:* $version to $repo =="
-# Without the javadoc and sources jars (dalPublishDocs, Support.kt): the
-# fixture only compiles against the AARs, and building the docs is
-# about half of what the publish costs from a clean tree. Unsigned too: an
-# empty signingInMemoryKey overrides one from the environment, so a key set for
-# releases is never read here and never reaches the configuration cache.
+# Override signing credentials before Gradle configures the local publish.
 ./gradlew -Dmaven.repo.local="$repo" -PdalPublishDocs=false -PsigningInMemoryKey= publishToMavenLocal
 app_list=$(IFS=,; echo "${app_models[*]}")
 python3 Tools/android/consumer.py verify "$repo" "$version" "$app_list"
 
-# A real release from before the BOM. Keep it in this repo so Central cannot
-# hide a missing local candidate.
-legacy=4.2.0
+readonly PRE_BOM_VERSION=4.2.0
+readonly MAVEN_DOWNLOAD_RETRIES=3
 for model in emo core; do
-    directory="$repo/ai/desertant/$model/$legacy"
+    directory="$repo/ai/desertant/$model/$PRE_BOM_VERSION"
     mkdir -p "$directory"
     for ext in pom module aar; do
-        name="$model-$legacy.$ext"
-        curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/ai/desertant/$model/$legacy/$name" -o "$directory/$name"
+        name="$model-$PRE_BOM_VERSION.$ext"
+        curl -fsSL --retry "$MAVEN_DOWNLOAD_RETRIES" "https://repo.maven.apache.org/maven2/ai/desertant/$model/$PRE_BOM_VERSION/$name" -o "$directory/$name"
     done
 done
 
@@ -108,30 +76,46 @@ consumer() {
         -PdalConsumerModels="$app_list" "$@"
 }
 
-# --no-daemon: the fixture's Gradle needs 8 GB (androidconsumer/gradle.properties),
-# and a daemon would keep it after the check ends. On CI's self-hosted runner
-# that sat idle next to the emulator and the on-device run's own Gradle.
-
-# On CI the fixture only needs the emulator's ABI: one APK then serves the static
-# check below and, staged, the on-device smoke run.
 handshake_abi=()
 if [ -n "${usage_handshake_abi:-}" ]; then
     handshake_abi+=("-PdalConsumerHandshakeAbi=$usage_handshake_abi")
 fi
 
-# :app:assembleRelease stands in for the debug build this step used to make: it
-# compiles and packages the same app, minified the way a customer's release is.
 echo "== building $fixture with Kotlin $sdk_kotlin =="
 consumer "$sdk_kotlin" "$repo" ${handshake_abi[@]+"${handshake_abi[@]}"} :app:assembleRelease :app:lint \
     :app:checkKotlinStdlib :app:checkSdkAlignment
-# Native code finds Kotlin by name, which R8 cannot see: check that what the
-# natives look up is still in the shipped dex under the same name. The on-device
-# smoke run covers the same APK.
 python3 Tools/android/r8_check.py "$fixture/app/build/outputs/apk/release/app-release.apk"
-consumer "$sdk_kotlin" "$repo" -PdalConsumerMixedVersion="$legacy" :app:checkSdkAlignment
-older_platform=4.2.0-bom-fixture
+consumer "$sdk_kotlin" "$repo" -PdalConsumerMixedVersion="$PRE_BOM_VERSION" :app:checkSdkAlignment
+older_platform="$PRE_BOM_VERSION-bom-fixture"
 python3 Tools/android/consumer.py older-platform "$repo" "$version" "$older_platform"
 consumer "$sdk_kotlin" "$repo" -PdalConsumerMixedVersion="$older_platform" :app:checkSdkAlignment
+readonly PRE_SHARED_LIBRARY_VERSION=7.0.0
+for artifact in bom emo; do
+    directory="$repo/ai/desertant/$artifact/$PRE_SHARED_LIBRARY_VERSION"
+    mkdir -p "$directory"
+    extensions=(pom module)
+    if [ "$artifact" = emo ]; then extensions+=(aar); fi
+    for ext in "${extensions[@]}"; do
+        name="$artifact-$PRE_SHARED_LIBRARY_VERSION.$ext"
+        curl -fsSL --retry "$MAVEN_DOWNLOAD_RETRIES" "https://repo.maven.apache.org/maven2/ai/desertant/$artifact/$PRE_SHARED_LIBRARY_VERSION/$name" -o "$directory/$name"
+    done
+done
+
+release_apk="$fixture/app/build/outputs/apk/release/app-release.apk"
+handshake_apk="$fixture/handshake/build/outputs/apk/debug/handshake-debug.apk"
+handshake_test_apk="$fixture/handshake/build/outputs/apk/androidTest/debug/handshake-debug-androidTest.apk"
+size_apks="$PWD/.build/android-compat/size-apks"
+mkdir -p "$size_apks"
+cp "$release_apk" "$size_apks/all.apk"
+for selection in one three; do
+    extras=()
+    if [ "$selection" = three ]; then extras=(-PdalConsumerExtraModels=gist,toxic); fi
+    consumer "$sdk_kotlin" "$repo" ${handshake_abi[@]+"${handshake_abi[@]}"} ${extras[@]+"${extras[@]}"} :handshake:assembleDebug
+    cp "$handshake_apk" "$size_apks/$selection.apk"
+done
+apk_abis="$DAL_ANDROID_ABIS"
+if [ -n "${usage_handshake_abi:-}" ] && [ "$usage_handshake_abi" != all ]; then apk_abis="$usage_handshake_abi"; fi
+python3 Tools/android/consumer.py native-payloads "$size_apks" "$repo" "$version" $apk_abis
 echo "ok: an app builds against the published SDKs on Kotlin $sdk_kotlin"
 
 if [ -n "${usage_stage_handshake:-}" ]; then
@@ -139,13 +123,18 @@ if [ -n "${usage_stage_handshake:-}" ]; then
     rm -rf "$staged"
     mkdir -p "$staged/matching"
     echo "$version" > "$staged/version"
-    # What the minified app has to report having created.
     printf '%s\n' "${app_models[@]}" > "$staged/models"
     consumer "$sdk_kotlin" "$repo" ${handshake_abi[@]+"${handshake_abi[@]}"} \
         :handshake:assembleDebug :handshake:assembleDebugAndroidTest
-    cp "$fixture/handshake/build/outputs/apk/debug/handshake-debug.apk" "$staged/matching/app.apk"
-    cp "$fixture/handshake/build/outputs/apk/androidTest/debug/handshake-debug-androidTest.apk" "$staged/matching/test.apk"
-    # The minified app built above, for consumer.py to run its SmokeInstrumentation.
+    cp "$handshake_apk" "$staged/matching/app.apk"
+    cp "$handshake_test_apk" "$staged/matching/test.apk"
+    mkdir -p "$staged/forced"
+    echo "$PRE_SHARED_LIBRARY_VERSION" > "$staged/forced/model-version"
+    consumer "$sdk_kotlin" "$repo" ${handshake_abi[@]+"${handshake_abi[@]}"} \
+        -PdalConsumerForcedModelVersion="$PRE_SHARED_LIBRARY_VERSION" \
+        :handshake:assembleDebug :handshake:assembleDebugAndroidTest
+    cp "$handshake_apk" "$staged/forced/app.apk"
+    cp "$handshake_test_apk" "$staged/forced/test.apk"
     mkdir -p "$staged/minified"
-    cp "$fixture/app/build/outputs/apk/release/app-release.apk" "$staged/minified/app.apk"
+    cp "$release_apk" "$staged/minified/app.apk"
 fi

@@ -12,13 +12,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/**
- * Fast instrumented smoke for the Android binding, so who stays in the
- * every-commit device lane without its model. The suite never downloads: it
- * proves the part only a device can, that libWhoAndroid.so, the static Swift
- * runtime, and LiteRT load, and that a handle created through the shared core
- * crosses JNI and releases cleanly. WhoSpeechParityTest loads the weights on demand.
- */
 @RunWith(AndroidJUnit4::class)
 class WhoTest {
     private lateinit var who: Who

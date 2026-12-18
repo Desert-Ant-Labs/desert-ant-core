@@ -19,6 +19,7 @@ import tempfile
 import zipfile
 
 from artifacts import readelf_tool
+from native_size import LIBRARY
 from sdk import sdk_root
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,12 +97,13 @@ def parse_dex_methods(listing):
     return methods
 
 
-def problems(exports, dex, declared, lookups):
-    """What is missing or changed in the dex: [message, ...], empty when R8 kept everything."""
+def problems(exports, dex, declared, lookups, *, expected=frozenset()):
     found = []
     if not exports:
         found.append('no Java_ai_desertant_* exports found in the APK: nothing to check the dex against')
     for abi, symbols in sorted(exports.items()):
+        for owner, method in sorted(expected - symbols):
+            found.append(f'{abi}: {owner}.{method} is missing from {LIBRARY}')
         for owner, method in sorted(symbols):
             if owner not in dex:
                 found.append(f'{abi}: native code exports {method} of {owner}, but the class is not in the dex under that name')
@@ -125,23 +127,30 @@ def problems(exports, dex, declared, lookups):
     return found
 
 
+READELF_SYMBOL_SECTION_COLUMN = 6
+READELF_SYMBOL_NAME_COLUMN = 7
+
+
 def native_exports(apk, tool):
-    """{abi: {(class, method)}} for every Java_ai_desertant_* function the APK's libraries define."""
     exports = {}
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as temporary:
         for name in archive.namelist():
-            match = re.fullmatch(r'lib/([^/]+)/lib(?!LiteRt)[^/]+\.so', name)
+            match = re.fullmatch(r'lib/([^/]+)/' + re.escape(LIBRARY), name)
             if not match:
                 continue
+            symbols = exports.setdefault(match[1], set())
             path = Path(temporary) / 'lib.so'
             path.write_bytes(archive.read(name))
             output = subprocess.check_output([tool, '--dyn-syms', '--wide', str(path)], text=True)
             for line in output.splitlines():
                 fields = line.split()
-                if len(fields) >= 8 and fields[6] != 'UND' and fields[7].startswith('Java_ai_desertant_'):
-                    pair = unmangle(fields[7].partition('@')[0])
+                if len(fields) <= READELF_SYMBOL_NAME_COLUMN or fields[READELF_SYMBOL_SECTION_COLUMN] == 'UND':
+                    continue
+                symbol = fields[READELF_SYMBOL_NAME_COLUMN].partition('@')[0]
+                if symbol.startswith('Java_ai_desertant_'):
+                    pair = unmangle(symbol)
                     if pair:
-                        exports.setdefault(match[1], set()).add(pair)
+                        symbols.add(pair)
     return exports
 
 
@@ -158,14 +167,22 @@ def main():
     args = parser.parse_args()
     listing = subprocess.check_output([apkanalyzer_tool(), 'dex', 'packages', '--defined-only', str(args.apk)], text=True)
     exports = native_exports(args.apk, readelf_tool())
+    dex = parse_dex_methods(listing)
+    expected = set()
+    for path in ROOT.glob('packages/*-kotlin/src/main/kotlin/**/*Native.kt'):
+        source = path.read_text()
+        package = re.search(r'^package ([\w.]+)$', source, re.MULTILINE)[1]
+        expected.update((f'{package}.{path.stem}', method)
+                        for method in re.findall(r'\bexternal fun (\w+)\(', source))
     found = problems(
         exports,
-        parse_dex_methods(listing),
+        dex,
         declared_host_methods((ROOT / 'kotlin/src/main/kotlin/ai/desertant/DesertAntNative.kt').read_text()),
         swift_lookups((ROOT / 'Sources/HostBridge/JNI.swift').read_text()),
+        expected=expected,
     )
     if found:
-        print(f'R8 removed or renamed what native code looks up in {args.apk}:', file=sys.stderr)
+        print(f'JNI verification failed for {args.apk}:', file=sys.stderr)
         for message in found:
             print(f'  {message}', file=sys.stderr)
         sys.exit(1)

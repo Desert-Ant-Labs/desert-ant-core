@@ -28,12 +28,13 @@ against `Sources/LLM/LLMCatalog.swift`.
 | README model table (between `<!-- models:start -->` markers) | `mise run docs:render` | `mise run check:docs` |
 | Model page header, install lines and footer (between the `model`, `model-install` and `model-footer` markers) | `mise run docs:render` | `mise run check:docs` |
 | Hugging Face model cards and third-party notices (the whole files) | `mise run hub:publish`, and the weights scripts at a release | published with new weights, or on merge to the public `main` |
-| Hugging Face org card table | `mise run hub:publish` | published on merge to the public `main` |
+| Hugging Face org card (`docs/hub/org-card.md` with both model tables filled in) | `mise run hub:publish` | published on merge to the public `main` |
 | GitHub org profile table | `mise run github:profile` | published on merge to the public `main` |
 
 Editing any of these by hand is wasted work: the next render or sync replaces
-it. A model card edited on the Hub is overwritten by the next publish. The org
-card's and org profile's prose around their tables is hand-written and kept.
+it. A model card or the org card edited on the Hub is overwritten by the next
+publish. The org card's prose is written in `docs/hub/org-card.md`; the GitHub
+org profile's prose around its table is hand-written on GitHub and kept.
 
 ## Model pages
 
@@ -200,11 +201,11 @@ for `check:android-consumer` alone.
 fails the build, so new build logic has to be cache-safe. The trap that bit us:
 the cache stores an `Exec` task's environment as it was configured and replays
 it, which runs the task with stale settings and writes any secret in the shell
-into the entry. So `buildSwiftNatives` is configured with an empty environment
-and takes the caller's as it starts (`UseCallerEnvironment` in
-`ModelSdkPlugin.kt`); the variables it depends on are task inputs. With the
-cache on, tasks from different projects also run in parallel, which is why the
-Swift cross-compiles share one lock (`SwiftBuildLock`).
+into the entry. `:core:buildSwiftNatives` starts with an empty environment and
+takes the caller's as it starts (`UseCallerEnvironment` in
+`SwiftNativesPlugin.kt`). The variables that select the build go into its task
+inputs. Core builds `libDesertAnt.so` once per ABI and packages it in its AAR.
+Model AARs contain their Kotlin bindings and resources.
 
 **Testing Android changes in an app.** `mise run publish:maven --local`
 publishes every `ai.desertant:*` artifact to `~/.m2` at `VERSION`, keeping the
@@ -268,7 +269,7 @@ manifest. They have nothing to do with `VERSION`.
 
 `.github/workflows/hub-sync.yml` publishes to Hugging Face and to the GitHub org
 profile (`Desert-Ant-Labs/.github`) on any merge to the public `main` touching
-`docs/models/`, `LICENSES/`, `manifest.json`, `Tools/manifest-docs.mjs`,
+`docs/models/`, `docs/hub/`, `LICENSES/`, `manifest.json`, `Tools/manifest-docs.mjs`,
 `mise-tasks/hub/**`, or the workflow itself. It needs the `HF_TOKEN` secret with write access to all repos under the
 `desert-ant-labs` org, and `ORG_PROFILE_TOKEN` with contents:write on
 `Desert-Ant-Labs/.github`. Without either, that half of the run previews instead
@@ -277,7 +278,8 @@ of failing.
 A manual dispatch defaults to a dry run. Preview locally with
 `mise run hub:publish --dry-run`, which needs no token. It writes each rendered
 card to `.build/hub/<id>.md` beside the live one, `.build/hub/<id>.live.md`, so
-the change reads as a diff.
+the change reads as a diff. The org card goes to `.build/hub/org-card.md`
+beside `.build/hub/org-card.live.md`.
 
 ## Agent tooling
 

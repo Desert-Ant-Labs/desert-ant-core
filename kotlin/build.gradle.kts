@@ -13,6 +13,7 @@ import java.net.URI
 // against the same HostBridge.kt and DesertAntNative.kt that ship.
 plugins {
     id("ai.desertant.android-library")
+    id("ai.desertant.swift-natives")
     id("ai.desertant.publish")
 }
 

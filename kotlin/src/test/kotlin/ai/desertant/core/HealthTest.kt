@@ -6,11 +6,12 @@ import org.junit.Test
 class HealthTest {
     private fun inputs(
         abis: List<String> = listOf("arm64-v8a"),
-        packaged: Map<String, Set<String>> = mapOf("arm64-v8a" to setOf("libEyeAndroid.so")),
-        installed: Set<String> = emptySet(),
+        packaged: Map<String, Set<String>> = mapOf("arm64-v8a" to setOf("libDesertAnt.so")),
+        apkScanComplete: Boolean = true,
+        extractedLibraries: Set<String> = emptySet(),
         apiKey: String? = "dal_key",
         internetGranted: Boolean = true,
-    ) = HealthInputs(abis, packaged, installed, apiKey, internetGranted)
+    ) = HealthInputs(abis, packaged, apkScanComplete, extractedLibraries, apiKey, internetGranted)
 
     @Test fun aWellConfiguredAppHasNoIssues() {
         assertEquals(emptyList<String>(), Health.issues(inputs()))
@@ -26,28 +27,30 @@ class HealthTest {
         val issues = Health.issues(inputs(abis = listOf("x86_64")))
         assertEquals(
             listOf(
-                "libEyeAndroid.so is packaged for arm64-v8a but not for x86_64, the ABI this app runs: that model cannot load.",
+                "libDesertAnt.so is missing for x86_64. Check that ai.desertant:core is packaged for this ABI.",
             ),
             issues,
         )
     }
 
-    @Test fun oneModelMissingAnAbiIsNamed() {
-        val packaged = mapOf(
-            "arm64-v8a" to setOf("libEyeAndroid.so", "libVozAndroid.so"),
-            "x86_64" to setOf("libEyeAndroid.so"),
-        )
-        val issues = Health.issues(inputs(abis = listOf("x86_64", "arm64-v8a"), packaged = packaged))
+    @Test fun unrelatedLibrariesDoNotSatisfyTheRuntimeCheck() {
+        val issues = Health.issues(inputs(packaged = mapOf("arm64-v8a" to setOf("libOther.so"))))
         assertEquals(
-            listOf("libVozAndroid.so is packaged for arm64-v8a but not for x86_64, the ABI this app runs: that model cannot load."),
+            listOf("libDesertAnt.so is missing for arm64-v8a. Check that ai.desertant:core is packaged for this ABI."),
             issues,
         )
     }
 
-    /** An install that extracts its libraries counts what it extracted. */
     @Test fun extractedLibrariesCount() {
-        val issues = Health.issues(inputs(packaged = emptyMap(), installed = setOf("libEyeAndroid.so")))
+        val issues = Health.issues(inputs(packaged = emptyMap(), extractedLibraries = setOf("libDesertAnt.so")))
         assertEquals(emptyList<String>(), issues)
+    }
+
+    @Test fun anUnreadableApkDoesNotProveTheLibraryIsMissing() {
+        val issues = Health.issues(
+            inputs(packaged = emptyMap(), apkScanComplete = false, apiKey = null),
+        )
+        assertEquals(listOf("No API key. Call DesertAnt.configure(apiKey) to send a key with license requests."), issues)
     }
 
     @Test fun reportsAMissingKeyAndPermission() {
