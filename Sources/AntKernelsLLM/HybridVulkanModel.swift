@@ -244,6 +244,13 @@ public final class HybridVulkanModel: @unchecked Sendable {
     }()
 
     public var position: Int { Int(al_hyb_position(handle)) }
+    public var kvCapacity: Int { Int(al_hyb_kv_capacity(handle)) }
+    package func resetKVCapacityForTesting(_ cap: Int) throws {
+        let st = al_hyb_set_kv_capacity_for_testing(handle, Int32(cap))
+        guard st == AG_OK else {
+            throw AntKernelsError.format("Hybrid Vulkan KV capacity resize failed (\(st)): \(String(cString: al_hyb_last_error(handle)))")
+        }
+    }
 
     /// Whether greedy drafting was measured faster than plain decoding on `device` (`speculatesOnDevice`). Matches the
     /// whole device name the driver reports, so a sibling chip (the 760M and 740M are Phoenix too), a laptop part or a
@@ -294,6 +301,18 @@ public final class HybridVulkanModel: @unchecked Sendable {
         )
     }
 
+    /// Refuses a matrix al_hyb_open takes on the GPU that the Hybrid shaders can't read. The MTP head's matrices, the
+    /// embedding table among them, are left to al_hyb_open, which turns off a head it can't run.
+    private static func requireVulkanReadable(_ w: HybridWeights, _ full: HybridWeights.Full) throws {
+        var mats = [w.head, full.mixDown, full.mixUp, full.pleKey, full.pleValue]
+        for ly in full.layers {
+            mats += [ly.hcaDown, ly.hcaUp, ly.hcaInject, ly.hcmDown, ly.hcmUp, ly.hcmInject,
+                     ly.router, ly.expertsUp, ly.expertsDown, ly.sharedUp, ly.sharedDown]
+            mats += [ly.qkv, ly.z, ly.ba, ly.out, ly.q, ly.kv, ly.o, ly.idxQK].compactMap { $0 }
+        }
+        for m in mats { try m.requireVulkanReadable(by: "Hybrid") }
+    }
+
     private static var emptyMatDesc: al_hyb_mat_desc {
         al_hyb_mat_desc(kind: 0, rows: 0, cols: 0, codes: nil, codes_bytes: 0,
                         scales: nil, scales_bytes: 0, high: nil, high_bytes: 0)
@@ -301,10 +320,10 @@ public final class HybridVulkanModel: @unchecked Sendable {
 
     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
         let w = try HybridWeights(path: path)
-        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         guard let full = w.full else {
             throw AntKernelsError.format("\(path) is missing Hybrid layer weights")
         }
+        try Self.requireVulkanReadable(w, full)
         self.weights = w
         self.full = full
         let s = w.shape
@@ -391,6 +410,10 @@ public final class HybridVulkanModel: @unchecked Sendable {
             o: ly.o.map(Self.makeMatDesc) ?? Self.emptyMatDesc,
             q_norm: ly.qNorm,
             k_norm: ly.kNorm,
+            has_indexer: ly.idxQK != nil ? 1 : 0,
+            idx_qk: ly.idxQK.map(Self.makeMatDesc) ?? Self.emptyMatDesc,
+            idx_q_norm: ly.idxQNorm,
+            idx_k_norm: ly.idxKNorm,
             router: Self.makeMatDesc(ly.router),
             experts_up: Self.makeMatDesc(ly.expertsUp),
             experts_down: Self.makeMatDesc(ly.expertsDown),
@@ -424,6 +447,10 @@ public final class HybridVulkanModel: @unchecked Sendable {
             top_k: Int32(s.topK),
             expert_ff: Int32(s.expertFF),
             shared_ff: Int32(s.sharedFF),
+            idx_heads: Int32(s.idxHeads),
+            idx_dim: Int32(s.idxDim),
+            idx_budget: Int32(s.idxBudget),
+            idx_group: Int32(s.idxGroup),
             ple_layer: Int32(s.pleLayer),
             ngram: Int32(s.ngram),
             ngram_heads: Int32(s.ngramHeads),

@@ -68,7 +68,11 @@ typedef struct {
 al_dg *al_dg_open(int device_index, const al_dg_desc *desc, int *code, char *err, int errlen);
 void al_dg_close(al_dg *g);
 void al_dg_reset(al_dg *g);
+int al_dg_rewind(al_dg *g, int new_pos, char *err, int errlen);
 int al_dg_position(const al_dg *g);
+int al_dg_kv_capacity(const al_dg *g);
+int al_dg_set_kv_capacity_for_testing(al_dg *g, int cap);
+const char *al_dg_last_error(const al_dg *g);
 const char *al_dg_device_name(const al_dg *g);
 int al_dg_host_head(const al_dg *g);
 int al_dg_cpu_moe_layers(const al_dg *g);

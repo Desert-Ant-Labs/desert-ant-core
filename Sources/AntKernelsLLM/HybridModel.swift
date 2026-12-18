@@ -32,6 +32,7 @@ public final class HybridModel: @unchecked Sendable {
         fileprivate let pleState: [Float]
         fileprivate let convState: [[Float]]
         fileprivate let deltaState: [[Float]]
+        fileprivate let idxTailK: [[Float]]
     }
 
     private var mctx0: Int
@@ -39,8 +40,14 @@ public final class HybridModel: @unchecked Sendable {
     private var pleState: [Float]
     private var convState: [[Float]]
     private var deltaState: [[Float]]
-    private var kCache: [[Float]]
-    private var vCache: [[Float]]
+    private var kCacheQ: [[Int8]]
+    private var kCacheS: [[UInt16]]
+    private var vCacheQ: [[Int8]]
+    private var vCacheS: [[UInt16]]
+    private var idxKCacheQ: [[Int8]]
+    private var idxKCacheS: [[UInt16]]
+    private var idxTailK: [[Float]]
+    private var groupScoresScratch: [Float] = []
 
     public init(path: String, context: Int = 2048, threads: Int = 0) throws {
         let w = try HybridWeights(path: path)
@@ -65,8 +72,18 @@ public final class HybridModel: @unchecked Sendable {
         self.pleState = [Float](repeating: 0, count: max(0, (s.pleConv - 1) * s.ngram) * HW)
         self.convState = full.layers.map { $0.isFullAttention ? [] : [Float](repeating: 0, count: max(0, s.convKernel - 1) * qkvr) }
         self.deltaState = full.layers.map { $0.isFullAttention ? [] : [Float](repeating: 0, count: s.linVHeads * s.linVDim * s.linKDim) }
-        self.kCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: initCap * s.kvHeads * s.headDim) : [] }
-        self.vCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: initCap * s.kvHeads * s.headDim) : [] }
+        let kvDim = s.kvHeads * s.headDim
+        let kvScales = kvDim >> 5
+        self.kCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: initCap * kvDim) : [] }
+        self.kCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: initCap * kvScales) : [] }
+        self.vCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: initCap * kvDim) : [] }
+        self.vCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: initCap * kvScales) : [] }
+        let idxGroup = max(1, s.idxGroup)
+        let initGroups = (initCap + idxGroup - 1) / idxGroup
+        let idxScales = max(1, s.idxDim >> 5)
+        self.idxKCacheQ = full.layers.map { $0.idxQK != nil ? [Int8](repeating: 0, count: initGroups * s.idxDim) : [] }
+        self.idxKCacheS = full.layers.map { $0.idxQK != nil ? [UInt16](repeating: 0, count: initGroups * idxScales) : [] }
+        self.idxTailK = full.layers.map { $0.idxQK != nil ? [Float](repeating: 0, count: idxGroup * s.idxDim) : [] }
     }
 
     private func ensureKVCapacity(_ needed: Int) {
@@ -74,24 +91,64 @@ public final class HybridModel: @unchecked Sendable {
         let newCap = AntLLMKVDefaults.nextCapacity(current: kvCapacity, needed: needed, maxContext: maxContext)
         let s = weights.shape
         let kvDim = s.kvHeads * s.headDim
-        let validCount = position * kvDim
+        let kvScales = kvDim >> 5
+        let validQCount = position * kvDim
+        let validSCount = position * kvScales
+        let idxGroup = max(1, s.idxGroup)
+        let idxScales = max(1, s.idxDim >> 5)
+        let newGroups = (newCap + idxGroup - 1) / idxGroup
+        let validIdxGroups = position / idxGroup
+        let validIdxQCount = validIdxGroups * s.idxDim
+        let validIdxSCount = validIdxGroups * idxScales
         for i in 0..<full.layers.count where full.layers[i].isFullAttention {
-            var newK = [Float](repeating: 0, count: newCap * kvDim)
-            var newV = [Float](repeating: 0, count: newCap * kvDim)
-            if validCount > 0 {
-                kCache[i].withUnsafeBufferPointer { src in
-                    newK.withUnsafeMutableBufferPointer { dst in
-                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
+            do {
+                var newKQ = [Int8](repeating: 0, count: newCap * kvDim)
+                if validQCount > 0 {
+                    kCacheQ[i].withUnsafeBufferPointer { src in
+                        newKQ.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validQCount) }
                     }
                 }
-                vCache[i].withUnsafeBufferPointer { src in
-                    newV.withUnsafeMutableBufferPointer { dst in
-                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
+                kCacheQ[i] = newKQ
+                var newKS = [UInt16](repeating: 0, count: newCap * kvScales)
+                if validSCount > 0 {
+                    kCacheS[i].withUnsafeBufferPointer { src in
+                        newKS.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validSCount) }
                     }
                 }
+                kCacheS[i] = newKS
             }
-            kCache[i] = newK
-            vCache[i] = newV
+            do {
+                var newVQ = [Int8](repeating: 0, count: newCap * kvDim)
+                if validQCount > 0 {
+                    vCacheQ[i].withUnsafeBufferPointer { src in
+                        newVQ.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validQCount) }
+                    }
+                }
+                vCacheQ[i] = newVQ
+                var newVS = [UInt16](repeating: 0, count: newCap * kvScales)
+                if validSCount > 0 {
+                    vCacheS[i].withUnsafeBufferPointer { src in
+                        newVS.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validSCount) }
+                    }
+                }
+                vCacheS[i] = newVS
+            }
+            if full.layers[i].idxQK != nil {
+                var newIdxKQ = [Int8](repeating: 0, count: newGroups * s.idxDim)
+                if validIdxQCount > 0 {
+                    idxKCacheQ[i].withUnsafeBufferPointer { src in
+                        newIdxKQ.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validIdxQCount) }
+                    }
+                }
+                idxKCacheQ[i] = newIdxKQ
+                var newIdxKS = [UInt16](repeating: 0, count: newGroups * idxScales)
+                if validIdxSCount > 0 {
+                    idxKCacheS[i].withUnsafeBufferPointer { src in
+                        newIdxKS.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validIdxSCount) }
+                    }
+                }
+                idxKCacheS[i] = newIdxKS
+            }
         }
         kvCapacity = newCap
     }
@@ -101,8 +158,16 @@ public final class HybridModel: @unchecked Sendable {
         let clamped = min(maxContext, max(1, cap))
         let s = weights.shape
         let kvDim = s.kvHeads * s.headDim
-        kCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: clamped * kvDim) : [] }
-        vCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: clamped * kvDim) : [] }
+        let kvScales = kvDim >> 5
+        let idxGroup = max(1, s.idxGroup)
+        let idxScales = max(1, s.idxDim >> 5)
+        let groups = (clamped + idxGroup - 1) / idxGroup
+        kCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: clamped * kvDim) : [] }
+        kCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: clamped * kvScales) : [] }
+        vCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: clamped * kvDim) : [] }
+        vCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: clamped * kvScales) : [] }
+        idxKCacheQ = full.layers.map { $0.idxQK != nil ? [Int8](repeating: 0, count: groups * s.idxDim) : [] }
+        idxKCacheS = full.layers.map { $0.idxQK != nil ? [UInt16](repeating: 0, count: groups * idxScales) : [] }
         kvCapacity = clamped
     }
 
@@ -114,14 +179,24 @@ public final class HybridModel: @unchecked Sendable {
         for i in 0..<full.layers.count {
             if !convState[i].isEmpty { convState[i].withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
             if !deltaState[i].isEmpty { deltaState[i].withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
+            if !idxTailK[i].isEmpty { idxTailK[i].withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
         }
         position = 0
         prefixTracker.recordReset()
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
             let kvDim = s.kvHeads * s.headDim
-            kCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: initCap * kvDim) : [] }
-            vCache = full.layers.map { $0.isFullAttention ? [Float](repeating: 0, count: initCap * kvDim) : [] }
+            let kvScales = kvDim >> 5
+            let idxGroup = max(1, s.idxGroup)
+            let idxScales = max(1, s.idxDim >> 5)
+            let initGroups = (initCap + idxGroup - 1) / idxGroup
+            kCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: initCap * kvDim) : [] }
+            kCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: initCap * kvScales) : [] }
+            vCacheQ = full.layers.map { $0.isFullAttention ? [Int8](repeating: 0, count: initCap * kvDim) : [] }
+            vCacheS = full.layers.map { $0.isFullAttention ? [UInt16](repeating: 0, count: initCap * kvScales) : [] }
+            idxKCacheQ = full.layers.map { $0.idxQK != nil ? [Int8](repeating: 0, count: initGroups * s.idxDim) : [] }
+            idxKCacheS = full.layers.map { $0.idxQK != nil ? [UInt16](repeating: 0, count: initGroups * idxScales) : [] }
+            groupScoresScratch = []
             kvCapacity = initCap
         }
     }
@@ -136,7 +211,8 @@ public final class HybridModel: @unchecked Sendable {
             mctx1: mctx1,
             pleState: pleState,
             convState: convState,
-            deltaState: deltaState
+            deltaState: deltaState,
+            idxTailK: idxTailK
         )
     }
 
@@ -155,6 +231,7 @@ public final class HybridModel: @unchecked Sendable {
         pleState = snapshot.pleState
         convState = snapshot.convState
         deltaState = snapshot.deltaState
+        idxTailK = snapshot.idxTailK
         position = snapshot.position
         prefixTracker.recordRewind(to: snapshot.position)
     }
@@ -228,6 +305,52 @@ public final class HybridModel: @unchecked Sendable {
         }
     }
 
+    private static func selectTopKGroups(scores: UnsafeBufferPointer<Float>, count: Int, k: Int) -> [Int] {
+        var heapVal = [Float](repeating: 0, count: k)
+        var heapIdx = [Int](repeating: 0, count: k)
+        for i in 0..<k {
+            heapVal[i] = scores[i]
+            heapIdx[i] = i
+        }
+        @inline(__always)
+        func isWorse(_ va: Float, _ ia: Int, _ vb: Float, _ ib: Int) -> Bool {
+            va < vb || (va == vb && ia > ib)
+        }
+        @inline(__always)
+        func siftDown(_ start: Int) {
+            var p = start
+            while true {
+                let l = 2 * p + 1
+                if l >= k { break }
+                var worst = l
+                let r = l + 1
+                if r < k && isWorse(heapVal[r], heapIdx[r], heapVal[l], heapIdx[l]) {
+                    worst = r
+                }
+                if isWorse(heapVal[worst], heapIdx[worst], heapVal[p], heapIdx[p]) {
+                    heapVal.swapAt(p, worst)
+                    heapIdx.swapAt(p, worst)
+                    p = worst
+                } else {
+                    break
+                }
+            }
+        }
+        for i in stride(from: k / 2 - 1, through: 0, by: -1) {
+            siftDown(i)
+        }
+        for g in k..<count {
+            let sc = scores[g]
+            if sc > heapVal[0] {
+                heapVal[0] = sc
+                heapIdx[0] = g
+                siftDown(0)
+            }
+        }
+        heapIdx.sort()
+        return heapIdx
+    }
+
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
         let s = weights.shape
         guard tokenId >= 0 && tokenId < s.vocab else {
@@ -289,6 +412,10 @@ public final class HybridModel: @unchecked Sendable {
         var kvBuf = [Float](repeating: 0, count: 2 * s.kvHeads * D)
         var qBuf = [Float](repeating: 0, count: s.heads * D)
         var attOut = [Float](repeating: 0, count: s.heads * D)
+        let hasIdx = s.idxHeads > 0 && s.idxDim > 0 && s.idxGroup > 0 && s.idxBudget > 0
+        var idxQKBuf = hasIdx ? [Float](repeating: 0, count: (s.idxHeads + 1) * s.idxDim) : []
+        var idxQBuf = hasIdx ? [Float](repeating: 0, count: s.idxHeads * s.idxDim) : []
+        var idxMeanK = hasIdx ? [Float](repeating: 0, count: s.idxDim) : []
 
         var routerLogits = [Float](repeating: 0, count: s.experts)
         var expertIds = [Int32](repeating: 0, count: s.topK)
@@ -408,7 +535,10 @@ public final class HybridModel: @unchecked Sendable {
                 matvec(ly.q!, mixBuf, into: &qgBuf)
                 matvec(ly.kv!, mixBuf, into: &kvBuf)
                 let kvStride = s.kvHeads * D
+                let kvScaleStride = kvStride >> 5
+                let dScales = D >> 5
                 let kcOff = pos * kvStride
+                let ksOff = pos * kvScaleStride
                 for hh in 0..<s.heads {
                     qgBuf.withUnsafeBufferPointer { qgp in
                         qBuf.withUnsafeMutableBufferPointer { qp in
@@ -418,63 +548,185 @@ public final class HybridModel: @unchecked Sendable {
                         }
                     }
                 }
+                var kTmp = [Float](repeating: 0, count: D)
                 for kh in 0..<s.kvHeads {
                     kvBuf.withUnsafeBufferPointer { kvp in
-                        kCache[i].withUnsafeMutableBufferPointer { kp in
-                            let dst = kp.baseAddress! + kcOff + kh * D
-                            ant_llm_rms_norm(kvp.baseAddress! + kh * D, ly.kNorm!, 0, full.eps, Int32(D), dst)
-                            ant_llm_rope_apply(dst, Int32(D), Int32(s.ropeDims), full.invFreq, Int32(pos))
+                        kTmp.withUnsafeMutableBufferPointer { kt in
+                            ant_llm_rms_norm(kvp.baseAddress! + kh * D, ly.kNorm!, 0, full.eps, Int32(D), kt.baseAddress!)
+                            ant_llm_rope_apply(kt.baseAddress!, Int32(D), Int32(s.ropeDims), full.invFreq, Int32(pos))
+                            kCacheQ[i].withUnsafeMutableBufferPointer { kqp in
+                                kCacheS[i].withUnsafeMutableBufferPointer { ksp in
+                                    ant_llm_q8_quantize(kt.baseAddress!, Int32(D),
+                                                        kqp.baseAddress! + kcOff + kh * D,
+                                                        ksp.baseAddress! + ksOff + kh * dScales)
+                                }
+                            }
                         }
-                        vCache[i].withUnsafeMutableBufferPointer { vp in
-                            let src = kvp.baseAddress! + (s.kvHeads + kh) * D
-                            let dst = vp.baseAddress! + kcOff + kh * D
-                            for d in 0..<D { dst[d] = src[d] }
+                        vCacheQ[i].withUnsafeMutableBufferPointer { vqp in
+                            vCacheS[i].withUnsafeMutableBufferPointer { vsp in
+                                ant_llm_q8_quantize(kvp.baseAddress! + (s.kvHeads + kh) * D, Int32(D),
+                                                    vqp.baseAddress! + kcOff + kh * D,
+                                                    vsp.baseAddress! + ksOff + kh * dScales)
+                            }
                         }
                     }
                 }
                 let scale = 1.0 / sqrtf(Float(D))
                 let seqLen = pos + 1
-                qBuf.withUnsafeBufferPointer { qp in
-                    kCache[i].withUnsafeBufferPointer { kp in
-                        vCache[i].withUnsafeBufferPointer { vp in
-                            qgBuf.withUnsafeBufferPointer { qgp in
-                                attOut.withUnsafeMutableBufferPointer { aop in
-                                    let qPtr = qp.baseAddress!
-                                    let kPtr = kp.baseAddress!
-                                    let vPtr = vp.baseAddress!
-                                    let qgPtr = qgp.baseAddress!
-                                    let aPtr = aop.baseAddress!
-                                    let doHead: (Int, Int) -> Void = { ha, hb in
-                                        var locScores = [Float](repeating: 0, count: seqLen)
-                                        for hh in ha..<hb {
-                                            let kh = hh / gqa
-                                            let qOff = hh * D
-                                            var mx = -Float.infinity
-                                            for p in 0..<seqLen {
-                                                let kOff = p * kvStride + kh * D
-                                                var dot: Float = 0
-                                                for d in 0..<D { dot = fmaf(qPtr[qOff + d], kPtr[kOff + d], dot) }
-                                                let sc = dot * scale
-                                                locScores[p] = sc
-                                                if sc > mx { mx = sc }
+                var sparsePositions: [Int]? = nil
+                if let idxQK = ly.idxQK, let idxQNorm = ly.idxQNorm, let idxKNorm = ly.idxKNorm {
+                    let iH = s.idxHeads, iD = s.idxDim, G = s.idxGroup, budgetG = s.idxBudget / G
+                    let iScales = iD >> 5
+                    matvec(idxQK, mixBuf, into: &idxQKBuf)
+                    let slotOff = (pos % G) * iD
+                    let ikOff = iH * iD
+                    for d in 0..<iD {
+                        idxTailK[i][slotOff + d] = idxQKBuf[ikOff + d]
+                    }
+                    if seqLen % G == 0 {
+                        let g = pos / G
+                        let invG = 1.0 / Float(G)
+                        for d in 0..<iD {
+                            var sum: Float = 0
+                            for j in 0..<G { sum += idxTailK[i][j * iD + d] }
+                            idxMeanK[d] = sum * invG
+                        }
+                        var idxKTmp = [Float](repeating: 0, count: iD)
+                        idxMeanK.withUnsafeBufferPointer { mp in
+                            idxKTmp.withUnsafeMutableBufferPointer { kt in
+                                ant_llm_rms_norm(mp.baseAddress!, idxKNorm, 0, full.eps, Int32(iD), kt.baseAddress!)
+                                ant_llm_rope_apply(kt.baseAddress!, Int32(iD), Int32(s.ropeDims), full.invFreq, Int32(g * G))
+                                idxKCacheQ[i].withUnsafeMutableBufferPointer { kqp in
+                                    idxKCacheS[i].withUnsafeMutableBufferPointer { ksp in
+                                        ant_llm_q8_quantize(kt.baseAddress!, Int32(iD),
+                                                            kqp.baseAddress! + g * iD,
+                                                            ksp.baseAddress! + g * iScales)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let complete = seqLen / G
+                    if complete > budgetG {
+                        idxQKBuf.withUnsafeBufferPointer { qkp in
+                            idxQBuf.withUnsafeMutableBufferPointer { iqp in
+                                for ih in 0..<iH {
+                                    let dst = iqp.baseAddress! + ih * iD
+                                    ant_llm_rms_norm(qkp.baseAddress! + ih * iD, idxQNorm, 0, full.eps, Int32(iD), dst)
+                                    ant_llm_rope_apply(dst, Int32(iD), Int32(s.ropeDims), full.invFreq, Int32(pos))
+                                }
+                            }
+                        }
+                        let idxScale = 1.0 / sqrtf(Float(iD))
+                        if groupScoresScratch.count < complete {
+                            groupScoresScratch = [Float](repeating: 0, count: max(complete, groupScoresScratch.count * 2))
+                        }
+                        idxQBuf.withUnsafeBufferPointer { iqp in
+                            idxKCacheQ[i].withUnsafeBufferPointer { kqp in
+                                idxKCacheS[i].withUnsafeBufferPointer { ksp in
+                                    groupScoresScratch.withUnsafeMutableBufferPointer { sp in
+                                        let qBase = iqp.baseAddress!
+                                        let kqBase = kqp.baseAddress!
+                                        let ksBase = ksp.baseAddress!
+                                        let sBase = sp.baseAddress!
+                                        if threads > 1 && complete >= 256 {
+                                            let slices = (complete + 63) / 64
+                                            pool.parallelFor(slices) { a, b in
+                                                let g0 = a * 64
+                                                let g1 = min(complete, b * 64)
+                                                if g0 < g1 {
+                                                    ant_llm_idx_score_range_q8(qBase, kqBase, ksBase, sBase, Int32(g0), Int32(g1),
+                                                                               Int32(iH), Int32(iD), idxScale)
+                                                }
                                             }
-                                            var sum: Float = 0
-                                            for p in 0..<seqLen { let e = expf(locScores[p] - mx); locScores[p] = e; sum += e }
-                                            let inv = 1.0 / sum
-                                            for d in 0..<D { aPtr[qOff + d] = 0 }
-                                            for p in 0..<seqLen {
-                                                let w = locScores[p] * inv
-                                                let vOff = p * kvStride + kh * D
-                                                for d in 0..<D { aPtr[qOff + d] = fmaf(w, vPtr[vOff + d], aPtr[qOff + d]) }
-                                            }
-                                            let gOff = hh * 2 * D + D
-                                            for d in 0..<D { aPtr[qOff + d] *= Self.sigmoid(qgPtr[gOff + d]) }
+                                        } else {
+                                            ant_llm_idx_score_range_q8(qBase, kqBase, ksBase, sBase, 0, Int32(complete),
+                                                                       Int32(iH), Int32(iD), idxScale)
                                         }
                                     }
-                                    if threads > 1 && seqLen >= 16 {
-                                        pool.parallelFor(s.heads, doHead)
-                                    } else {
-                                        doHead(0, s.heads)
+                                }
+                            }
+                        }
+                        let selGroups = groupScoresScratch.withUnsafeBufferPointer {
+                            Self.selectTopKGroups(scores: $0, count: complete, k: budgetG)
+                        }
+                        let tailStart = complete * G
+                        var attPos = [Int]()
+                        attPos.reserveCapacity(budgetG * G + (seqLen - tailStart))
+                        for g in selGroups {
+                            let base = g * G
+                            for j in 0..<G { attPos.append(base + j) }
+                        }
+                        for p in tailStart..<seqLen { attPos.append(p) }
+                        sparsePositions = attPos
+                    }
+                }
+                qBuf.withUnsafeBufferPointer { qp in
+                    kCacheQ[i].withUnsafeBufferPointer { kqp in
+                        kCacheS[i].withUnsafeBufferPointer { ksp in
+                            vCacheQ[i].withUnsafeBufferPointer { vqp in
+                                vCacheS[i].withUnsafeBufferPointer { vsp in
+                                    qgBuf.withUnsafeBufferPointer { qgp in
+                                        attOut.withUnsafeMutableBufferPointer { aop in
+                                            let qPtr = qp.baseAddress!
+                                            let kqPtr = kqp.baseAddress!
+                                            let ksPtr = ksp.baseAddress!
+                                            let vqPtr = vqp.baseAddress!
+                                            let vsPtr = vsp.baseAddress!
+                                            let qgPtr = qgp.baseAddress!
+                                            let aPtr = aop.baseAddress!
+                                            let attCount = sparsePositions?.count ?? seqLen
+                                            let doHead: (Int, Int) -> Void = { ha, hb in
+                                                for hh in ha..<hb {
+                                                    let kh = hh / gqa
+                                                    let qOff = hh * D
+                                                    let outH = aPtr + qOff
+                                                    for d in 0..<D { outH[d] = 0 }
+                                                    var mx = -Float.infinity
+                                                    var lsum: Float = 0
+                                                    if let attPos = sparsePositions {
+                                                        for idx in 0..<attCount {
+                                                            let p = attPos[idx]
+                                                            let kqOff = p * kvStride + kh * D
+                                                            let ksOff = p * kvScaleStride + kh * dScales
+                                                            let sc = ant_llm_q8_dot(qPtr + qOff, kqPtr + kqOff, ksPtr + ksOff, Int32(D)) * scale
+                                                            let mn = max(mx, sc)
+                                                            let corr = mx == -Float.infinity ? 0 : expf(mx - mn)
+                                                            let e = expf(sc - mn)
+                                                            if corr != 1.0 && lsum > 0 {
+                                                                for d in 0..<D { outH[d] *= corr }
+                                                            }
+                                                            ant_llm_q8_axpy(outH, e, vqPtr + kqOff, vsPtr + ksOff, Int32(D))
+                                                            lsum = lsum * corr + e
+                                                            mx = mn
+                                                        }
+                                                    } else {
+                                                        for p in 0..<seqLen {
+                                                            let kqOff = p * kvStride + kh * D
+                                                            let ksOff = p * kvScaleStride + kh * dScales
+                                                            let sc = ant_llm_q8_dot(qPtr + qOff, kqPtr + kqOff, ksPtr + ksOff, Int32(D)) * scale
+                                                            let mn = max(mx, sc)
+                                                            let corr = mx == -Float.infinity ? 0 : expf(mx - mn)
+                                                            let e = expf(sc - mn)
+                                                            if corr != 1.0 && lsum > 0 {
+                                                                for d in 0..<D { outH[d] *= corr }
+                                                            }
+                                                            ant_llm_q8_axpy(outH, e, vqPtr + kqOff, vsPtr + ksOff, Int32(D))
+                                                            lsum = lsum * corr + e
+                                                            mx = mn
+                                                        }
+                                                    }
+                                                    let inv = 1.0 / lsum
+                                                    let gOff = hh * 2 * D + D
+                                                    for d in 0..<D { outH[d] = (outH[d] * inv) * Self.sigmoid(qgPtr[gOff + d]) }
+                                                }
+                                            }
+                                            if threads > 1 && attCount >= 16 {
+                                                pool.parallelFor(s.heads, doHead)
+                                            } else {
+                                                doHead(0, s.heads)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -585,6 +837,7 @@ public final class HybridModel: @unchecked Sendable {
         var stopped = false
 
         let t0 = ant_now()
+        ensureKVCapacity(position + prompt.count)
         var logits: [Float] = []
         try pool.withCaller {
             for (idx, tok) in prompt.enumerated() {

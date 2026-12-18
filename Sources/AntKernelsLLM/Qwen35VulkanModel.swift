@@ -86,10 +86,16 @@ public final class Qwen35VulkanModel: @unchecked Sendable {
         )
     }
 
+    /// A matrix the model's own passes read on the GPU. The MTP head's descriptor, the embedding table included, takes
+    /// `makeMatDesc` unchecked: al_q35_open turns off a head it can't run, and the model decodes a token at a time.
+    private static func gpuMatDesc(_ m: AntLLMMatrix?) throws -> al_q35_mat_desc {
+        try m?.requireVulkanReadable(by: "Qwen3.5")
+        return makeMatDesc(m)
+    }
+
     /// `speculative` nil leaves the choice to the GPU: `Qwen35VulkanAutoSpeculation`.
     public init(path: String, context: Int = 2048, deviceIndex: Int = -1, speculative: Bool? = nil) throws {
         let w = try Qwen35Weights(path: path)
-        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         self.speculative = false
         let s = w.shape
@@ -98,26 +104,26 @@ public final class Qwen35VulkanModel: @unchecked Sendable {
         self.draftVocab = min(s.vocab, 32768)
         self.draftK = s.width <= 2560 ? 2 : 3
 
-        let layerDescs: [al_q35_layer_desc] = w.layers.map { ly in
-            al_q35_layer_desc(
+        let layerDescs: [al_q35_layer_desc] = try w.layers.map { ly in
+            try al_q35_layer_desc(
                 is_full_attn: ly.isFullAttention ? 1 : 0,
                 norm1: ly.norm1,
                 norm2: ly.norm2,
-                qkv: Self.makeMatDesc(ly.qkv),
-                z: Self.makeMatDesc(ly.z),
-                ba: Self.makeMatDesc(ly.ba),
-                out: Self.makeMatDesc(ly.out),
+                qkv: Self.gpuMatDesc(ly.qkv),
+                z: Self.gpuMatDesc(ly.z),
+                ba: Self.gpuMatDesc(ly.ba),
+                out: Self.gpuMatDesc(ly.out),
                 conv: ly.conv,
                 decay: ly.decay,
                 dt_bias: ly.dtBias,
                 gnorm: ly.gnorm,
-                q: Self.makeMatDesc(ly.q),
-                kv: Self.makeMatDesc(ly.kv),
-                o: Self.makeMatDesc(ly.o),
+                q: Self.gpuMatDesc(ly.q),
+                kv: Self.gpuMatDesc(ly.kv),
+                o: Self.gpuMatDesc(ly.o),
                 q_norm: ly.qNorm,
                 k_norm: ly.kNorm,
-                gate_up: Self.makeMatDesc(ly.gateUp),
-                down: Self.makeMatDesc(ly.down)
+                gate_up: Self.gpuMatDesc(ly.gateUp),
+                down: Self.gpuMatDesc(ly.down)
             )
         }
         var mtpDesc: al_q35_mtp_desc? = w.mtp.flatMap { m in
@@ -130,6 +136,8 @@ public final class Qwen35VulkanModel: @unchecked Sendable {
                 gate_up: Self.makeMatDesc(m.layer.gateUp), down: Self.makeMatDesc(m.layer.down),
                 embed: Self.makeMatDesc(w.embed))
         }
+
+        let headDesc = try Self.gpuMatDesc(w.head)
 
         var code: Int32 = 0
         var err = [CChar](repeating: 0, count: 256)
@@ -153,7 +161,7 @@ public final class Qwen35VulkanModel: @unchecked Sendable {
                 eps: w.eps,
                 inv_freq: w.invFreq,
                 final_norm: w.finalNorm,
-                head: Self.makeMatDesc(w.head),
+                head: headDesc,
                 layer_descs: lbp.baseAddress,
                 mtp: mtpPtr
             )

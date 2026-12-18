@@ -23,7 +23,9 @@ public final class DenseVulkanModel: @unchecked Sendable {
 
     public var position: Int { Int(al_dense_position(handle)) }
 
-    private static func makeMatDesc(_ m: AntLLMMatrix) -> al_dense_mat_desc {
+    /// Every matrix here is read on the GPU, the embedding table too when the file has its own.
+    private static func makeMatDesc(_ m: AntLLMMatrix) throws -> al_dense_mat_desc {
+        try m.requireVulkanReadable(by: "dense")
         let codesBytes: Int
         switch m.kind {
         case .nl4, .q4, .q5, .nv4: codesBytes = m.rows * m.cols / 2
@@ -81,14 +83,13 @@ public final class DenseVulkanModel: @unchecked Sendable {
 
     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
         let w = try DenseLLMWeights(path: path)
-        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         let s = w.shape
         let ctx = min(max(1, context), s.maxPositions)
         self.maxContext = ctx
 
-        let layerDescs: [al_dense_layer_desc] = w.layers.map { ly in
-            al_dense_layer_desc(
+        let layerDescs: [al_dense_layer_desc] = try w.layers.map { ly in
+            try al_dense_layer_desc(
                 in_norm: ly.inNorm,
                 ff_norm: ly.ffNorm,
                 qkv: Self.makeMatDesc(ly.qkv),
@@ -97,6 +98,8 @@ public final class DenseVulkanModel: @unchecked Sendable {
                 down: Self.makeMatDesc(ly.down)
             )
         }
+
+        let headDesc = try Self.makeMatDesc(w.head), embedDesc = try Self.makeMatDesc(w.embed)
 
         var code: Int32 = 0
         var err = [CChar](repeating: 0, count: 256)
@@ -118,8 +121,8 @@ public final class DenseVulkanModel: @unchecked Sendable {
                 attn_scale_floor: w.attnScaleFloor,
                 inv_freq: w.invFreq,
                 final_norm: w.finalNorm,
-                head: Self.makeMatDesc(w.head),
-                embed: Self.makeMatDesc(w.embed),
+                head: headDesc,
+                embed: embedDesc,
                 layer_descs: lbp.baseAddress
             )
             return al_dense_open(Int32(deviceIndex), &desc, &code, &err, Int32(err.count))

@@ -313,8 +313,11 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
     private var lastLogits: [Float] = []
 
     public var position: Int { Int(al_dg_position(handle)) }
+    public var kvCapacity: Int { Int(al_dg_kv_capacity(handle)) }
 
-    private static func makeMatDesc(_ m: AntLLMMatrix) -> al_dg_mat_desc {
+    /// al_dg_open takes every matrix here, the experts too.
+    private static func makeMatDesc(_ m: AntLLMMatrix) throws -> al_dg_mat_desc {
+        try m.requireVulkanReadable(by: "DiffusionGemma")
         let codesBytes: Int
         switch m.kind {
         case .nl4, .q4, .q5, .nv4: codesBytes = m.rows * m.cols / 2
@@ -350,14 +353,13 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
 
     public init(path: String, context maxCtx: Int = 2048, deviceIndex: Int = -1, threads: Int = 0) throws {
         let w = try DiffusionGemmaWeights(path: path)
-        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         let s = w.shape
         let clampedCtx = min(max(max(128, s.canvasLength * 2), maxCtx), s.maxPositions)
         self.maxContext = clampedCtx
 
-        let layerDescs: [al_dg_layer_desc] = w.layers.map { ly in
-            al_dg_layer_desc(
+        let layerDescs: [al_dg_layer_desc] = try w.layers.map { ly in
+            try al_dg_layer_desc(
                 is_global: ly.isGlobal ? 1 : 0,
                 head_dim: Int32(ly.headDim),
                 kv_heads: Int32(ly.kvHeads),
@@ -383,6 +385,8 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
             )
         }
 
+        let headDesc = try Self.makeMatDesc(w.head)
+        let scGateUpDesc = try Self.makeMatDesc(w.scGateUp), scDownDesc = try Self.makeMatDesc(w.scDown)
         let helper = DiffusionGemmaVulkanCPUHelper(weights: w, threads: threads)
         var code: Int32 = 0
         var err = [CChar](repeating: 0, count: 256)
@@ -410,9 +414,9 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
                 inv_global: w.invGlobal,
                 final_norm: w.finalNorm,
                 sc_pre_norm: w.scPreNorm,
-                head: Self.makeMatDesc(w.head),
-                sc_gate_up: Self.makeMatDesc(w.scGateUp),
-                sc_down: Self.makeMatDesc(w.scDown),
+                head: headDesc,
+                sc_gate_up: scGateUpDesc,
+                sc_down: scDownDesc,
                 layer_descs: lbp.baseAddress,
                 cpu_moe_cb: dgCPUMoECallback,
                 cpu_moe_ctx: Unmanaged.passUnretained(helper).toOpaque()
@@ -444,6 +448,30 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
 
     public func reset() {
         al_dg_reset(handle)
+    }
+
+    package func resetKVCapacityForTesting(_ cap: Int) throws {
+        guard position == 0 else {
+            throw AntKernelsError.format("cannot set test KV capacity when position != 0")
+        }
+        let st = al_dg_set_kv_capacity_for_testing(handle, Int32(cap))
+        guard st == AG_OK else {
+            let detail = String(cString: al_dg_last_error(handle))
+            let suffix = detail.isEmpty ? "" : ": \(detail)"
+            throw AntKernelsError.format("DiffusionGemma Vulkan resetKVCapacityForTesting(\(cap)) failed (\(st))\(suffix)")
+        }
+    }
+
+    public func rewind(to newPosition: Int) throws {
+        var err = [CChar](repeating: 0, count: 256)
+        let st = al_dg_rewind(handle, Int32(newPosition), &err, Int32(err.count))
+        guard st == AG_OK else {
+            let msg = err.withUnsafeBufferPointer { buf -> String in
+                let len = buf.firstIndex(of: 0) ?? buf.count
+                return String(decoding: buf.prefix(len).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            }
+            throw AntKernelsError.format(msg.isEmpty ? "DiffusionGemma Vulkan rewind(\(newPosition)) failed (\(st))" : msg)
+        }
     }
 
     private func fillEmbeddings(_ tokens: ArraySlice<Int>) throws {
@@ -487,7 +515,9 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
                 al_dg_encode(handle, ep.baseAddress!, Int32(T))
             }
             guard st == AG_OK else {
-                throw AntKernelsError.format("DiffusionGemma Vulkan encode failed (\(st))")
+                let detail = String(cString: al_dg_last_error(handle))
+                let suffix = detail.isEmpty ? "" : ": \(detail)"
+                throw AntKernelsError.format("DiffusionGemma Vulkan encode failed (\(st))\(suffix)")
             }
             idx = end
         }
@@ -547,7 +577,9 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
                 }
             }
             guard st == AG_OK else {
-                throw AntKernelsError.format("DiffusionGemma Vulkan denoiseStep (hostHead) failed (\(st))")
+                let detail = String(cString: al_dg_last_error(handle))
+                let suffix = detail.isEmpty ? "" : ": \(detail)"
+                throw AntKernelsError.format("DiffusionGemma Vulkan denoiseStep (hostHead) failed (\(st))\(suffix)")
             }
             return cpuHelper.computeHeadAndSample(
                 hn: hostHnBuf, T: T, temperature: temperature, rngSeed: rngSeed,
@@ -593,7 +625,9 @@ public final class DiffusionGemmaVulkanModel: @unchecked Sendable {
             }
         }
         guard st == AG_OK else {
-            throw AntKernelsError.format("DiffusionGemma Vulkan denoiseStep failed (\(st))")
+            let detail = String(cString: al_dg_last_error(handle))
+            let suffix = detail.isEmpty ? "" : ": \(detail)"
+            throw AntKernelsError.format("DiffusionGemma Vulkan denoiseStep failed (\(st))\(suffix)")
         }
         return (argmax32.map(Int.init), sampled32.map(Int.init), entropies)
     }

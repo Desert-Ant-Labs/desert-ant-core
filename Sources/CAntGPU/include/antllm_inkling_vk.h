@@ -125,6 +125,9 @@ al_ink *al_ink_open(int device_index, const al_ink_desc *desc, int *code, char *
 void al_ink_close(al_ink *g);
 void al_ink_reset(al_ink *g);
 int al_ink_position(const al_ink *g);
+int al_ink_kv_capacity(const al_ink *g);
+int al_ink_set_kv_capacity_for_testing(al_ink *g, int cap);
+const char *al_ink_last_error(const al_ink *g);
 const char *al_ink_device_name(const al_ink *g);
 int al_ink_host_unembed(const al_ink *g);
 int al_ink_cpu_moe_layers(const al_ink *g);

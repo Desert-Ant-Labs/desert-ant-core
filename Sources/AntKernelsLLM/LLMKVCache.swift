@@ -8,6 +8,8 @@ public enum AntLLMKVDefaults {
     #endif
 
     public static let resetShrinkThreshold: Int = 16_384
+    public static let linearGrowthThreshold: Int = 65_536
+    public static let linearGrowthStep: Int = 32_768
 
     package static func initialCapacity(for maxContext: Int) -> Int {
         min(max(1, maxContext), defaultInitialCapacity)
@@ -17,7 +19,11 @@ public enum AntLLMKVDefaults {
         let clampedNeeded = min(maxContext, max(1, needed))
         var cap = max(1, current)
         while cap < clampedNeeded && cap < maxContext {
-            cap = min(maxContext, cap * 2)
+            if cap < linearGrowthThreshold {
+                cap = min(maxContext, cap * 2)
+            } else {
+                cap = min(maxContext, cap + linearGrowthStep)
+            }
         }
         return min(maxContext, max(cap, clampedNeeded))
     }
