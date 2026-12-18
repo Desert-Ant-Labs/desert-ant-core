@@ -215,6 +215,10 @@ enum GPUTestHooks {
     /// The windows a CUDA call gathered from recordings transcribed at the same time may carry (VOZ_CUDA_TEST_POOL_BATCH),
     /// in place of the entry's poolBatch, to measure gathering on a GPU whose default keeps one recording's batch.
     nonisolated(unsafe) static var poolBatch: Int? = env("VOZ_CUDA_TEST_POOL_BATCH").flatMap(Int.init)
+    /// The most encoder rows a gathered CUDA call carries (VOZ_CUDA_TEST_POOL_ROWS), in place of the entry's poolRows.
+    nonisolated(unsafe) static var poolRows: Int? = env("VOZ_CUDA_TEST_POOL_ROWS").flatMap(Int.init)
+    /// The CUDA streams (VOZ_CUDA_TEST_STREAMS), in place of the entry's layout.
+    nonisolated(unsafe) static var cudaStreams: Int? = env("VOZ_CUDA_TEST_STREAMS").flatMap(Int.init)
     /// More akc_options.flags for the CUDA open (VOZ_CUDA_TEST_FLAGS, a number: 16 AKC_NO_PACK, 32 AKC_FF_DOWN_TMA), for A/B runs.
     nonisolated(unsafe) static var cudaFlags: Int32 = env("VOZ_CUDA_TEST_FLAGS").flatMap(Int32.init) ?? 0
     /// Numerics in place of the CUDA entry's (VOZ_CUDA_TEST_NUMERICS: lin=q+lut, lin=q or lin=h), to compare with builds
