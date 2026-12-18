@@ -53,10 +53,18 @@ export function docsPath(model) {
 
 /// The tables every surface publishes: what you can install, then what is
 /// coming. Rows follow the manifest's A-Z order. One marked block holds both,
-/// so a surface adopting this needs no extra markers.
-export function renderTable(models, org) {
+/// so a surface adopting this needs no extra markers. The Hugging Face org card
+/// asks for `{ hub: true }`: its readers are already on the Hub, so each name
+/// links the model's page on the website and Docs links its docs there.
+export function renderTable(models, org, { hub = false } = {}) {
   const shipping = models.filter(ships);
   const preview = models.filter((m) => !ships(m));
+  if (hub) {
+    const page = (m) => `${org.site}/models/${entrySlug(m)}/`;
+    const main = hubRows(shipping, (m) => m.summary, page, (m) => `${org.site}/docs/${entrySlug(m)}/`);
+    // A model no SDK ships has no docs page yet.
+    return preview.length ? withPreview(main, hubRows(preview, (m) => m.summary, page)) : main.join("\n");
+  }
 
   const main = [
     "| Model | What it does | Platform | Docs |",
@@ -76,21 +84,69 @@ export function renderTable(models, org) {
     "| --- | --- | --- |",
     ...preview.map((m) => `| **${m.name}** | ${m.summary} | [Model](${m.weights.url}) |`),
   ];
+  return withPreview(main, rest);
+}
+
+const CLOSED_BETA = [
+  "### In closed beta",
+  "",
+  "Weights exist and the models work, but no SDK ships them yet, so there is",
+  "nothing to install today. Ask us if you want early access.",
+];
+
+function withPreview(main, rest) {
+  return [...main, "", ...CLOSED_BETA, "", ...rest].join("\n");
+}
+
+function hubRows(models, describe, page, docs) {
+  if (!docs) {
+    return ["| Model | What it does |", "| --- | --- |", ...models.map((m) => `| [**${m.name}**](${page(m)}) | ${describe(m)} |`)];
+  }
   return [
-    ...main,
-    "",
-    "### In closed beta",
-    "",
-    "Weights exist and the models work, but no SDK ships them yet, so there is",
-    "nothing to install today. Ask us if you want early access.",
-    "",
-    ...rest,
-  ].join("\n");
+    "| Model | What it does | Docs |",
+    "| --- | --- | --- |",
+    ...models.map((m) => `| [**${m.name}**](${page(m)}) | ${describe(m)} | [Docs](${docs(m)}) |`),
+  ];
+}
+
+export const LLM_MARKERS = { start: "<!-- llms:start -->", end: "<!-- llms:end -->" };
+
+/// The open-weight LLMs a reader can install, for the Hugging Face org card.
+/// Internal ones stay off it, like their cards. The website has no page per
+/// LLM: a name links the Ant Kernels page, which carries their speeds, and Docs
+/// the LLM guide, or the diffusion guide for a block-diffusion model.
+export function renderLlmTable(llms, org) {
+  return hubRows(
+    llms.filter((m) => ships(m) && m.visibility !== "internal"),
+    (m) => m.tagline,
+    () => `${org.site}/kernels`,
+    (m) => `${org.site}/docs/${m.family === "diffusionGemma" ? "diffusion" : "llm"}/`
+  ).join("\n");
+}
+
+/// The Hugging Face org card is docs/hub/org-card.md with both tables filled
+/// in. The whole card comes from this repo, so its prose is reviewed here and
+/// an edit made on the Hub is replaced by the next publish.
+export const ORG_CARD = "docs/hub/org-card.md";
+
+export function renderOrgCard(data, template) {
+  const specialists = replaceMarked(template, renderTable(data.models, data.org, { hub: true }));
+  return replaceMarked(specialists, renderLlmTable(data.llms ?? [], data.org), LLM_MARKERS);
 }
 
 /// The keys of a card's front matter that come from the manifest. A sidecar
 /// may not set them, so the Hub's search index cannot drift from the registry.
-export const OWNED_FRONT_MATTER = ["license", "license_name", "license_link", "language", "tags", "pipeline_tag", "library_name", "base_model"];
+export const OWNED_FRONT_MATTER = [
+  "license",
+  "license_name",
+  "license_link",
+  "language",
+  "tags",
+  "pipeline_tag",
+  "library_name",
+  "base_model",
+  "base_model_relation",
+];
 
 /// Front matter is the Hub's search index, not prose. Every owned key is the
 /// manifest's; the rest (model-index, base_model for non-converted models) comes
@@ -99,16 +155,23 @@ export function hubFrontMatter(model, license, sidecar = "") {
   const owned = {};
   if (model.origin === "converted" && model.weights.license === "Apache-2.0") {
     owned.license = "apache-2.0";
-    if (model.upstream?.model) owned.base_model = model.upstream.model;
+    if (model.upstream?.model) {
+      owned.base_model = model.upstream.model;
+      // Converted weights are the upstream model quantized, never trained
+      // further. Without the relation the Hub guesses "finetune" and lists the
+      // repo among the upstream's fine-tunes instead of its quantizations.
+      owned.base_model_relation = "quantized";
+    }
   } else {
     owned.license = "other";
     owned.license_name = model.weights.license;
     owned.license_link = license.url;
   }
   // A model with no languages gets no `language` key at all: a denoiser must
-  // not claim `en`.
+  // not claim `en`. An external LLM states only what its upstream card states,
+  // in `hub.language`: we never evaluated its coverage per language.
   const codes = model.languages?.codes;
-  owned.language = codes ?? (model.languages ? ["multilingual"] : undefined);
+  owned.language = model.hub.language ?? codes ?? (model.languages ? ["multilingual"] : undefined);
   owned.tags = model.hub.tags;
   if (model.hub.pipelineTag) owned.pipeline_tag = model.hub.pipelineTag;
   if (model.hub.libraryName) owned.library_name = model.hub.libraryName;

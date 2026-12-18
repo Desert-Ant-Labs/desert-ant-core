@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Publish the model pages as Hub cards, and the org card's model table"
+#MISE description="Publish the model pages as Hub cards, and the org card"
 #MISE dir="{{config_root}}"
 #MISE tools={node="22"}
 #USAGE flag "--dry-run" help="Print what would change and upload nothing"
@@ -22,8 +22,8 @@ export DAL_DRY_RUN="${usage_dry_run:-false}"
 export DAL_INCLUDE_INTERNAL_PRIVATE="${usage_include_internal_private:-false}"
 
 node --input-type=module <<'NODE'
-import { mkdirSync, writeFileSync } from "node:fs";
-import { manifest, allEntries, entrySlug, ships, renderHubFiles, renderTable, replaceBlock, MARKERS } from "./Tools/manifest-docs.mjs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { manifest, allEntries, entrySlug, ships, renderHubFiles, renderOrgCard, ORG_CARD } from "./Tools/manifest-docs.mjs";
 
 const dryRun = process.env.DAL_DRY_RUN === "true";
 const includeInternalPrivate = process.env.DAL_INCLUDE_INTERNAL_PRIVATE === "true";
@@ -151,7 +151,7 @@ if (!dryRun) {
 }
 
 const data = manifest();
-const { models, org } = data;
+const { org } = data;
 const entries = allEntries(data);
 const commit = process.env.GITHUB_SHA ? `${org.github}/desert-ant-core/commit/${process.env.GITHUB_SHA}` : "";
 const failures = [];
@@ -227,19 +227,19 @@ for (const model of entries) {
   }
 }
 
-// The org card is a Space repo whose prose is hand-written; only the table is
-// ours, and the markers go in on the first sync. Skipped in --include-internal-private mode.
+// The org card is a Space repo's README, rendered whole from docs/hub/org-card.md
+// with both model tables filled in, so whatever is live is replaced. Skipped in
+// --include-internal-private mode.
 if (!includeInternalPrivate) {
   const orgRepo = `${org.hub.split("/").pop()}/README`;
   const currentOrg = await readCard("space", orgRepo);
-  const marked = currentOrg.includes(MARKERS.start)
-    ? currentOrg
-    : currentOrg.replace(/^\| Model \|[\s\S]*?(?=\n\n)/m, `${MARKERS.start}\n${MARKERS.end}`);
-  const nextOrg = replaceBlock(marked, renderTable(models, org));
+  const nextOrg = renderOrgCard(data, readFileSync(ORG_CARD, "utf8"));
+  writeFileSync(".build/hub/org-card.md", nextOrg);
+  writeFileSync(".build/hub/org-card.live.md", currentOrg);
   if (nextOrg !== currentOrg) {
     console.log(`  org card: ${currentOrg.length} -> ${nextOrg.length} bytes`);
     try {
-      if (!dryRun) await writeCard("space", orgRepo, { "README.md": nextOrg }, "Sync model table from manifest.json", commit);
+      if (!dryRun) await writeCard("space", orgRepo, { "README.md": nextOrg }, `Card from ${ORG_CARD}`, commit);
       changed++;
     } catch (error) {
       console.error(`    ${error.message}`);
