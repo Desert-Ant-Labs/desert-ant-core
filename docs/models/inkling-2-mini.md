@@ -9,11 +9,13 @@ Converted .antk weights for Thinking Machines Lab's Inkling-2-Mini, packaged for
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux |
 | **Upstream** | [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Apache-2.0) |
-| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/inkling-2-mini/tree/v0.2.1) |
+| **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/inkling-2-mini/tree/v0.2.2) |
 | **Status** | Beta |
 <!-- model:end -->
 
-This repository holds converted `.antk` weights for [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) to run natively on Apple Silicon, NVIDIA CUDA, Vulkan, and CPU through the Desert Ant SDK. Inkling-2-Mini is an external open-weight model from Thinking Machines Lab and is not trained by Desert Ant Labs.
+Run Inkling-2-Mini on device with the Desert Ant SDK: on Apple silicon Macs with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, and on the CPU. Inkling-2-Mini is an open-weight model from Thinking Machines Lab, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+
+Speeds and memory on each device: <https://desertant.com/kernels>
 
 Use Inkling-2-Mini for coding, math, and technical reasoning on desktops and laptops with 24GB or more of memory (or 16GB+ for the Silver edition).
 
@@ -23,7 +25,7 @@ Use Inkling-2-Mini for coding, math, and technical reasoning on desktops and lap
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `LLM` product to your target.
@@ -62,24 +64,11 @@ This repository provides two quantized editions plus the upstream tokenizer. `LL
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/inkling-2-mini-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit routed MoE up on layers 0-19, 3-bit down and layers 20-23, embedded DSpark MTP) | 10.67GB | `c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b` |
-| `ant/inkling2-mini-nv4-nl4.antk` | Standard 4-bit (NVFP4 and NL4, embedded DSpark MTP) | 17.78GB | `17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9` |
+| `ant/inkling-2-mini-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit routed MoE up on layers 0-19, 3-bit down and layers 20-23, embedded DSpark MTP) | 10.67GB | `1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b` |
+| `ant/inkling2-mini-nv4-nl4.antk` | Standard 4-bit (NVFP4 and NL4, embedded DSpark MTP) | 17.78GB | `d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f` |
 | `tokenizer.json` | Upstream tokenizer | 26.2MB | `7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6` |
 
-Both files pin v0.2.1.
-
-## Performance (Desert Ant SDK 7.0)
-
-Single-stream decode speeds (`B=1`) measured on Desert Ant Silver (2-bit and 3-bit routed MoE experts) unless noted, with plain and speculative decoding shown separately:
-
-| Device (backend) | Plain (tok/s) | Speculative (tok/s) | Speculative head | Memory footprint |
-| --- | ---: | ---: | --- | --- |
-| NVIDIA RTX 5090 (CUDA) | 304.7 | 370.4 | DSpark MTP (3-prompt mean) | 10.67GB weights (Standard NL4: 266.8 tok/s plain, 18.74GB VRAM) |
-| Apple M6 (Metal) | 51.2 | 72.4 | DSpark MTP | 10.67GB mmap, 578MB dirty RAM |
-| Apple M3 Ultra (Metal) | 100.0 | 138.7 | DSpark MTP | 10.67GB mmap, 827MB dirty RAM |
-| AMD Radeon 780M (Vulkan) | 23.9 | 29.8 | DSpark MTP | 10.67GB mmap |
-
-100% greedy token-for-token parity between speculative and non-speculative decoding on the same .antk file (1024/1024 desktop, 512/512 iPhone). 4-prompt 3-run clean medians on idle hardware.
+Both files pin v0.2.2.
 
 ## Limitations
 

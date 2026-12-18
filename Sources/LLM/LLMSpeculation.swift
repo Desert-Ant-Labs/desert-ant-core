@@ -1,5 +1,11 @@
 #if canImport(AntKernels)
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 #if os(Windows)
 import WinSDK
 #endif

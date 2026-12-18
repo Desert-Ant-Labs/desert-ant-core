@@ -3,7 +3,13 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public struct LLMMessage: Sendable, Equatable {
     public enum Role: String, Sendable, Equatable {
@@ -485,6 +491,111 @@ public enum LLMThinkingParser {
             joinedAnswer = joinedAnswer.replacingOccurrences(of: token, with: "")
         }
         return LLMThinkingOutput(thought: joinedThought, answer: joinedAnswer)
+    }
+}
+
+/// Turns a chat reply's tokens into the text `respond` and `stream` hand back, one token at a time.
+///
+/// Inkling marks its channels with special tokens: `<|content_thinking|>` reasoning `<|end_message|>`, then
+/// `<|message_model|><|content_text|>` answer `<|end_message|>`. It reasons even at effort 0, so decoding without
+/// special tokens glues the reasoning to the front of the answer. For Inkling with thinking off the caller gets the
+/// answer only, and the reasoning is kept for `LLMSession.lastThought`. With thinking on, the reasoning stays inline
+/// as `<|content_thinking|>...<|end_message|>`, which `LLMThinkingParser.split` separates, as for the other families.
+/// Any other format decodes as it always has.
+struct LLMReplyDecoder {
+    static let thinkingOpen = "<|content_thinking|>"
+    static let thinkingClose = "<|end_message|>"
+
+    private let channels: (thinking: Int, end: Int, model: Int, text: Int)?
+    private let inlineThought: Bool
+    private var answerDecoder: LLMTokenizer.StreamDecoder
+    private var thoughtDecoder: LLMTokenizer.StreamDecoder
+    private var inThought = false
+    private var thoughts: [String] = []
+    private var currentThought = ""
+    /// Everything `push` and `finish` returned so far.
+    private(set) var text = ""
+    /// What a conversation's history keeps: Inkling's answer channel alone, or the whole text for other formats.
+    private(set) var answer = ""
+
+    init(tokenizer: LLMTokenizer, format: LLMChatFormat, thinking: Bool?) {
+        if format == .inkling,
+           let thinking = tokenizer.tokenID(for: Self.thinkingOpen),
+           let end = tokenizer.tokenID(for: Self.thinkingClose),
+           let model = tokenizer.tokenID(for: "<|message_model|>"),
+           let text = tokenizer.tokenID(for: "<|content_text|>") {
+            channels = (thinking, end, model, text)
+        } else {
+            channels = nil
+        }
+        inlineThought = thinking != false
+        answerDecoder = tokenizer.makeStreamDecoder()
+        thoughtDecoder = tokenizer.makeStreamDecoder()
+    }
+
+    /// The reasoning so far, blocks joined by a blank line, or `nil` when there is none.
+    var thought: String? {
+        guard channels != nil else { return LLMThinkingParser.split(text).thought }
+        let blocks = (thoughts + (inThought ? [currentThought] : []))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return blocks.isEmpty ? nil : blocks.joined(separator: "\n\n")
+    }
+
+    /// The text to show for one more reply token.
+    mutating func push(_ id: Int) -> String {
+        let piece = route(id)
+        text += piece
+        return piece
+    }
+
+    /// Any text the decoder still holds once the reply has ended.
+    mutating func finish() -> String {
+        var piece = ""
+        if inThought {
+            let tail = thoughtDecoder.flush()
+            currentThought += tail
+            if inlineThought { piece = tail }
+        } else {
+            piece = answerDecoder.flush()
+            answer += piece
+        }
+        text += piece
+        return piece
+    }
+
+    private mutating func route(_ id: Int) -> String {
+        guard let ch = channels else {
+            let piece = answerDecoder.push(id)
+            answer += piece
+            return piece
+        }
+        switch id {
+        case ch.thinking:
+            guard !inThought else { return "" }
+            let tail = answerDecoder.flush()
+            answer += tail
+            inThought = true
+            return tail + (inlineThought ? Self.thinkingOpen : "")
+        case ch.end:
+            guard inThought else { return "" }
+            let tail = thoughtDecoder.flush()
+            thoughts.append(currentThought + tail)
+            currentThought = ""
+            inThought = false
+            return inlineThought ? tail + Self.thinkingClose : ""
+        case ch.model, ch.text:
+            return ""
+        default:
+            if inThought {
+                let piece = thoughtDecoder.push(id)
+                currentThought += piece
+                return inlineThought ? piece : ""
+            }
+            let piece = answerDecoder.push(id)
+            answer += piece
+            return piece
+        }
     }
 }
 #endif

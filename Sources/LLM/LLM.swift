@@ -3,8 +3,16 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ModelStore
+import PlatformSupport
+import Usage
 #if canImport(Metal)
 import Metal
 #endif
@@ -52,7 +60,14 @@ public struct LLMDownloadProgress: Sendable, Equatable {
 }
 
 public struct LLMOptions: Sendable, Equatable {
-    public var maxTokens: Int
+    /// The most tokens a call generates, 256 unless set. Left unset, `respond` and `stream` on Inkling-2-Mini allow
+    /// `inklingMaxTokens`, or what the context has left if that is less: Inkling reasons before it answers even with
+    /// thinking off, and 256 tokens cut off most of its replies before the answer.
+    public var maxTokens: Int {
+        didSet { maxTokensIsSet = true }
+    }
+    /// Whether the caller chose `maxTokens`.
+    private(set) var maxTokensIsSet: Bool
     public var sampling: Sampling
     public var stopTokens: Set<Int>?
     public var diffusion: LLMDiffusionOptions?
@@ -66,15 +81,19 @@ public struct LLMOptions: Sendable, Equatable {
 
     public static let `default` = LLMOptions()
 
+    /// The token limit an Inkling-2-Mini reply gets from `respond` and `stream` when `maxTokens` is left unset.
+    public static let inklingMaxTokens = 4096
+
     public init(
-        maxTokens: Int = 256,
+        maxTokens: Int? = nil,
         sampling: Sampling = .greedy,
         stopTokens: Set<Int>? = nil,
         diffusion: LLMDiffusionOptions? = nil,
         thinking: Bool? = nil,
         speculative: Bool = true
     ) {
-        self.maxTokens = maxTokens
+        self.maxTokens = maxTokens ?? 256
+        self.maxTokensIsSet = maxTokens != nil
         self.sampling = sampling
         self.stopTokens = stopTokens
         self.diffusion = diffusion
@@ -83,7 +102,7 @@ public struct LLMOptions: Sendable, Equatable {
     }
 
     public init(
-        maxTokens: Int = 256,
+        maxTokens: Int? = nil,
         temperature: Float,
         topP: Float = 0.95,
         topK: Int = 40,
@@ -93,7 +112,8 @@ public struct LLMOptions: Sendable, Equatable {
         thinking: Bool? = nil,
         speculative: Bool = true
     ) {
-        self.maxTokens = maxTokens
+        self.maxTokens = maxTokens ?? 256
+        self.maxTokensIsSet = maxTokens != nil
         self.sampling = temperature <= 0
             ? .greedy
             : .topP(k: topK, p: topP, temperature: temperature, seed: seed)
@@ -517,7 +537,7 @@ final class CUDALLMHandle: @unchecked Sendable {
 public final class LLM: @unchecked Sendable {
     public let path: String
     private let baseInfo: LLMModelInfo
-    private let infoLock = NSLock()
+    private let infoLock = LLMLock()
     private var resolvedBackend: LLMBackend?
     private var _lastBackendFallbackReason: String?
     /// Why the load put the model on the CPU in place of the GPU `.auto` would have used.
@@ -532,6 +552,8 @@ public final class LLM: @unchecked Sendable {
     public let threads: Int
     /// The load's `checkHardware`, which every session's open honors too.
     private let checkHardware: Bool
+    /// The model identity reported to licensing on load and on every run.
+    package let licenseSDK: SDKInfo
 
     public var info: LLMModelInfo {
         infoLock.lock()
@@ -580,9 +602,11 @@ public final class LLM: @unchecked Sendable {
 
     private init(path: String, info: LLMModelInfo, preferredBackend: LLMBackendPreference,
                  tokenizer: LLMTokenizer?, chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate?,
-                 defaultContext: Int, defaultContextNote: String? = nil, threads: Int, checkHardware: Bool) {
+                 defaultContext: Int, defaultContextNote: String? = nil, threads: Int, checkHardware: Bool,
+                 licenseSDK: SDKInfo) {
         self.path = path
         self.checkHardware = checkHardware
+        self.licenseSDK = licenseSDK
         self.baseInfo = info
         self.preferredBackend = preferredBackend
         self.tokenizer = tokenizer
@@ -591,6 +615,18 @@ public final class LLM: @unchecked Sendable {
         self.defaultContext = defaultContext
         self._defaultContextNote = defaultContextNote
         self.threads = threads
+        LLMLicensing.onLoad(licenseSDK)
+    }
+
+    /// `requested`, at least 1, when the model's file allows that many positions (`maxPositions` 0 means unknown).
+    /// A longer context is refused rather than cut to the maximum, because a cut drops the start of a long prompt
+    /// without saying so.
+    package static func checkedContext(_ requested: Int, maxPositions: Int) throws -> Int {
+        if maxPositions > 0, requested > maxPositions {
+            throw LLMError.invalidInput(
+                "a context of \(requested) tokens is more than this model's maximum of \(maxPositions) tokens")
+        }
+        return max(1, requested)
     }
 
     /// Computes a model-aware and memory-aware default context window, clamped to `maxPositions`.
@@ -704,10 +740,10 @@ public final class LLM: @unchecked Sendable {
         context: Int? = nil
     ) -> LLMCompatibility {
         let caps = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
-        #if canImport(Foundation) && !os(Android) && !os(WASI)
+        #if canImport(Foundation) && !os(WASI)
         let cached: Bool
-        if let repo = descriptor.repo, let rev = descriptor.revision, let file = descriptor.file {
-            let store = ModelStore(cacheRoot: cacheRoot)
+        if let repo = descriptor.repo, let rev = descriptor.revision, let file = descriptor.file,
+           let store = try? LLMDescriptor.modelStore(cacheRoot: cacheRoot) {
             let shaMap = descriptor.sha256.map { [file: $0] } ?? [:]
             cached = store.isDownloaded(ModelSpec(repo: repo, revision: rev, files: descriptor.downloadFiles(file), sha256: shaMap))
         } else {
@@ -721,7 +757,7 @@ public final class LLM: @unchecked Sendable {
         #endif
     }
 
-    #if canImport(Foundation) && !os(Android) && !os(WASI)
+    #if canImport(Foundation) && !os(WASI)
     public static func load(
         _ descriptor: LLMDescriptor,
         context: Int? = nil,
@@ -736,7 +772,9 @@ public final class LLM: @unchecked Sendable {
               let file = descriptor.file else {
             throw LLMError.loadFailed("\(descriptor.id) has no download coordinates")
         }
-        let store = ModelStore(cacheRoot: cacheRoot)
+        // Refused before the download, which can be many gigabytes.
+        if let context { _ = try checkedContext(context, maxPositions: descriptor.maxPositions) }
+        let store = try LLMDescriptor.modelStore(cacheRoot: cacheRoot)
         let shaMap = descriptor.sha256.map { [file: $0] } ?? [:]
         let weightSpec = ModelSpec(repo: repo, revision: revision, files: descriptor.downloadFiles(file), sha256: shaMap)
         if checkHardware {
@@ -770,7 +808,8 @@ public final class LLM: @unchecked Sendable {
         let loadCaps = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
         if backend == .auto, let why = descriptor.autoCPUReason(on: loadCaps, context: context) {
             let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
-                               context: context, threads: threads, backend: .cpu, checkHardware: checkHardware)
+                               context: context, threads: threads, backend: .cpu, checkHardware: checkHardware,
+                               licenseSDK: descriptor.sdkInfo)
             llm.setLoadFallbackReason(why)
             return llm
         }
@@ -791,7 +830,8 @@ public final class LLM: @unchecked Sendable {
             (loadContext, note) = descriptor.loadContextAndNote(on: loadCaps, backends: backends)
         }
         let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
-                           context: loadContext, threads: threads, backend: backend, checkHardware: checkHardware)
+                           context: loadContext, threads: threads, backend: backend, checkHardware: checkHardware,
+                           licenseSDK: descriptor.sdkInfo)
         if let note { llm.setDefaultContextNote(note) }
         return llm
     }
@@ -864,7 +904,7 @@ public final class LLM: @unchecked Sendable {
     /// The size of the file at `path`, through any symbolic links to it; a link's own size is a few bytes.
     package static func fileBytes(atPath path: String) -> UInt64? {
         let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        return ((try? FileManager.default.attributesOfItem(atPath: target))?[.size] as? NSNumber)?.uint64Value
+        return LLMPlatform.number((try? FileManager.default.attributesOfItem(atPath: target))?[.size])
     }
 
     private static func resolveBackendForLoad(
@@ -914,9 +954,8 @@ public final class LLM: @unchecked Sendable {
         case .vulkan:
             #if canImport(CAntGPU)
             if supportsVulkan { return .vulkan }
-            if !LLMVulkanContext.isAvailable {
-                if let why = LLMVulkanHealth.unvalidatedGPU() { throw LLMError.unsupportedBackend(why) }
-                throw LLMError.unsupportedBackend("Vulkan backend requested, but no Vulkan GPU is available on this device (available: \(availText))")
+            if let why = LLMVulkanHealth.vulkanRequestRefusal(available: availText) {
+                throw LLMError.unsupportedBackend(why)
             }
             throw LLMError.unsupportedBackend("Vulkan backend requested, but this model shape is not supported on Vulkan (available: \(availText))")
             #else
@@ -941,6 +980,30 @@ public final class LLM: @unchecked Sendable {
         backend: LLMBackendPreference = .auto,
         checkHardware: Bool = true
     ) throws -> LLM {
+        try load(
+            path: path,
+            tokenizerPath: tokenizerPath,
+            chatFormat: chatFormat,
+            chatTemplate: chatTemplate,
+            context: context,
+            threads: threads,
+            backend: backend,
+            checkHardware: checkHardware,
+            licenseSDK: nil
+        )
+    }
+
+    private static func load(
+        path: String,
+        tokenizerPath: String? = nil,
+        chatFormat: LLMChatFormat? = nil,
+        chatTemplate: LLMChatTemplate? = nil,
+        context: Int? = nil,
+        threads: Int = 0,
+        backend: LLMBackendPreference = .auto,
+        checkHardware: Bool = true,
+        licenseSDK: SDKInfo?
+    ) throws -> LLM {
         guard let hdr = AntContainer.header(atPath: path) else {
             throw LLMError.loadFailed("cannot read container header at \(path)")
         }
@@ -959,6 +1022,7 @@ public final class LLM: @unchecked Sendable {
         var metalDefaultContext: Int?
         var metalContextNote: String?
         if hasMetalDevice, let (budget, workingSet) = Self.metalBudget(path: path) {
+            if let context { _ = try checkedContext(context, maxPositions: budget.maxPositions) }
             let def = min(Self.recommendedDefaultContext(forFamilyID: hdr.family, maxPositions: budget.maxPositions),
                           budget.maxPositions)
             if let fits = budget.context(requested: context, defaultContext: def, workingSet: workingSet) {
@@ -968,7 +1032,7 @@ public final class LLM: @unchecked Sendable {
                 }
             } else {
                 // Explicit Metal is refused; .auto runs on the CPU.
-                let refused = context.map { min(max(1, $0), budget.maxPositions) } ?? min(LLMMetalBudget.minimumContext, def)
+                let refused = context.map { max(1, $0) } ?? min(LLMMetalBudget.minimumContext, def)
                 let why = budget.refusal(context: refused, workingSet: workingSet, contextWasSet: context != nil)
                 if checkHardware && (backend == .metal || backend == .gpu) { throw LLMError.incompatibleHardware(why) }
                 if backend == .auto { hasMetalDevice = false }
@@ -981,10 +1045,10 @@ public final class LLM: @unchecked Sendable {
         #endif
         #if canImport(CAntGPU)
         let hasVulkanDevice = LLMVulkanContext.isAvailable
-        // Under .auto: not a GPU that stopped responding earlier in this process, nor a shared-memory GPU for a file
-        // larger than half the system memory.
-        let autoUsesVulkan = hasVulkanDevice && LLMVulkanHealth.refusedReason == nil
-            && !LLMVulkanHealth.autoPrefersCPU(path: path)
+        // Under .auto: not on Android (where Vulkan LLMs are opt-in), not a GPU that stopped responding earlier in
+        // this process, nor a shared-memory GPU that can't hold the model (LLMVulkanHealth.autoCPUReason).
+        let autoUsesVulkan = hasVulkanDevice && LLMVulkanHealth.autoConsidersVulkan
+            && LLMVulkanHealth.refusedReason == nil && LLMVulkanHealth.autoCPUReason(path: path, context: context) == nil
         #else
         let hasVulkanDevice = false
         let autoUsesVulkan = false
@@ -1153,10 +1217,10 @@ public final class LLM: @unchecked Sendable {
             explicitFormat: chatFormat,
             resolvedFormat: format
         )
-        let resolvedContext: Int
+        var resolvedContext: Int
         var contextNote: String?
         if let context {
-            resolvedContext = min(max(1, context), info.maxPositions)
+            resolvedContext = try checkedContext(context, maxPositions: info.maxPositions)
         } else {
             let recommended = Self.recommendedDefaultContext(
                 forFamilyID: info.familyID,
@@ -1169,11 +1233,26 @@ public final class LLM: @unchecked Sendable {
             } else {
                 resolvedContext = recommended
             }
+            #if canImport(CAntGPU)
+            // On a GPU that shares system memory, the largest context at which the model still fits beside it.
+            if info.backend == .vulkan,
+               let (fits, note) = LLMVulkanHealth.sharedGPUContext(path: path, defaultContext: resolvedContext) {
+                resolvedContext = fits
+                contextNote = note
+            }
+            #endif
         }
+        #if canImport(CAntGPU)
+        if checkHardware, (backend == .vulkan || backend == .gpu), info.backend == .vulkan,
+           let why = LLMVulkanHealth.vulkanMemoryRefusal(path: path, context: context ?? resolvedContext) {
+            throw LLMError.incompatibleHardware(why)
+        }
+        #endif
+        let resolvedLicenseSDK = licenseSDK ?? Self.licenseSDKInfo(forPath: path, familyID: info.familyID)
         return LLM(path: path, info: info, preferredBackend: backend, tokenizer: tokenizer,
                    chatFormat: format, chatTemplate: resolvedTemplate,
                    defaultContext: resolvedContext, defaultContextNote: contextNote, threads: threads,
-                   checkHardware: checkHardware)
+                   checkHardware: checkHardware, licenseSDK: resolvedLicenseSDK)
     }
 
     private static func resolveChatTemplate(
@@ -1193,7 +1272,7 @@ public final class LLM: @unchecked Sendable {
             var bos = resolvedFormat.bosTokenString
             var eos = resolvedFormat.eosTokenString
             if let cfgBytes = AntContainer.entryBytes(atPath: weightPath, name: "tokenizer_config.json"),
-               let cfg = try? JSONSerialization.jsonObject(with: Data(cfgBytes)) as? [String: Any] {
+               let cfg = try? LLMJSON.object(from: Data(cfgBytes)) as? [String: Any] {
                 bos = LLMJinjaTemplate.extractTokenString(cfg["bos_token"]) ?? bos
                 eos = LLMJinjaTemplate.extractTokenString(cfg["eos_token"]) ?? eos
             }
@@ -1227,7 +1306,7 @@ public final class LLM: @unchecked Sendable {
                 var eos = resolvedFormat.eosTokenString
                 if fm.fileExists(atPath: cfgFile),
                    let data = try? Data(contentsOf: URL(fileURLWithPath: cfgFile)),
-                   let cfg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                   let cfg = try? LLMJSON.object(from: data) as? [String: Any] {
                     bos = LLMJinjaTemplate.extractTokenString(cfg["bos_token"]) ?? bos
                     eos = LLMJinjaTemplate.extractTokenString(cfg["eos_token"]) ?? eos
                 }
@@ -1286,7 +1365,7 @@ public final class LLM: @unchecked Sendable {
         backend: LLMBackendPreference? = nil,
         allowCUDA: Bool
     ) throws -> LLMSession {
-        let ctx = min(max(1, context ?? defaultContext), baseInfo.maxPositions)
+        let ctx = try Self.checkedContext(context ?? defaultContext, maxPositions: baseInfo.maxPositions)
         infoLock.lock(); let loadReason = loadFallbackReason; infoLock.unlock()
         return try LLMSession(path: path, family: baseInfo.family, familyID: baseInfo.familyID,
                               isDiffusion: baseInfo.isDiffusion, canvasLength: baseInfo.canvasLength,
@@ -1296,7 +1375,8 @@ public final class LLM: @unchecked Sendable {
                               threads: threads, backend: backend ?? preferredBackend,
                               allowCUDA: allowCUDA || baseInfo.isDiffusion, checkHardware: checkHardware,
                               inheritedFallbackReason: (backend ?? preferredBackend) == preferredBackend
-                                  ? loadReason : nil)
+                                  ? loadReason : nil,
+                              licenseSDK: licenseSDK)
     }
 
     /// Whether a one-shot request may open on CUDA: greedy and diffusion always, sampled ones when the library draws
@@ -1331,8 +1411,8 @@ public final class LLM: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task.detached(priority: .userInitiated) {
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
                 let allowCUDA = self.cudaAllowed(options)
                 var opened: LLMSession?
                 do {
@@ -1359,8 +1439,8 @@ public final class LLM: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task.detached(priority: .userInitiated) {
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
                 let allowCUDA = self.cudaAllowed(options)
                 var opened: LLMSession?
                 do {
@@ -1399,8 +1479,8 @@ public final class LLM: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) -> AsyncThrowingStream<Int, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task.detached(priority: .userInitiated) {
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
                 let allowCUDA = self.cudaAllowed(options)
                 var opened: LLMSession?
                 do {
@@ -1484,16 +1564,22 @@ public final class LLMSession: @unchecked Sendable {
     private let defaultEOS: Int
     private let preferredBackend: LLMBackendPreference
     private let checkHardware: Bool
+    package let licenseSDK: SDKInfo
     private var engine: Engine?
+    #if os(Android)
+    private let lock = LLMLock(recursive: true)
+    #else
     private let lock = NSRecursiveLock()
+    #endif
     private var hasTurns = false
-    private var turnMessages: [LLMMessage] = []
+    private(set) var turnMessages: [LLMMessage] = []
     private var lastTurnTokens: [Int] = []
     private var pendingToken: Int?
     private var unalignedMTPPrefix: [Int]?
     /// Tests set this to run CPU MTP whatever the host's CPU; nil follows CPUMTPPolicy.
     var cpuMTPDraftLengthOverride: Int??
     private var _lastGenerationStats: LLMGenerationStats?
+    private var _lastThought: String?
     private var _backendFallbackReason: String?
     /// Whether a call on the current engine has finished; until one has, a GPU that stops answering under `.auto` hands
     /// the session to the CPU.
@@ -1505,10 +1591,36 @@ public final class LLMSession: @unchecked Sendable {
         return _backendFallbackReason
     }
 
+    /// Where a Qwen4 or Inkling Vulkan engine put the model, as the kernels report it: which layers' experts and
+    /// whether the head run on the CPU, and why. Nil on DiffusionGemma and on every other engine.
+    public var placement: String? {
+        lock.lock(); defer { lock.unlock() }
+        return Self.placement(of: engine)
+    }
+
+    private static func placement(of engine: Engine?) -> String? {
+        #if canImport(CAntGPU)
+        switch engine {
+        case .hybridVulkan(let m)?: return m.placement
+        case .inklingVulkan(let m)?: return m.placement
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
     /// Timing and throughput stats from the most recent generation on this session.
     public var lastGenerationStats: LLMGenerationStats? {
         lock.lock(); defer { lock.unlock() }
         return _lastGenerationStats
+    }
+
+    /// The reasoning in the most recent `respond` or `stream` reply, or `nil` when it had none. Inkling reasons even
+    /// with `thinking: false`; its reply is then the answer alone, and its reasoning is here.
+    public var lastThought: String? {
+        lock.lock(); defer { lock.unlock() }
+        return _lastThought
     }
 
     /// Diffusion metrics from the most recent generation, or `nil` for autoregressive models.
@@ -1556,7 +1668,7 @@ public final class LLMSession: @unchecked Sendable {
         }
     }
 
-    #if canImport(Foundation) && !os(Android) && !os(WASI)
+    #if canImport(Foundation) && !os(WASI)
     public static func open(
         _ descriptor: LLMDescriptor,
         instructions: String? = nil,
@@ -1580,7 +1692,8 @@ public final class LLMSession: @unchecked Sendable {
                      chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate? = nil,
                      instructions: String?, context: Int, threads: Int,
                      backend: LLMBackendPreference = .auto, allowCUDA: Bool = true,
-                     checkHardware: Bool = true, inheritedFallbackReason: String? = nil) throws {
+                     checkHardware: Bool = true, inheritedFallbackReason: String? = nil,
+                     licenseSDK: SDKInfo) throws {
         self.path = path
         self.family = family
         self.familyID = familyID
@@ -1591,6 +1704,7 @@ public final class LLMSession: @unchecked Sendable {
         self.defaultEOS = eos
         self.preferredBackend = backend
         self.checkHardware = checkHardware
+        self.licenseSDK = licenseSDK
         self.tokenizer = tokenizer
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate
@@ -1600,6 +1714,7 @@ public final class LLMSession: @unchecked Sendable {
                                          backend: backend, allowCUDA: allowCUDA, checkHardware: checkHardware)
         self.engine = opened.engine
         self._backendFallbackReason = opened.fallbackReason ?? inheritedFallbackReason
+        if let placement = Self.placement(of: opened.engine) { Log.debug("Vulkan placement: \(placement)", source: "llm") }
     }
 
     package init(
@@ -1608,7 +1723,8 @@ public final class LLMSession: @unchecked Sendable {
         tokenizer: LLMTokenizer?,
         chatFormat: LLMChatFormat = .gemma4,
         chatTemplate: LLMChatTemplate? = nil,
-        instructions: String? = nil
+        instructions: String? = nil,
+        licenseSDK: SDKInfo = LLM.genericLicenseSDKInfo
     ) {
         self.path = ""
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
@@ -1624,6 +1740,7 @@ public final class LLMSession: @unchecked Sendable {
         self.defaultEOS = eos
         self.preferredBackend = .auto
         self.checkHardware = true
+        self.licenseSDK = licenseSDK
         self.tokenizer = tokenizer
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate ?? LLMChatTemplate.bundled(for: chatFormat)
@@ -1688,7 +1805,11 @@ public final class LLMSession: @unchecked Sendable {
     #endif
 
     #if canImport(CAntGPU)
-    private static func openVulkanEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int, threads: Int) throws -> Engine {
+    private static func openVulkanEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int, threads: Int,
+                                         checkHardware: Bool) throws -> Engine {
+        if checkHardware, let why = LLMVulkanHealth.vulkanMemoryRefusal(path: path, context: context) {
+            throw LLMError.incompatibleHardware(why)
+        }
         if isDiffusion {
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             return .diffusionGemmaVulkan(try DiffusionGemmaVulkanModel(path: path, context: context, threads: threads))
@@ -1797,12 +1918,12 @@ public final class LLMSession: @unchecked Sendable {
 
             case .vulkan:
                 #if canImport(CAntGPU)
-                guard LLMVulkanContext.isAvailable else {
-                    if let why = LLMVulkanHealth.unvalidatedGPU() { throw LLMError.unsupportedBackend(why) }
-                    throw LLMError.unsupportedBackend("Vulkan backend requested, but no Vulkan GPU is available on this device (available: \(avail))")
+                if let why = LLMVulkanHealth.vulkanRequestRefusal(available: avail) {
+                    throw LLMError.unsupportedBackend(why)
                 }
                 do {
-                    return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads), nil)
+                    return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                                                 checkHardware: checkHardware), nil)
                 } catch let e as LLMError {
                     throw e
                 } catch {
@@ -1814,6 +1935,7 @@ public final class LLMSession: @unchecked Sendable {
 
             case .gpu:
                 var gpuFailures: [String] = []
+                var hardwareRefusals: [String] = []
                 #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
                 if allowCUDA && CUDALLMHandle.probeAvailable() {
                     do {
@@ -1828,7 +1950,9 @@ public final class LLMSession: @unchecked Sendable {
                     do {
                         return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
                                                    checkHardware: checkHardware),
-                                fallbackReason(gpuFailures, to: .metal))
+                                fallbackReason(gpuFailures + hardwareRefusals, to: .metal))
+                    } catch LLMError.incompatibleHardware(let why) {
+                        hardwareRefusals.append(why)
                     } catch let e as LLMError {
                         gpuFailures.append("Metal failed (\(e.description))")
                     } catch {
@@ -1836,20 +1960,31 @@ public final class LLMSession: @unchecked Sendable {
                     }
                 }
                 #endif
+                var skipped: [String] = []
                 #if canImport(CAntGPU)
                 if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads),
-                                fallbackReason(gpuFailures, to: .vulkan))
+                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                                                     checkHardware: checkHardware),
+                                fallbackReason(gpuFailures + hardwareRefusals, to: .vulkan))
+                    } catch LLMError.incompatibleHardware(let why) {
+                        hardwareRefusals.append(why)
                     } catch {
                         gpuFailures.append("Vulkan failed (\(error))")
                     }
+                } else if let failure = LLMVulkanHealth.vulkanOpenFailure() {
+                    skipped.append(LLMVulkanHealth.vulkanSkipNote(failure))
                 }
                 #endif
-                if !gpuFailures.isEmpty {
-                    throw LLMError.unsupportedBackend("GPU backend requested, but opening the GPU engine failed (\(gpuFailures.joined(separator: "; ")))")
+                if gpuFailures.isEmpty && !hardwareRefusals.isEmpty {
+                    throw LLMError.incompatibleHardware(hardwareRefusals.joined(separator: "; "))
                 }
-                throw LLMError.unsupportedBackend("GPU backend requested, but no supported GPU backend is available on this device (available: \(avail))")
+                let allFailures = gpuFailures + hardwareRefusals
+                if !allFailures.isEmpty {
+                    throw LLMError.unsupportedBackend("GPU backend requested, but opening the GPU engine failed (\(allFailures.joined(separator: "; ")))")
+                }
+                throw LLMError.unsupportedBackend("GPU backend requested, but no supported GPU backend is available on this device ("
+                                                  + skipped.map { "\($0); " }.joined() + "available: \(avail))")
 
             case .auto:
                 var fallbackNotes: [String] = []
@@ -1875,13 +2010,16 @@ public final class LLMSession: @unchecked Sendable {
                     }
                 }
                 #elseif canImport(CAntGPU)
-                if let refused = LLMVulkanHealth.refusedReason {
+                if !LLMVulkanHealth.autoConsidersVulkan {
+                    // Android phone GPUs aren't validated for LLMs yet, so .auto uses CPU silently unless .vulkan opts in.
+                } else if let refused = LLMVulkanHealth.refusedReason {
                     fallbackNotes.append("earlier in this process, \(refused)")
-                } else if LLMVulkanHealth.autoPrefersCPU(path: path) {
-                    fallbackNotes.append("the model file is larger than half the system memory, which this Vulkan GPU shares")
+                } else if let why = LLMVulkanHealth.autoCPUReason(path: path, context: context) {
+                    fallbackNotes.append(why)
                 } else if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads),
+                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                                                     checkHardware: checkHardware),
                                 fallbackReason(fallbackNotes, to: .vulkan))
                     } catch {
                         fallbackNotes.append("Vulkan failed (\(error))")
@@ -1953,6 +2091,7 @@ public final class LLMSession: @unchecked Sendable {
         pendingToken = nil
         unalignedMTPPrefix = nil
         _lastGenerationStats = nil
+        _lastThought = nil
         guard let engine else { return }
         switch engine {
         case .qwen35(let m): m.reset()
@@ -2138,6 +2277,14 @@ public final class LLMSession: @unchecked Sendable {
                           onDiffusionStep: nil, onToken: nil)
     }
 
+    /// A chat turn's token limit: Inkling's when the caller left `maxTokens` unset, cut to what the context has left
+    /// after `promptTokens`, keeping a few slots for drafted tokens.
+    private func chatMaxTokens(_ options: LLMOptions, promptTokens: Int) -> Int {
+        guard !options.maxTokensIsSet, chatFormat == .inkling else { return options.maxTokens }
+        let room = maxContext - promptTokens - 4
+        return room > 0 ? min(LLMOptions.inklingMaxTokens, room) : options.maxTokens
+    }
+
     private func resolvedStopTokens(_ options: LLMOptions, tokenizer: LLMTokenizer) -> Set<Int> {
         if let explicit = options.stopTokens { return explicit }
         var stops: Set<Int> = [defaultEOS]
@@ -2217,6 +2364,16 @@ public final class LLMSession: @unchecked Sendable {
         return (nextMessages, fullTokens, fullTokens, true)
     }
 
+    /// Decodes a whole reply the way `stream` hands it out, and keeps its reasoning for `lastThought`. Call with the
+    /// lock held.
+    private func decodeReply(_ tokens: [Int], tokenizer: LLMTokenizer, thinking: Bool?) -> (text: String, answer: String) {
+        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: thinking)
+        for tok in tokens { _ = decoder.push(tok) }
+        _ = decoder.finish()
+        _lastThought = decoder.thought
+        return (decoder.text, decoder.answer)
+    }
+
     private func respondSync(to prompt: String, options: LLMOptions) throws -> String {
         guard let tokenizer else {
             throw LLMError.missingTokenizer("no tokenizer.json found in the model or its directory")
@@ -2225,16 +2382,17 @@ public final class LLMSession: @unchecked Sendable {
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
         lock.lock(); defer { lock.unlock() }
         let prep = try prepareSessionTurnLocked(user: prompt, thinking: options.thinking, tokenizer: tokenizer)
+        opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
         let gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: nil, onToken: nil)
-        let reply = tokenizer.decode(gen.tokens)
+        let reply = decodeReply(gen.tokens, tokenizer: tokenizer, thinking: options.thinking)
         hasTurns = true
-        turnMessages = prep.nextMessages + [.assistant(reply)]
+        turnMessages = prep.nextMessages + [.assistant(reply.answer)]
         lastTurnTokens = prep.fullTokens + gen.tokens
-        return reply
+        return reply.text
     }
 
     public func respond(to prompt: String, options: LLMOptions = .init()) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        return try await LLMLicensing.detached {
             try self.respondSync(to: prompt, options: options)
         }.value
     }
@@ -2247,17 +2405,18 @@ public final class LLMSession: @unchecked Sendable {
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
         let formatted = try formatMessages(messages, thinking: options.thinking)
         let ids = tokenizer.encode(formatted)
+        opts.maxTokens = chatMaxTokens(options, promptTokens: ids.count)
         lock.lock(); defer { lock.unlock() }
         let gen = try runLocked(tokens: ids, options: opts, resetCache: true, onDiffusionStep: nil, onToken: nil)
-        let reply = tokenizer.decode(gen.tokens)
+        let reply = decodeReply(gen.tokens, tokenizer: tokenizer, thinking: options.thinking)
         hasTurns = true
-        turnMessages = messages + [.assistant(reply)]
+        turnMessages = messages + [.assistant(reply.answer)]
         lastTurnTokens = ids + gen.tokens
-        return reply
+        return reply.text
     }
 
     public func respond(to messages: [LLMMessage], options: LLMOptions = .init()) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
+        return try await LLMLicensing.detached {
             try self.respondSync(to: messages, options: options)
         }.value
     }
@@ -2275,17 +2434,17 @@ public final class LLMSession: @unchecked Sendable {
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
         let formatted = try formatMessages(messages, thinking: options.thinking)
         let ids = tokenizer.encode(formatted)
-        var decoder = tokenizer.makeStreamDecoder()
+        opts.maxTokens = chatMaxTokens(options, promptTokens: ids.count)
+        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: options.thinking)
         lock.lock(); defer { lock.unlock() }
         let gen = try runLocked(tokens: ids, options: opts, resetCache: true, onDiffusionStep: onDiffusionStep) { tok in
-            let piece = decoder.push(tok)
-            if !piece.isEmpty { return onPiece(piece) }
-            return onPiece("")
+            onPiece(decoder.push(tok))
         }
+        let tail = decoder.finish()
         hasTurns = true
-        turnMessages = messages + [.assistant(tokenizer.decode(gen.tokens))]
+        turnMessages = messages + [.assistant(decoder.answer)]
         lastTurnTokens = ids + gen.tokens
-        let tail = decoder.flush()
+        _lastThought = decoder.thought
         if !tail.isEmpty { _ = onPiece(tail) }
     }
 
@@ -2294,8 +2453,8 @@ public final class LLMSession: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task.detached(priority: .userInitiated) {
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
                 do {
                     try self.streamSync(messages: messages, options: options, onDiffusionStep: onDiffusionStep) { piece in
                         if Task.isCancelled { return false }
@@ -2322,18 +2481,18 @@ public final class LLMSession: @unchecked Sendable {
         }
         var opts = options
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
-        var decoder = tokenizer.makeStreamDecoder()
+        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: options.thinking)
         lock.lock(); defer { lock.unlock() }
         let prep = try prepareSessionTurnLocked(user: prompt, thinking: options.thinking, tokenizer: tokenizer)
+        opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
         let gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: onDiffusionStep) { tok in
-            let piece = decoder.push(tok)
-            if !piece.isEmpty { return onPiece(piece) }
-            return onPiece("")
+            onPiece(decoder.push(tok))
         }
+        let tail = decoder.finish()
         hasTurns = true
-        turnMessages = prep.nextMessages + [.assistant(tokenizer.decode(gen.tokens))]
+        turnMessages = prep.nextMessages + [.assistant(decoder.answer)]
         lastTurnTokens = prep.fullTokens + gen.tokens
-        let tail = decoder.flush()
+        _lastThought = decoder.thought
         if !tail.isEmpty { _ = onPiece(tail) }
     }
 
@@ -2342,8 +2501,8 @@ public final class LLMSession: @unchecked Sendable {
         options: LLMOptions = .init(),
         onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
     ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let work = Task.detached(priority: .userInitiated) {
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
                 do {
                     try self.streamSync(prompt: prompt, options: options, onDiffusionStep: onDiffusionStep) { piece in
                         if Task.isCancelled { return false }
@@ -2393,7 +2552,8 @@ public final class LLMSession: @unchecked Sendable {
         options: LLMOptions,
         resetCache: Bool,
         onDiffusionStep callerOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
-        onToken callerOnToken: ((Int) -> Bool)?
+        onToken callerOnToken: ((Int) -> Bool)?,
+        licenseChecked: Bool = false
     ) throws -> Generation {
         guard !tokens.isEmpty else { throw LLMError.invalidInput("prompt cannot be empty") }
         // Counts what reached the caller, so a call is retried on the CPU only when the caller has seen nothing of it.
@@ -2406,6 +2566,9 @@ public final class LLMSession: @unchecked Sendable {
         if isDiffusion {
             let diffOpts = options.diffusion ?? .default
             try diffOpts.validate(maxCanvasLength: canvasLength)
+        }
+        if !licenseChecked {
+            LLMLicensing.onRun(licenseSDK, deviceId: InferenceContext.deviceId)
         }
 
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
@@ -2451,7 +2614,8 @@ public final class LLMSession: @unchecked Sendable {
             self.engineHasRun = false
             self._backendFallbackReason = fallback.reason
             return try runLocked(tokens: tokens, options: options, resetCache: resetCache,
-                                 onDiffusionStep: callerOnDiffusionStep, onToken: callerOnToken)
+                                 onDiffusionStep: callerOnDiffusionStep, onToken: callerOnToken,
+                                 licenseChecked: true)
         }
     }
 
@@ -2853,7 +3017,7 @@ public final class LLMSession: @unchecked Sendable {
                     let cause = "the Vulkan GPU stopped responding (\(failure))"
                     let reason = "\(cause); falling back to CPU"
                     if LLMVulkanHealth.refuse(cause) {
-                        FileHandle.standardError.write(Data("Desert Ant LLM: \(reason) for the rest of this process\n".utf8))
+                        LLMPlatform.writeToStandardError("Desert Ant LLM: \(reason) for the rest of this process\n")
                     }
                     throw VulkanFallback(reason: reason)
                 }
