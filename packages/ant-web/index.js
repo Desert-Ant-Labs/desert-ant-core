@@ -134,7 +134,10 @@ export class AntRuntime {
       if (assets && !assets.endsWith("/")) throw new AntError("options", `assetsUrl must end in "/": ${assetsUrl}`);
     } catch (e) { throw e instanceof AntError ? e : new AntError("options", `assetsUrl is not a URL: ${assetsUrl}`); }
     try {
-      worker = assets ? new Worker(new URL("src/worker.js", assets), { type: "module" })
+      // The URL is built apart from the Worker: Metro bundles a `new Worker(new URL("<literal>", base))` itself, and
+      // this one has to load the file the page serves.
+      const served = assets && new URL("src/worker.js", assets);
+      worker = served ? new Worker(served, { type: "module" })
         : new Worker(new URL("./src/worker.js", import.meta.url), { type: "module" });
     } catch (e) { throw new AntError("unsupported", `this browser would not start the runtime's module worker: ${e?.message ?? e}`); }
     const rt = new AntRuntime(worker);

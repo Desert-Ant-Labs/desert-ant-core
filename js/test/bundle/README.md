@@ -51,6 +51,7 @@ with the real artifacts.
 | `esbuild-node` | esbuild bundles it for a Node/SSR target, with nothing external |
 | `vite-browser` | vite/rollup builds a browser app |
 | `webpack-web` | webpack builds a browser app (`target: web`) |
+| `expo-web` | `expo export` builds a web app with Metro, the bundler Expo and React Native use |
 | `next-turbopack` | Next App Router, a **client component** importing the model, built with Turbopack |
 | `next-webpack` | the same app, built with webpack |
 | `next-native-route` | Next route handler on `/native`, with `serverExternalPackages: ["koffi"]` |
@@ -66,6 +67,10 @@ Bundling scenarios assert on the output as well as the exit status: a browser
 bundle must contain no `koffi` and no `node:` builtin specifier, and it must
 contain the model's host global (otherwise a build that tree-shook the package
 away would pass while testing nothing).
+
+`expo-web` also checks that Metro left the worker that `assetsUrl` serves as a plain
+`Worker`: Metro bundles the workers it recognizes, and a worker bundled that way cannot
+find the cores.
 
 ## Running it
 

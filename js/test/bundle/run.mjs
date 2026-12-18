@@ -47,6 +47,9 @@ const TOOLING = {
   webpack: "^5.97.0",
   "webpack-cli": "^6.0.0",
   esbuild: "^0.25.0",
+  expo: "^58.0.0",
+  "react-native": "^0.88.0",
+  "react-native-web": "^0.21.0",
 };
 
 // ---------------------------------------------------------------- utilities
@@ -418,6 +421,40 @@ export default {
       if (res.code !== 0) throw new Error(`webpack (web) failed:\n${res.out}`);
       assertBrowserClean(emitted(path.join(app, "out")), "webpack browser bundle", pkgs,
         emittedFiles(path.join(app, "out")));
+    },
+  },
+  {
+    name: "expo-web",
+    what: "expo export builds a web app with Metro, the bundler Expo and React Native use",
+    run({ work, pkgs, bin }) {
+      const app = mkApp(work, "expo-web", pkgs);
+      const manifest = path.join(app, "package.json");
+      fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, "utf8")), main: "entry.js" }, null, 2));
+      fs.writeFileSync(path.join(app, "app.json"), JSON.stringify({ expo: { name: "expo-web", slug: "expo-web", platforms: ["web"] } }));
+      // Metro reads only the project and its watch folders, and the packages are one level up in the matrix's install.
+      fs.writeFileSync(path.join(app, "metro.config.cjs"), `
+const path = require("node:path");
+const { getDefaultConfig } = require("expo/metro-config");
+const config = getDefaultConfig(__dirname);
+config.watchFolders = [path.resolve(__dirname, "../../node_modules")];
+module.exports = config;
+`);
+      const res = run(bin("expo"), ["export", "--platform", "web", "--output-dir", "out"],
+        { cwd: app, env: { CI: "1", EXPO_NO_TELEMETRY: "1" } });
+      if (res.code !== 0) throw new Error(`expo export failed:\n${res.out}`);
+      const files = emittedFiles(path.join(app, "out"));
+      assertBrowserClean(emitted(path.join(app, "out")), "expo web bundle", pkgs, files);
+
+      // Metro bundles every `new Worker(new URL("<literal>", base))` as a chunk of its own, and a worker bundled that
+      // way cannot find the cores. assetsUrl is the way around a bundler that moves files, so that branch has to reach
+      // the browser as a plain Worker on a URL the page built.
+      if (pkgs.some((p) => p.ant)) {
+        const runtime = files.find((f) => f.code.includes("assetsUrl must end in"));
+        if (!runtime) throw new Error("expo web bundle: @desert-ant-labs/ant-web is not in the output");
+        if (!/new Worker\(\w+,\s*\{\s*type:\s*"module"\s*\}\)/.test(runtime.code)) {
+          throw new Error(`expo web bundle: Metro rewrote the worker that assetsUrl serves in ${runtime.name}, so a load with assetsUrl cannot start it`);
+        }
+      }
     },
   },
   {
