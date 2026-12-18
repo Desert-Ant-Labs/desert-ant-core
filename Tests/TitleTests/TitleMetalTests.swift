@@ -1,4 +1,4 @@
-#if canImport(Metal)
+#if canImport(Metal) && !DAL_ANT_NATIVE
 import CryptoKit
 import Foundation
 import Metal
