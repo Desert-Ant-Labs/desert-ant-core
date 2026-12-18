@@ -7,13 +7,15 @@ Converted .antk weights for Qwen3.5-4B, packaged for the Desert Ant SDK.
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Upstream** | [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) (Apache-2.0) |
 | **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/qwen35-4b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
-This repository holds converted `.antk` weights for [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) to run natively on Apple Silicon, iPhone, NVIDIA CUDA, Vulkan, and CPU through the Desert Ant SDK. Qwen3.5-4B is an external open-weight model from the Qwen Team at Alibaba Cloud and is not trained by Desert Ant Labs.
+Run Qwen3.5-4B on device with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Qwen3.5-4B is an open-weight model from the Qwen team at Alibaba Cloud, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+
+Speeds and memory on each device: <https://desertant.com/kernels>
 
 Use Qwen3.5-4B for general chat, coding help, and reasoning on laptops, desktops, and phones with 6GB or more of memory.
 
@@ -23,10 +25,17 @@ Use Qwen3.5-4B for general chat, coding help, and reasoning on laptops, desktops
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `LLM` product to your target.
+
+**Kotlin** ([requirements](../../README.md#android))
+
+```kotlin
+implementation(platform("ai.desertant:bom:7.0.2"))
+implementation("ai.desertant:llm")
+```
 <!-- model-install:end -->
 
 ## Quickstart
@@ -51,6 +60,16 @@ for try await chunk in llm.stream("Summarize what a KV cache stores in two sente
 }
 ```
 
+### Kotlin
+
+```kotlin
+import ai.desertant.llm.LLM
+import ai.desertant.llm.LLMDescriptor
+
+val llm = LLM.load(context, LLMDescriptor.qwen35_4B)
+llm.stream("Summarize what a KV cache stores in two sentences.").collect { print(it) }
+```
+
 For multi-turn sessions, thinking mode, and explicit backend selection, see the [LLM guide](../llm.md).
 
 ## Files and editions
@@ -68,20 +87,6 @@ This repository provides two quantized editions plus the upstream tokenizer. `LL
 
 `ant/qwen35-4b-silver.antk` pins v0.2.0, the tag it was first published under, since its bytes did not change. The Standard file pins v0.2.1.
 
-## Performance (Desert Ant SDK 7.0)
-
-Single-stream decode speeds (`B=1`) measured on Desert Ant Silver unless noted, with plain and speculative decoding shown separately:
-
-| Device (backend) | Plain (tok/s) | Speculative (tok/s) | Speculative head | Memory footprint |
-| --- | ---: | ---: | --- | --- |
-| NVIDIA RTX 5090 (CUDA) | 502.1 | 836.6 | Native MTP | 2.73GB VRAM (Standard NL4: 483.9 tok/s plain) |
-| Apple M6 (Metal) | 63.8 | 119.3 | Native MTP | 2.16GB mmap, 277MB dirty RAM |
-| Apple M3 Ultra (Metal) | 195.0 | 262.8 | Native MTP | 2.16GB mmap, 541MB dirty RAM |
-| iPhone 18 Pro (Metal) | 42.6 burst (30.5 steady) | 60.5 burst | Native MTP | 2.16GB mmap, 320MB dirty RAM |
-| AMD Radeon 780M (Vulkan) | 32.3 | 58.7 | Native MTP | 2.16GB mmap |
-
-100% greedy token-for-token parity between speculative and non-speculative decoding on the same .antk file (1024/1024 desktop, 512/512 iPhone). 4-prompt 3-run clean medians on idle hardware.
-
 ## Quality evaluation
 
 Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, identical stop tokens, greedy decoding (`temperature=0.0`), and the same grading harness across all four engines (`enable_thinking=False` on GSM8K). MMLU covers the first 10 test questions of all 57 subjects (5-shot, 570 questions), GSM8K covers the first 200 test problems, and HumanEval runs all 164 test problems in a sandboxed Python subprocess (`5s` timeout per problem).
@@ -94,8 +99,6 @@ Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, id
 | Desert Ant Silver | Sub-4-bit: 3-bit NL3 FFN AWQ+GPTQ + 4-bit NL4 DeltaNet/attention, embedded native MTP (2.16GB) | 72.81% (415/570) | 89.00% (178/200) | 70.12% (115/164) |
 
 The v0.2.1 Standard file adds the native MTP head. Its model weights are byte-identical to the v0.2.0 file these results were measured on.
-
-Speculative decoding on `qwen35-4b-silver.antk` with native MTP (`K=2`, 32k shortlist) matched non-speculative greedy output on 1024/1024 tokens (100.00% parity across 4 GSM8K and 4 HumanEval prompts, 128 tokens each).
 
 ## Limitations
 

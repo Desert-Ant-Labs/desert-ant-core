@@ -163,11 +163,14 @@ dal_ships() {
 }
 
 # Models that ship the given platform package: dal_models_with node|kotlin.
+# The open-weight LLMs ship as one package, llm, which has no Catalog.swift:
+# its models are Sources/LLM/LLMCatalog.swift's.
 dal_models_with() {
     local model
     for model in $(dal_models); do
         if dal_ships "$model" "$1"; then echo "$model"; fi
     done
+    if [ "$1" = kotlin ] && dal_ships llm kotlin; then echo llm; fi
     return 0
 }
 
@@ -204,7 +207,12 @@ dal_node_wasm_only() { # <model>
 }
 
 # "emo" -> "Emo". The Swift product/target name, and the native library prefix.
-dal_product() { echo "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')${1:1}"; }
+dal_product() {
+    case "$1" in
+        llm) echo LLM ;;
+        *) echo "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')${1:1}" ;;
+    esac
+}
 
 # A model whose browser core runs on the Ant Kernels: its wasm entry has a body
 # only under DAL_WASM_ANT (Package.swift), so build:wasm builds it with the

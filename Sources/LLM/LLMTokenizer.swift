@@ -1,9 +1,92 @@
 #if canImport(AntKernels)
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+import Regex
+import TextNormalization
+#else
 import Foundation
+#endif
 
 public struct LLMTokenizer: Sendable {
+    /// A tokenizer.json regex: Foundation's (ICU) where the platform has it, the host's java.util.regex on Android.
     private struct CompiledRegex: @unchecked Sendable {
+        #if os(Android)
+        let regex: Pattern
+
+        init(pattern: String) throws {
+            regex = try Pattern(pattern)
+        }
+
+        /// `text` split at every match, the matches kept as pieces of their own; empty matches add nothing.
+        func split(_ text: String) -> [String] {
+            let matches = regex.matches(in: text)
+            if matches.isEmpty { return [text] }
+            var out: [String] = []
+            var cursor = text.startIndex
+            for m in matches {
+                let r = m.range
+                if r.lowerBound > cursor { out.append(String(text[cursor..<r.lowerBound])) }
+                if !r.isEmpty { out.append(String(text[r])) }
+                cursor = r.upperBound
+            }
+            if cursor < text.endIndex { out.append(String(text[cursor...])) }
+            return out
+        }
+
+        /// `text` with every match replaced by `replacement`, taken literally.
+        func replace(in text: String, with replacement: String) -> String {
+            var out = ""
+            var cursor = text.startIndex
+            for m in regex.matches(in: text) {
+                out += text[cursor..<m.range.lowerBound]
+                out += replacement
+                cursor = m.range.upperBound
+            }
+            out += text[cursor...]
+            return out
+        }
+        #else
         let regex: NSRegularExpression
+
+        init(pattern: String) throws {
+            regex = try NSRegularExpression(pattern: pattern, options: [])
+        }
+
+        func split(_ piece: String) -> [String] {
+            let ns = piece as NSString
+            let matches = regex.matches(in: piece, options: [], range: NSRange(location: 0, length: ns.length))
+            if matches.isEmpty { return [piece] }
+            var next: [String] = []
+            var cursor = 0
+            for m in matches {
+                let r = m.range
+                if r.location > cursor {
+                    next.append(ns.substring(with: NSRange(location: cursor, length: r.location - cursor)))
+                }
+                if r.length > 0 {
+                    next.append(ns.substring(with: r))
+                }
+                cursor = r.location + r.length
+            }
+            if cursor < ns.length {
+                next.append(ns.substring(from: cursor))
+            }
+            return next
+        }
+
+        func replace(in text: String, with replacement: String) -> String {
+            let ns = text as NSString
+            let escaped = NSRegularExpression.escapedTemplate(for: replacement)
+            return regex.stringByReplacingMatches(
+                in: text,
+                options: [],
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: escaped
+            )
+        }
+        #endif
     }
 
     private enum PreTokenStep: Sendable {
@@ -55,7 +138,7 @@ public struct LLMTokenizer: Sendable {
     }
 
     public init(data: Data) throws {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try LLMJSON.object(from: data) as? [String: Any],
               let model = root["model"] as? [String: Any],
               let vocab = model["vocab"] as? [String: Any] else {
             throw LLMError.loadFailed("invalid tokenizer.json: missing model.vocab")
@@ -63,11 +146,11 @@ public struct LLMTokenizer: Sendable {
 
         var maxID = -1
         for (_, v) in vocab {
-            if let id = (v as? NSNumber)?.intValue, id > maxID { maxID = id }
+            if let id = LLMJSON.int(v), id > maxID { maxID = id }
         }
         let addedRaw = root["added_tokens"] as? [[String: Any]] ?? []
         for entry in addedRaw {
-            if let id = (entry["id"] as? NSNumber)?.intValue, id > maxID { maxID = id }
+            if let id = LLMJSON.int(entry["id"]), id > maxID { maxID = id }
         }
         guard maxID >= 0 else {
             throw LLMError.loadFailed("invalid tokenizer.json: empty vocab")
@@ -77,7 +160,7 @@ public struct LLMTokenizer: Sendable {
         var tokenToID: [String: Int] = [:]
         tokenToID.reserveCapacity(vocab.count + addedRaw.count)
         for (tok, v) in vocab {
-            guard let id = (v as? NSNumber)?.intValue, id >= 0 else { continue }
+            guard let id = LLMJSON.int(v), id >= 0 else { continue }
             idToToken[id] = tok
             tokenToID[tok] = id
         }
@@ -86,7 +169,7 @@ public struct LLMTokenizer: Sendable {
         var specialIDs = Set<Int>()
         for entry in addedRaw {
             guard let content = entry["content"] as? String,
-                  let id = (entry["id"] as? NSNumber)?.intValue,
+                  let id = LLMJSON.int(entry["id"]),
                   id >= 0 && id < idToToken.count else { continue }
             idToToken[id] = content
             tokenToID[content] = id
@@ -461,7 +544,7 @@ public struct LLMTokenizer: Sendable {
     }
 
     private static func parseNormalizer(_ obj: Any?, isMetaspace: Bool) throws -> [NormalizerStep] {
-        guard let obj, !(obj is NSNull) else { return [] }
+        guard let obj, !LLMJSON.isNull(obj) else { return [] }
         guard let dict = obj as? [String: Any], let type = dict["type"] as? String else {
             throw LLMError.loadFailed("invalid tokenizer.json: malformed normalizer")
         }
@@ -479,10 +562,15 @@ public struct LLMTokenizer: Sendable {
             return [.nfc]
         case "NFKC":
             return [.nfkc]
+        #if os(Android)
+        case "NFD", "NFKD":
+            throw LLMError.loadFailed("\(type) normalization isn't available on Android")
+        #else
         case "NFD":
             return [.nfd]
         case "NFKD":
             return [.nfkd]
+        #endif
         case "Lowercase":
             return [.lowercase]
         case "Prepend":
@@ -503,13 +591,13 @@ public struct LLMTokenizer: Sendable {
                 return lit.isEmpty ? [] : [.replaceLiteral(lit, content)]
             }
             if let regexStr = pattern["Regex"] as? String {
-                let rx: NSRegularExpression
+                let rx: CompiledRegex
                 do {
-                    rx = try NSRegularExpression(pattern: regexStr, options: [])
+                    rx = try CompiledRegex(pattern: regexStr)
                 } catch {
                     throw LLMError.loadFailed("unsupported Replace normalizer regex: \(error)")
                 }
-                return [.replaceRegex(CompiledRegex(regex: rx), content)]
+                return [.replaceRegex(rx, content)]
             }
             throw LLMError.loadFailed("unsupported Replace normalizer pattern")
         case "Strip":
@@ -525,6 +613,15 @@ public struct LLMTokenizer: Sendable {
         var current = text
         for step in steps {
             switch step {
+            #if os(Android)
+            // The host's java.text.Normalizer. Android has no NFD or NFKD here: parseNormalizer refuses them.
+            case .nfc:
+                current = current.nfc
+            case .nfkc:
+                current = current.nfkc
+            case .nfd, .nfkd:
+                break
+            #else
             case .nfc:
                 current = current.precomposedStringWithCanonicalMapping
             case .nfkc:
@@ -533,6 +630,7 @@ public struct LLMTokenizer: Sendable {
                 current = current.decomposedStringWithCanonicalMapping
             case .nfkd:
                 current = current.decomposedStringWithCompatibilityMapping
+            #endif
             case .lowercase:
                 current = current.lowercased()
             case .prepend(let prefix):
@@ -542,14 +640,7 @@ public struct LLMTokenizer: Sendable {
             case .replaceLiteral(let target, let replacement):
                 current = current.replacingOccurrences(of: target, with: replacement)
             case .replaceRegex(let compiled, let replacement):
-                let ns = current as NSString
-                let escaped = NSRegularExpression.escapedTemplate(for: replacement)
-                current = compiled.regex.stringByReplacingMatches(
-                    in: current,
-                    options: [],
-                    range: NSRange(location: 0, length: ns.length),
-                    withTemplate: escaped
-                )
+                current = compiled.replace(in: current, with: replacement)
             case .strip(let left, let right):
                 var scalars = current.unicodeScalars[...]
                 if left {
@@ -569,7 +660,7 @@ public struct LLMTokenizer: Sendable {
     }
 
     private static func parseByteLevelPreTokenizer(_ obj: Any?) throws -> [PreTokenStep] {
-        guard let obj, !(obj is NSNull) else {
+        guard let obj, !LLMJSON.isNull(obj) else {
             return [.byteLevel(addPrefixSpace: false, useRegex: true)]
         }
         guard let dict = obj as? [String: Any], let type = dict["type"] as? String else {
@@ -599,13 +690,13 @@ public struct LLMTokenizer: Sendable {
                 throw LLMError.loadFailed("invalid Split pre_tokenizer: missing pattern")
             }
             if let regexStr = pattern["Regex"] as? String {
-                let rx: NSRegularExpression
+                let rx: CompiledRegex
                 do {
-                    rx = try NSRegularExpression(pattern: regexStr, options: [])
+                    rx = try CompiledRegex(pattern: regexStr)
                 } catch {
                     throw LLMError.loadFailed("unsupported Split pre_tokenizer regex: \(error)")
                 }
-                return [.splitRegex(CompiledRegex(regex: rx))]
+                return [.splitRegex(rx)]
             }
             if let lit = pattern["String"] as? String {
                 return lit.isEmpty ? [] : [.splitLiteral(lit)]
@@ -630,26 +721,7 @@ public struct LLMTokenizer: Sendable {
             case .splitRegex(let compiled):
                 var next: [String] = []
                 for piece in pieces where !piece.isEmpty {
-                    let ns = piece as NSString
-                    let matches = compiled.regex.matches(in: piece, options: [], range: NSRange(location: 0, length: ns.length))
-                    if matches.isEmpty {
-                        next.append(piece)
-                        continue
-                    }
-                    var cursor = 0
-                    for m in matches {
-                        let r = m.range
-                        if r.location > cursor {
-                            next.append(ns.substring(with: NSRange(location: cursor, length: r.location - cursor)))
-                        }
-                        if r.length > 0 {
-                            next.append(ns.substring(with: r))
-                        }
-                        cursor = r.location + r.length
-                    }
-                    if cursor < ns.length {
-                        next.append(ns.substring(from: cursor))
-                    }
+                    next.append(contentsOf: compiled.split(piece))
                 }
                 pieces = next
             case .splitLiteral(let lit):

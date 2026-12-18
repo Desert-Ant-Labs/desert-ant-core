@@ -184,7 +184,11 @@ class LoadedModelTest {
     @Test fun closeRacingAStartingRunNeverLetsItRunUncancelled() {
         // The gap is a few instructions wide, so close() is aimed at it: it waits until the call has entered
         // withHandle (inFlight is 1), then spins a varying while before closing.
-        val inFlight = LoadedModel::class.java.getDeclaredField("inFlight").apply { isAccessible = true }
+        val handleField = LoadedModel::class.java.getDeclaredField("handle").apply { isAccessible = true }
+        val inFlightField = NativeHandle::class.java.getDeclaredField("inFlight").apply { isAccessible = true }
+        val inFlight = object {
+            fun getInt(model: LoadedModel) = inFlightField.getInt(handleField.get(model))
+        }
         repeat(5_000) { round ->
             val native = RacingNative()
             val model = model(native)
