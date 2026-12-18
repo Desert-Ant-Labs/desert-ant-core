@@ -20,6 +20,7 @@ public final class GptOssModel: @unchecked Sendable {
     public private(set) var kvCapacity: Int
     private var kvCaps: [Int]
     public private(set) var position: Int = 0
+    private var kvWrittenThrough: Int = 0
 
     private var kCache: [[Float]]
     private var vCache: [[Float]]
@@ -91,6 +92,7 @@ public final class GptOssModel: @unchecked Sendable {
 
     public func reset() {
         position = 0
+        kvWrittenThrough = 0
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
             let s = weights.shape
@@ -116,9 +118,10 @@ public final class GptOssModel: @unchecked Sendable {
         if newPosition == position { return }
         let s = weights.shape
         if s.slideWindow > 0 {
+            let written = max(position, kvWrittenThrough)
             for i in 0..<s.layers where !weights.layers[i].isGlobal {
                 try AntLLMKVDefaults.validateSlidingWindowRewind(
-                    currentPosition: position,
+                    currentPosition: written,
                     newPosition: newPosition,
                     slideWindow: s.slideWindow,
                     ringCapacity: kvCaps[i]
@@ -312,6 +315,7 @@ public final class GptOssModel: @unchecked Sendable {
         }
 
         position += 1
+        kvWrittenThrough = max(kvWrittenThrough, position)
         guard computeLogits else { return [] }
 
         h.withUnsafeBufferPointer { hp in

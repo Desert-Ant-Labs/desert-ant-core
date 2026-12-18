@@ -85,6 +85,17 @@ int ag_thread_attn_tile_pipelines(void);
 /// Tests only: Qwen3.5 models this thread opens run the tiled prefill attention without the sigmoid gate (nonzero), or
 /// with it (0). A negative control: a test of the tiled attention must see the difference.
 void ag_thread_attn_tile_no_gate(int on);
+/// Tests only, on this thread: overrides maxStorageBufferRange, maxMemoryAllocationSize and usable GPU heap memory on
+/// Vulkan contexts this thread opens (0 leaves each limit at what the device reports).
+void ag_thread_vk_limits(uint64_t max_storage_range, uint64_t max_alloc_size, uint64_t gpu_mem_bytes);
+/// Tests only, on this thread: routes ag_devices and vkl_open to an in-memory Vulkan 1.3 device without opening the
+/// system loader, using the given limits (0 picks defaults: 4GB - 1 storage range, 4GB max allocation, 16GB GPU memory).
+/// Device-local buffers record their sizes without allocating multi-gigabyte host backing memory, so tests without a GPU
+/// can exercise multi-gigabyte KV layouts and limit checks. Resets the fake device's buffer counters.
+void ag_thread_fake_vk_device(int on, uint64_t max_storage_range, uint64_t max_alloc_size, uint64_t gpu_mem_bytes);
+uint64_t ag_thread_fake_vk_max_buffer(void);
+uint64_t ag_thread_fake_vk_live_bytes(void);
+int ag_thread_fake_vk_buffer_count(void);
 
 typedef struct ag_ctx ag_ctx;
 typedef struct ag_buf ag_buf;

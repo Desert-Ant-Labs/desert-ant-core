@@ -21,6 +21,7 @@ public final class InklingModel: @unchecked Sendable {
     private let visitIsSwaRing: [Bool]
     private var kvCaps: [Int]
     public private(set) var position: Int = 0
+    private var kvWrittenThrough: Int = 0
     private var prefixTracker = AntLLMPrefixEpochTracker()
 
     public struct PrefixSnapshot: Sendable {
@@ -34,8 +35,12 @@ public final class InklingModel: @unchecked Sendable {
         fileprivate let mlpConvState: [[Float]]
     }
 
-    private var kCache: [[Float]]
-    private var vCache: [[Float]]
+    // Per-32 symmetric Q8_0 KV cache (128 int8 + 4 fp32 scales per hd=128 head = 144 B/hd vs 512 B/hd FP32).
+    // Cuts 1M CPU KV footprint by 72% (64 GiB -> 18 GiB across global visits) and matches GPU Q8_0 parity.
+    private var kCacheQ: [[Int8]]
+    private var kCacheS: [[Float]]
+    private var vCacheQ: [[Int8]]
+    private var vCacheS: [[Float]]
     private var kConvState: [[Float]]
     private var vConvState: [[Float]]
     private var attnConvState: [[Float]]
@@ -79,8 +84,11 @@ public final class InklingModel: @unchecked Sendable {
             isSwaRing[il] ? s.swaWindow : initCap
         }
         self.kvCaps = caps
-        self.kCache = (0..<visits).map { il in [Float](repeating: 0, count: caps[il] * kvD) }
-        self.vCache = (0..<visits).map { il in [Float](repeating: 0, count: caps[il] * kvD) }
+        let kvS = kvD / 32
+        self.kCacheQ = (0..<visits).map { il in [Int8](repeating: 0, count: caps[il] * kvD) }
+        self.kCacheS = (0..<visits).map { il in [Float](repeating: 0, count: caps[il] * kvS) }
+        self.vCacheQ = (0..<visits).map { il in [Int8](repeating: 0, count: caps[il] * kvD) }
+        self.vCacheS = (0..<visits).map { il in [Float](repeating: 0, count: caps[il] * kvS) }
         self.kConvState = (0..<visits).map { _ in [Float](repeating: 0, count: hist * kvD) }
         self.vConvState = (0..<visits).map { _ in [Float](repeating: 0, count: hist * kvD) }
         self.attnConvState = (0..<visits).map { _ in [Float](repeating: 0, count: hist * s.width) }
@@ -92,24 +100,30 @@ public final class InklingModel: @unchecked Sendable {
         let newCap = AntLLMKVDefaults.nextCapacity(current: kvCapacity, needed: needed, maxContext: maxContext)
         let s = weights.shape
         let kvD = s.kvHeads * s.headDim
-        let validCount = position * kvD
+        let kvS = kvD / 32
+        let validQ = position * kvD
+        let validS = position * kvS
         for il in 0..<kvCaps.count where !visitIsSwaRing[il] {
-            var newK = [Float](repeating: 0, count: newCap * kvD)
-            var newV = [Float](repeating: 0, count: newCap * kvD)
-            if validCount > 0 {
-                kCache[il].withUnsafeBufferPointer { src in
-                    newK.withUnsafeMutableBufferPointer { dst in
-                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
-                    }
+            var newKQ = [Int8](repeating: 0, count: newCap * kvD)
+            var newKS = [Float](repeating: 0, count: newCap * kvS)
+            var newVQ = [Int8](repeating: 0, count: newCap * kvD)
+            var newVS = [Float](repeating: 0, count: newCap * kvS)
+            if validQ > 0 {
+                kCacheQ[il].withUnsafeBufferPointer { src in
+                    newKQ.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validQ) }
                 }
-                vCache[il].withUnsafeBufferPointer { src in
-                    newV.withUnsafeMutableBufferPointer { dst in
-                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
-                    }
+                kCacheS[il].withUnsafeBufferPointer { src in
+                    newKS.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validS) }
+                }
+                vCacheQ[il].withUnsafeBufferPointer { src in
+                    newVQ.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validQ) }
+                }
+                vCacheS[il].withUnsafeBufferPointer { src in
+                    newVS.withUnsafeMutableBufferPointer { dst in dst.baseAddress!.update(from: src.baseAddress!, count: validS) }
                 }
             }
-            kCache[il] = newK
-            vCache[il] = newV
+            kCacheQ[il] = newKQ; kCacheS[il] = newKS
+            vCacheQ[il] = newVQ; vCacheS[il] = newVS
             kvCaps[il] = newCap
         }
         kvCapacity = newCap
@@ -120,10 +134,13 @@ public final class InklingModel: @unchecked Sendable {
         let clamped = min(maxContext, max(1, cap))
         let s = weights.shape
         let kvD = s.kvHeads * s.headDim
+        let kvS = kvD / 32
         for il in 0..<kvCaps.count where !visitIsSwaRing[il] {
             kvCaps[il] = clamped
-            kCache[il] = [Float](repeating: 0, count: clamped * kvD)
-            vCache[il] = [Float](repeating: 0, count: clamped * kvD)
+            kCacheQ[il] = [Int8](repeating: 0, count: clamped * kvD)
+            kCacheS[il] = [Float](repeating: 0, count: clamped * kvS)
+            vCacheQ[il] = [Int8](repeating: 0, count: clamped * kvD)
+            vCacheS[il] = [Float](repeating: 0, count: clamped * kvS)
         }
         kvCapacity = clamped
     }
@@ -136,15 +153,19 @@ public final class InklingModel: @unchecked Sendable {
             if !mlpConvState[i].isEmpty { mlpConvState[i].withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
         }
         position = 0
+        kvWrittenThrough = 0
         prefixTracker.recordReset()
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
             let s = weights.shape
             let kvD = s.kvHeads * s.headDim
+            let kvS = kvD / 32
             for il in 0..<kvCaps.count where !visitIsSwaRing[il] {
                 kvCaps[il] = initCap
-                kCache[il] = [Float](repeating: 0, count: initCap * kvD)
-                vCache[il] = [Float](repeating: 0, count: initCap * kvD)
+                kCacheQ[il] = [Int8](repeating: 0, count: initCap * kvD)
+                kCacheS[il] = [Float](repeating: 0, count: initCap * kvS)
+                vCacheQ[il] = [Int8](repeating: 0, count: initCap * kvD)
+                vCacheS[il] = [Float](repeating: 0, count: initCap * kvS)
             }
             kvCapacity = initCap
         }
@@ -175,9 +196,10 @@ public final class InklingModel: @unchecked Sendable {
         )
         let s = weights.shape
         if s.swaWindow > 0 {
+            let written = max(position, kvWrittenThrough)
             for il in 0..<kvCaps.count where visitIsSwaRing[il] {
                 try AntLLMKVDefaults.validateSlidingWindowRewind(
-                    currentPosition: position,
+                    currentPosition: written,
                     newPosition: snapshot.position,
                     slideWindow: s.swaWindow,
                     ringCapacity: kvCaps[il]
@@ -189,6 +211,7 @@ public final class InklingModel: @unchecked Sendable {
         attnConvState = snapshot.attnConvState
         mlpConvState = snapshot.mlpConvState
         position = snapshot.position
+        if snapshot.position == 0 { kvWrittenThrough = 0 }
         prefixTracker.recordRewind(to: snapshot.position)
     }
 
@@ -522,6 +545,9 @@ public final class InklingModel: @unchecked Sendable {
             let cap = kvCaps[il]
             let slot = pos % cap
             let kvSlotOff = slot * kvD
+            let kvS = kvD / 32
+            let kvSlotSOff = slot * kvS
+            let blocksPerHead = hd / 32
             for kvh in 0..<s.kvHeads {
                 let off = kvh * hd
                 var ss: Float = 0
@@ -531,7 +557,22 @@ public final class InklingModel: @unchecked Sendable {
                 }
                 let nrm = sqrtf(ss)
                 let sc: Float = (nrm > weights.qkClip) ? (weights.qkClip / nrm) : 1.0
-                for d in 0..<hd { kCache[il][kvSlotOff + off + d] = kConv[off + d] * sc }
+                for b in 0..<blocksPerHead {
+                    let b0 = b * 32
+                    var amax: Float = 0
+                    for j in 0..<32 {
+                        let a = abs(kConv[off + b0 + j] * sc)
+                        if a > amax { amax = a }
+                    }
+                    let qSc = amax * (1.0 / 127.0)
+                    let invQ: Float = qSc > 0 ? (127.0 / amax) : 0
+                    kCacheS[il][kvSlotSOff + kvh * blocksPerHead + b] = qSc
+                    let qBase = kvSlotOff + off + b0
+                    for j in 0..<32 {
+                        let q = Int(rintf(kConv[off + b0 + j] * sc * invQ))
+                        kCacheQ[il][qBase + j] = Int8(max(-127, min(127, q)))
+                    }
+                }
             }
             for kvh in 0..<s.kvHeads {
                 let off = kvh * hd
@@ -541,7 +582,22 @@ public final class InklingModel: @unchecked Sendable {
                     ss = fmaf(v, v, ss)
                 }
                 let inv = 1.0 / sqrtf(ss / Float(hd) + weights.rmsEps)
-                for d in 0..<hd { vCache[il][kvSlotOff + off + d] = vConv[off + d] * inv }
+                for b in 0..<blocksPerHead {
+                    let b0 = b * 32
+                    var amax: Float = 0
+                    for j in 0..<32 {
+                        let a = abs(vConv[off + b0 + j] * inv)
+                        if a > amax { amax = a }
+                    }
+                    let qSc = amax * (1.0 / 127.0)
+                    let invQ: Float = qSc > 0 ? (127.0 / amax) : 0
+                    vCacheS[il][kvSlotSOff + kvh * blocksPerHead + b] = qSc
+                    let qBase = kvSlotOff + off + b0
+                    for j in 0..<32 {
+                        let q = Int(rintf(vConv[off + b0 + j] * inv * invQ))
+                        vCacheQ[il][qBase + j] = Int8(max(-127, min(127, q)))
+                    }
+                }
             }
             for rh in 0..<s.heads {
                 let rOff = rh * s.dRel
@@ -574,63 +630,75 @@ public final class InklingModel: @unchecked Sendable {
             let relBiasPtr = ly.relBias
             qBuf.withUnsafeBufferPointer { qp in
                 rBuf.withUnsafeBufferPointer { rp in
-                    kCache[il].withUnsafeBufferPointer { kp in
-                        vCache[il].withUnsafeBufferPointer { vp in
-                            wqgrBuf.withUnsafeBufferPointer { wp in
-                                sinkBuf.withUnsafeBufferPointer { sp in
-                                    attOut.withUnsafeMutableBufferPointer { aop in
-                                        let qPtr = qp.baseAddress!
-                                        let rPtr = rp.baseAddress!
-                                        let kPtr = kp.baseAddress!
-                                        let vPtr = vp.baseAddress!
-                                        let wPtr = wp.baseAddress!
-                                        let sPtr = sp.baseAddress!
-                                        let aPtr = aop.baseAddress!
-                                        let doHead: (Int, Int) -> Void = { ha, hb in
-                                            var locScores = [Float](repeating: 0, count: span)
-                                            for h in ha..<hb {
-                                                let kvh = h / gqa
-                                                let qOff = h * hd
-                                                let rOff = h * dRel
-                                                let sinkLogit = sPtr[h]
-                                                var mx = sinkLogit
-                                                for idx in 0..<span {
-                                                    let p = kStart + idx
-                                                    let pSlot = p % cap
-                                                    let kOff = pSlot * kvD + kvh * hd
-                                                    var dot: Float = 0
-                                                    for d in 0..<hd { dot = fmaf(qPtr[qOff + d], kPtr[kOff + d], dot) }
-                                                    var sc = dot * invSqrtHD
-                                                    let dist = pos - p
-                                                    if dist < relExtent {
-                                                        let rbOff = dist * dRel
-                                                        for d in 0..<dRel { sc = fmaf(rPtr[rOff + d], relBiasPtr[rbOff + d], sc) }
+                    kCacheQ[il].withUnsafeBufferPointer { kqp in
+                        kCacheS[il].withUnsafeBufferPointer { ksp in
+                            vCacheQ[il].withUnsafeBufferPointer { vqp in
+                                vCacheS[il].withUnsafeBufferPointer { vsp in
+                                    wqgrBuf.withUnsafeBufferPointer { wp in
+                                        sinkBuf.withUnsafeBufferPointer { sp in
+                                            attOut.withUnsafeMutableBufferPointer { aop in
+                                                let qPtr = qp.baseAddress!
+                                                let rPtr = rp.baseAddress!
+                                                let kqPtr = kqp.baseAddress!
+                                                let ksPtr = ksp.baseAddress!
+                                                let vqPtr = vqp.baseAddress!
+                                                let vsPtr = vsp.baseAddress!
+                                                let wPtr = wp.baseAddress!
+                                                let sPtr = sp.baseAddress!
+                                                let aPtr = aop.baseAddress!
+                                                let doHead: (Int, Int) -> Void = { ha, hb in
+                                                    for h in ha..<hb {
+                                                        let kvh = h / gqa
+                                                        let qOff = h * hd
+                                                        let rOff = h * dRel
+                                                        let sinkLogit = sPtr[h]
+                                                        var mx = sinkLogit
+                                                        var l: Float = 1.0
+                                                        for d in 0..<hd { aPtr[qOff + d] = 0 }
+                                                        for idx in 0..<span {
+                                                            let p = kStart + idx
+                                                            let pSlot = p % cap
+                                                            let kOff = pSlot * kvD + kvh * hd
+                                                            let sOff = pSlot * kvS + kvh * blocksPerHead
+                                                            var dot: Float = 0
+                                                            for b in 0..<blocksPerHead {
+                                                                let bOff = b * 32
+                                                                var bDot: Float = 0
+                                                                for j in 0..<32 {
+                                                                    bDot = fmaf(qPtr[qOff + bOff + j], Float(kqPtr[kOff + bOff + j]), bDot)
+                                                                }
+                                                                dot = fmaf(bDot, ksPtr[sOff + b], dot)
+                                                            }
+                                                            var sc = dot * invSqrtHD
+                                                            let dist = pos - p
+                                                            if dist < relExtent {
+                                                                let rbOff = dist * dRel
+                                                                for d in 0..<dRel { sc = fmaf(rPtr[rOff + d], relBiasPtr[rbOff + d], sc) }
+                                                            }
+                                                            let mNew = sc > mx ? sc : mx
+                                                            let corr = expf(mx - mNew)
+                                                            let e = expf(sc - mNew)
+                                                            l = l * corr + e
+                                                            mx = mNew
+                                                            for b in 0..<blocksPerHead {
+                                                                let bOff = b * 32
+                                                                let wt = e * vsPtr[sOff + b]
+                                                                for j in 0..<32 {
+                                                                    aPtr[qOff + bOff + j] = fmaf(wt, Float(vqPtr[kOff + bOff + j]), aPtr[qOff + bOff + j] * corr)
+                                                                }
+                                                            }
+                                                        }
+                                                        let invL = 1.0 / l
+                                                        let gOff = qD + qOff
+                                                        for d in 0..<hd { aPtr[qOff + d] *= invL * Self.sigmoid(wPtr[gOff + d]) }
                                                     }
-                                                    locScores[idx] = sc
-                                                    if sc > mx { mx = sc }
                                                 }
-                                                var l = expf(sinkLogit - mx)
-                                                for idx in 0..<span {
-                                                    let e = expf(locScores[idx] - mx)
-                                                    locScores[idx] = e
-                                                    l += e
+                                                if threads > 1 && span >= 16 {
+                                                    pool.parallelFor(s.heads, doHead)
+                                                } else {
+                                                    doHead(0, s.heads)
                                                 }
-                                                let invL = 1.0 / l
-                                                for d in 0..<hd { aPtr[qOff + d] = 0 }
-                                                for idx in 0..<span {
-                                                    let wt = locScores[idx] * invL
-                                                    let pSlot = (kStart + idx) % cap
-                                                    let vOff = pSlot * kvD + kvh * hd
-                                                    for d in 0..<hd { aPtr[qOff + d] = fmaf(wt, vPtr[vOff + d], aPtr[qOff + d]) }
-                                                }
-                                                let gOff = qD + qOff
-                                                for d in 0..<hd { aPtr[qOff + d] *= Self.sigmoid(wPtr[gOff + d]) }
                                             }
-                                        }
-                                        if threads > 1 && span >= 16 {
-                                            pool.parallelFor(s.heads, doHead)
-                                        } else {
-                                            doHead(0, s.heads)
                                         }
                                     }
                                 }
@@ -795,6 +863,7 @@ public final class InklingModel: @unchecked Sendable {
         }
 
         position += 1
+        kvWrittenThrough = max(kvWrittenThrough, position)
         guard computeLogits else { return [] }
 
         var finalX = [Float](repeating: 0, count: W)
@@ -825,6 +894,7 @@ public final class InklingModel: @unchecked Sendable {
             throw AntKernelsError.format("\(basePos + prompt.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
         }
         if resetCache { reset() }
+        ensureKVCapacity(position + prompt.count)
         let stops = stop ?? [weights.shape.eos]
         var picker = Picker(sampling)
         var out: [Int] = []

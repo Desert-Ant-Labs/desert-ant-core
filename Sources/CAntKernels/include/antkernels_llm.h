@@ -85,6 +85,13 @@ void ant_llm_delta_step(const float *q, const float *k, const float *v, const fl
 void ant_llm_swiglu(const float *gu, float *y, int n, int ff);
 void ant_llm_geglu(const float *gu, float *y, int n, int ff);
 void ant_llm_topk_route(const float *logits, int experts, int k, int renorm, int *ids, float *wts);
+void ant_llm_idx_score_range(const float *q, const float *k_cache, float *scores,
+                             int g0, int g1, int idx_heads, int idx_dim, float scale);
+void ant_llm_q8_quantize(const float *src, int n, int8_t *dst_q, uint16_t *dst_s);
+void ant_llm_idx_score_range_q8(const float *q, const int8_t *k_q, const uint16_t *k_s, float *scores,
+                                int g0, int g1, int idx_heads, int idx_dim, float scale);
+float ant_llm_q8_dot(const float *q, const int8_t *k_q, const uint16_t *k_s, int n);
+void ant_llm_q8_axpy(float *acc, float w, const int8_t *v_q, const uint16_t *v_s, int n);
 
 #ifdef __cplusplus
 }

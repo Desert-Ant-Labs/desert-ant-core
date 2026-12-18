@@ -24,7 +24,9 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
 
     public var position: Int { Int(al_g4_position(handle)) }
 
-    private static func makeMatDesc(_ m: AntLLMMatrix) -> al_g4_mat_desc {
+    /// al_g4_open takes every matrix here.
+    private static func makeMatDesc(_ m: AntLLMMatrix) throws -> al_g4_mat_desc {
+        try m.requireVulkanReadable(by: "Gemma 4")
         let codesBytes: Int
         switch m.kind {
         case .nl4, .q4, .q5, .nv4: codesBytes = m.rows * m.cols / 2
@@ -98,15 +100,14 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
 
     public init(path: String, context: Int = 2048, deviceIndex: Int = -1) throws {
         let w = try Gemma4Weights(path: path)
-        try AntLLMMatrix.refuseVulkanOuterScales(in: w)
         self.weights = w
         let s = w.shape
         let ctx = min(max(1, context), s.maxPositions)
         self.maxContext = ctx
 
-        let layerDescs: [al_g4_layer_desc] = w.layers.map { ly in
+        let layerDescs: [al_g4_layer_desc] = try w.layers.map { ly in
             let qkvMat = ly.hasKV ? ly.qkv! : ly.q!
-            return al_g4_layer_desc(
+            return try al_g4_layer_desc(
                 is_global: ly.isGlobal ? 1 : 0,
                 has_kv: ly.hasKV ? 1 : 0,
                 prev_kv: Int32(ly.prevKV),
@@ -129,6 +130,8 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
             )
         }
 
+        let pleProjDesc = try Self.makeMatDesc(w.pleProj), headDesc = try Self.makeMatDesc(w.head)
+
         var code: Int32 = 0
         var err = [CChar](repeating: 0, count: 256)
         let h: OpaquePointer? = layerDescs.withUnsafeBufferPointer { lbp in
@@ -150,8 +153,8 @@ public final class Gemma4VulkanModel: @unchecked Sendable {
                 inv_global: w.invGlobal,
                 ple_norm: w.pleNorm,
                 final_norm: w.finalNorm,
-                ple_proj_global: Self.makeMatDesc(w.pleProj),
-                head: Self.makeMatDesc(w.head),
+                ple_proj_global: pleProjDesc,
+                head: headDesc,
                 ple_embed_q8: w.pleEmbedQ8,
                 ple_embed_scales: w.pleEmbedScales,
                 layer_descs: lbp.baseAddress

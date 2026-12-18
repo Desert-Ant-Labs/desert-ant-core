@@ -20,6 +20,7 @@ public final class Gemma4Model: @unchecked Sendable {
     public private(set) var kvCapacity: Int
     private var kvCapacities: [Int]
     public private(set) var position: Int = 0
+    private var kvWrittenThrough: Int = 0
 
     private var kCache: [[Float]]
     private var vCache: [[Float]]
@@ -151,6 +152,7 @@ public final class Gemma4Model: @unchecked Sendable {
 
     public func reset() {
         position = 0
+        kvWrittenThrough = 0
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
             let s = weights.shape
@@ -179,9 +181,10 @@ public final class Gemma4Model: @unchecked Sendable {
         if newPosition == position { return }
         let s = weights.shape
         if s.slideWindow > 0 {
+            let written = max(position, kvWrittenThrough)
             for i in 0..<s.firstKVShared where !weights.layers[i].isGlobal {
                 try AntLLMKVDefaults.validateSlidingWindowRewind(
-                    currentPosition: position,
+                    currentPosition: written,
                     newPosition: newPosition,
                     slideWindow: s.slideWindow,
                     ringCapacity: kvCapacities[i]
@@ -400,6 +403,7 @@ public final class Gemma4Model: @unchecked Sendable {
         }
 
         position += 1
+        kvWrittenThrough = max(kvWrittenThrough, position)
         guard computeLogits else { return [] }
 
         hBuf.withUnsafeBufferPointer { hp in
@@ -714,6 +718,7 @@ public final class Gemma4Model: @unchecked Sendable {
         }
 
         position += T
+        kvWrittenThrough = max(kvWrittenThrough, position)
         guard computeLastLogits else { return [] }
 
         // KV-shared layers (!ly.hasKV) never write KV cache, so only the final token needs them.

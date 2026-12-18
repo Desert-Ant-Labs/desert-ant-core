@@ -46,6 +46,10 @@ typedef struct {
     al_hyb_mat_desc o;
     const float *q_norm;
     const float *k_norm;
+    int has_indexer;
+    al_hyb_mat_desc idx_qk;
+    const float *idx_q_norm;
+    const float *idx_k_norm;
     // MoE + shared expert
     al_hyb_mat_desc router;
     al_hyb_mat_desc experts_up;
@@ -75,6 +79,7 @@ typedef struct {
     int heads, kv_heads, head_dim, rope_dims;
     int lin_k_heads, lin_v_heads, lin_k_dim, lin_v_dim, conv_kernel;
     int experts, top_k, expert_ff, shared_ff;
+    int idx_heads, idx_dim, idx_budget, idx_group;
     int ple_layer, ngram, ngram_heads, ngram_dim, ple_conv;
     float eps;
     const float *inv_freq;
@@ -103,6 +108,9 @@ al_hyb *al_hyb_open(int device_index, const al_hyb_desc *desc, int *code, char *
 void al_hyb_close(al_hyb *g);
 void al_hyb_reset(al_hyb *g);
 int al_hyb_position(const al_hyb *g);
+int al_hyb_kv_capacity(const al_hyb *g);
+int al_hyb_set_kv_capacity_for_testing(al_hyb *g, int cap);
+const char *al_hyb_last_error(const al_hyb *g);
 const char *al_hyb_device_name(const al_hyb *g);
 int al_hyb_host_head(const al_hyb *g);
 /* The subgroup size the DeltaNet and PLE decode and verify copies are pinned to; 0 when the driver picks. */

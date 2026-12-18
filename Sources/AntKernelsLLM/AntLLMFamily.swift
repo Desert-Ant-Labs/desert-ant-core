@@ -50,11 +50,23 @@ public struct AntLLMMatrix: @unchecked Sendable {
     package let high: UnsafePointer<UInt32>?
     package let outerScales: UnsafePointer<Float>?
     public let expertCount: Int
+    /// The matrix's name in its file, for errors; empty for one built in memory.
+    public let name: String
 
     package init(kind: AntLLMQuant, rows: Int, cols: Int, codes: UnsafeRawPointer, scales: UnsafeRawPointer?,
-                 high: UnsafePointer<UInt32>?, outerScales: UnsafePointer<Float>?, expertCount: Int) {
+                 high: UnsafePointer<UInt32>?, outerScales: UnsafePointer<Float>?, expertCount: Int, name: String = "") {
         self.kind = kind; self.rows = rows; self.cols = cols; self.codes = codes
         self.scales = scales; self.high = high; self.outerScales = outerScales; self.expertCount = expertCount
+        self.name = name
+    }
+
+    /// Refuses an NV4 matrix for a Vulkan runner that would read it on the GPU. The dense, DiffusionGemma, Gemma 4,
+    /// Hybrid and Qwen3.5 Vulkan shaders read no NV4 matrix and so apply no NV4 outer scale, and their libraries refuse
+    /// to open with one; this names the matrix first. Matrices a runner reads on the CPU, such as a separate embedding
+    /// table, go through `cMat()`, which applies the outer scale, so a runner checks only what its GPU descriptors take.
+    package func requireVulkanReadable(by runner: String) throws {
+        guard kind == .nv4 else { return }
+        throw AntKernelsError.format("\(name) is an NV4 matrix, which the \(runner) Vulkan runner can't read")
     }
 
     func cMat(outerScale: Float? = nil) -> ant_llm_mat {
@@ -67,43 +79,6 @@ public struct AntLLMMatrix: @unchecked Sendable {
         let outer = (kind == .nv4 && outerScales != nil && expertIndex < expertCount) ? outerScales![expertIndex] : 1.0
         var base = cMat(outerScale: outer)
         return ant_llm_mat_slice(&base, Int32(r0), Int32(sliceRows), outer)
-    }
-
-    /// Refuses an NV4 matrix whose outer scales are not all 1. The dense, DiffusionGemma, Gemma 4, hybrid and Qwen3.5
-    /// Vulkan runners pass no outer scale to the GPU, so they would load such a file and decode wrong logits.
-    package func refuseVulkanOuterScales() throws {
-        guard kind == .nv4, let outerScales, expertCount > 0 else { return }
-        for i in 0..<expertCount where outerScales[i] != 1 {
-            throw AntKernelsError.format(
-                "this model's Vulkan runner can't apply NV4 outer scales, and the file has one of \(outerScales[i])")
-        }
-    }
-
-    /// Refuses every NV4 matrix with outer scales in a model's weights, however deep: in layers, in an optional
-    /// draft head, in nested weight structs.
-    package static func refuseVulkanOuterScales(in weights: Any) throws {
-        try refuse(weights, depth: 0)
-    }
-
-    private static func refuse(_ value: Any, depth: Int) throws {
-        if let m = value as? AntLLMMatrix { return try m.refuseVulkanOuterScales() }
-        guard depth < 8 else { return }
-        let mirror = Mirror(reflecting: value)
-        switch mirror.displayStyle {
-        case .struct?, .class?, .optional?, .tuple?:
-            break
-        case .collection?:
-            // An array of numbers holds no matrix; skip it rather than walk a vocabulary's worth of floats.
-            if let first = mirror.children.first?.value, first is any Numeric { return }
-        default:
-            return
-        }
-        for child in mirror.children { try refuse(child.value, depth: depth + 1) }
-        var parent = mirror.superclassMirror
-        while let p = parent {
-            for child in p.children { try refuse(child.value, depth: depth + 1) }
-            parent = p.superclassMirror
-        }
     }
 }
 
@@ -121,7 +96,7 @@ extension WeightTable {
             guard blockAligned else { throw AntKernelsError.format("\(name).nl requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
             let codes = try raw(name + ".nl", bytes: rows * cols / 2, alignment: 16)
             let scales = try raw(name + ".scales", bytes: rows * (cols / 32) * 2, alignment: 2)
-            return AntLLMMatrix(kind: .nl4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts)
+            return AntLLMMatrix(kind: .nl4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts, name: name)
         }
         if has(name + ".nl3") {
             guard blockAligned else { throw AntKernelsError.format("\(name).nl3 requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
@@ -129,52 +104,52 @@ extension WeightTable {
             let highName = has(name + ".high") ? name + ".high" : name + ".hi"
             let high = try raw(highName, bytes: rows * cols / 8, alignment: 4).assumingMemoryBound(to: UInt32.self)
             let scales = try raw(name + ".scales", bytes: rows * (cols / 32) * 2, alignment: 2)
-            return AntLLMMatrix(kind: .nl3, rows: rows, cols: cols, codes: codes, scales: scales, high: high, outerScales: nil, expertCount: experts)
+            return AntLLMMatrix(kind: .nl3, rows: rows, cols: cols, codes: codes, scales: scales, high: high, outerScales: nil, expertCount: experts, name: name)
         }
         if has(name + ".nl2") {
             guard blockAligned else { throw AntKernelsError.format("\(name).nl2 requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
             let codes = try raw(name + ".nl2", bytes: rows * cols / 4, alignment: 16)
             let scales = try raw(name + ".scales", bytes: rows * (cols / 32) * 2, alignment: 2)
-            return AntLLMMatrix(kind: .nl2, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts)
+            return AntLLMMatrix(kind: .nl2, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts, name: name)
         }
         if has(name + ".nv4") {
             guard blockAligned else { throw AntKernelsError.format("\(name).nv4 requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
             let codes = try raw(name + ".nv4", bytes: rows * cols / 2, alignment: 16)
             let scales = try raw(name + ".nvs", bytes: rows * (cols / 16), alignment: 4)
             let outer = try floats(name + ".nvo", experts)
-            return AntLLMMatrix(kind: .nv4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: outer, expertCount: experts)
+            return AntLLMMatrix(kind: .nv4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: outer, expertCount: experts, name: name)
         }
         if has(name + ".mx8") {
             guard blockAligned else { throw AntKernelsError.format("\(name).mx8 requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
             let codes = try raw(name + ".mx8", bytes: rows * cols, alignment: 16)
             let scales = try raw(name + ".mxs", bytes: rows * (cols / 32), alignment: 4)
-            return AntLLMMatrix(kind: .mx8, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts)
+            return AntLLMMatrix(kind: .mx8, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts, name: name)
         }
         if let codeBytes = size(name + ".codes") {
             guard blockAligned else { throw AntKernelsError.format("\(name).codes requires rows%4==0 and cols%32==0, got \(rows)x\(cols)") }
             let scales = try raw(name + ".scales", bytes: rows * (cols / 32) * 2, alignment: 2)
             if codeBytes == rows * cols {
                 let codes = try raw(name + ".codes", bytes: rows * cols, alignment: 16)
-                return AntLLMMatrix(kind: .q8, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts)
+                return AntLLMMatrix(kind: .q8, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts, name: name)
             }
             if codeBytes == rows * cols / 2 {
                 let codes = try raw(name + ".codes", bytes: rows * cols / 2, alignment: 16)
                 if has(name + ".high") {
                     let high = try raw(name + ".high", bytes: rows * cols / 8, alignment: 4).assumingMemoryBound(to: UInt32.self)
-                    return AntLLMMatrix(kind: .q5, rows: rows, cols: cols, codes: codes, scales: scales, high: high, outerScales: nil, expertCount: experts)
+                    return AntLLMMatrix(kind: .q5, rows: rows, cols: cols, codes: codes, scales: scales, high: high, outerScales: nil, expertCount: experts, name: name)
                 }
-                return AntLLMMatrix(kind: .q4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts)
+                return AntLLMMatrix(kind: .q4, rows: rows, cols: cols, codes: codes, scales: scales, high: nil, outerScales: nil, expertCount: experts, name: name)
             }
             throw AntKernelsError.format("\(name).codes holds \(codeBytes) bytes, expected \(rows * cols) (Q8) or \(rows * cols / 2) (Q4/Q5)")
         }
         if let rawBytes = size(name) {
             if rawBytes == rows * cols * 2 {
                 let codes = try raw(name, bytes: rawBytes, alignment: 2)
-                return AntLLMMatrix(kind: .f16, rows: rows, cols: cols, codes: codes, scales: nil, high: nil, outerScales: nil, expertCount: experts)
+                return AntLLMMatrix(kind: .f16, rows: rows, cols: cols, codes: codes, scales: nil, high: nil, outerScales: nil, expertCount: experts, name: name)
             }
             if rawBytes == rows * cols * 4 {
                 let codes = try raw(name, bytes: rawBytes, alignment: 4)
-                return AntLLMMatrix(kind: .f32, rows: rows, cols: cols, codes: codes, scales: nil, high: nil, outerScales: nil, expertCount: experts)
+                return AntLLMMatrix(kind: .f32, rows: rows, cols: cols, codes: codes, scales: nil, high: nil, outerScales: nil, expertCount: experts, name: name)
             }
             throw AntKernelsError.format("\(name) holds \(rawBytes) bytes, expected \(rows * cols * 2) (F16) or \(rows * cols * 4) (F32)")
         }
@@ -512,6 +487,8 @@ public final class HybridWeights: @unchecked Sendable {
         package let conv, decay, dtBias, gnorm: UnsafePointer<Float>?
         package let q, kv, o: AntLLMMatrix?
         package let qNorm, kNorm: UnsafePointer<Float>?
+        package let idxQK: AntLLMMatrix?
+        package let idxQNorm, idxKNorm: UnsafePointer<Float>?
         package let router, expertsUp, expertsDown, sharedUp, sharedDown: AntLLMMatrix
         package let sharedGate: UnsafePointer<Float>
     }
@@ -574,6 +551,12 @@ public final class HybridWeights: @unchecked Sendable {
         let finalNorm: UnsafePointer<Float>
         let full: Full?
         if t.has("mix.norm") {
+            if s.idxHeads > 0 {
+                guard s.idxDim > 0, s.ropeDims >= 0, s.ropeDims % 2 == 0, s.idxDim >= s.ropeDims,
+                      s.idxBudget > 0, s.idxGroup > 0, s.idxBudget % s.idxGroup == 0 else {
+                    throw AntKernelsError.format("invalid hybrid sparse indexer shape \(sh)")
+                }
+            }
             let mixNorm = try t.floats("mix.norm", HW)
             finalNorm = mixNorm
             let scalars = try t.floats("scalars", 2)
@@ -625,9 +608,11 @@ public final class HybridWeights: @unchecked Sendable {
                         dtBias: try t.floats("l\(i).dt_bias", s.linVHeads),
                         gnorm: try t.floats("l\(i).gnorm", s.linVDim),
                         q: nil, kv: nil, o: nil, qNorm: nil, kNorm: nil,
+                        idxQK: nil, idxQNorm: nil, idxKNorm: nil,
                         router: router, expertsUp: expertsUp, expertsDown: expertsDown,
                         sharedUp: sharedUp, sharedDown: sharedDown, sharedGate: sharedGate))
                 } else {
+                    let hasIdx = s.idxHeads > 0
                     layers.append(Layer(
                         isFullAttention: true, hcaNorm: hcaNorm, hcmNorm: hcmNorm,
                         hcaDown: hcaDown, hcaUp: hcaUp, hcaInject: hcaInject,
@@ -638,6 +623,9 @@ public final class HybridWeights: @unchecked Sendable {
                         o: try t.llmMatrix("l\(i).o", rows: W, cols: s.heads * s.headDim),
                         qNorm: try t.floats("l\(i).q_norm", s.headDim),
                         kNorm: try t.floats("l\(i).k_norm", s.headDim),
+                        idxQK: hasIdx ? try t.llmMatrix("l\(i).idx.qk", rows: (s.idxHeads + 1) * s.idxDim, cols: W) : nil,
+                        idxQNorm: hasIdx ? try t.floats("l\(i).idx.q_norm", s.idxDim) : nil,
+                        idxKNorm: hasIdx ? try t.floats("l\(i).idx.k_norm", s.idxDim) : nil,
                         router: router, expertsUp: expertsUp, expertsDown: expertsDown,
                         sharedUp: sharedUp, sharedDown: sharedDown, sharedGate: sharedGate))
                 }
@@ -653,6 +641,7 @@ public final class HybridWeights: @unchecked Sendable {
 
         let mtp: MTP?
         if full != nil && t.has("mtp.enorm") {
+            let mtpHasIdx = s.idxHeads > 0 && t.hasLLMMatrix("mtp.l0.idx.qk")
             let mLayer = Layer(
                 isFullAttention: true,
                 hcaNorm: try t.floats("mtp.l0.hca.norm", HW),
@@ -669,6 +658,9 @@ public final class HybridWeights: @unchecked Sendable {
                 o: try t.llmMatrix("mtp.l0.o", rows: W, cols: s.heads * s.headDim),
                 qNorm: try t.floats("mtp.l0.q_norm", s.headDim),
                 kNorm: try t.floats("mtp.l0.k_norm", s.headDim),
+                idxQK: mtpHasIdx ? try t.llmMatrix("mtp.l0.idx.qk", rows: (s.idxHeads + 1) * s.idxDim, cols: W) : nil,
+                idxQNorm: mtpHasIdx ? try t.floats("mtp.l0.idx.q_norm", s.idxDim) : nil,
+                idxKNorm: mtpHasIdx ? try t.floats("mtp.l0.idx.k_norm", s.idxDim) : nil,
                 router: try t.llmMatrix("mtp.l0.router", rows: s.experts, cols: W),
                 expertsUp: try t.llmMatrix("mtp.l0.experts.up", rows: s.experts * 2 * s.expertFF, cols: W, experts: s.experts),
                 expertsDown: try t.llmMatrix("mtp.l0.experts.down", rows: s.experts * W, cols: s.expertFF, experts: s.experts),

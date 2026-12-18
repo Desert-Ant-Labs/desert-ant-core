@@ -320,14 +320,27 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
     public let weights: DiffusionGemmaWeights
     public let threads: Int
     public let maxContext: Int
+    public private(set) var kvCapacity: Int
     public let maxChunk: Int
     public private(set) var position: Int = 0
     public private(set) var lastDiffusionStats: DiffusionGemmaStats? = nil
 
     private let pool: Pool
-    private let kvCaps: [Int]
+    private var kvCaps: [Int]
     private var kCache: [[Float]]
     private var vCache: [[Float]]
+    private var kvWrittenThrough: Int = 0
+
+    package var kvCacheElementCount: Int {
+        kCache.reduce(0) { $0 + $1.count } + vCache.reduce(0) { $0 + $1.count }
+    }
+    package var globalKVAllocatedBytes: Int {
+        var total = 0
+        for (i, ly) in weights.layers.enumerated() where ly.isGlobal || weights.shape.slideWindow <= 0 {
+            total += (kCache[i].count + vCache[i].count) * MemoryLayout<Float>.stride
+        }
+        return total
+    }
 
     // Persistent diffusion buffers across steps
     private var hBuf: [Float]
@@ -365,8 +378,10 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
         self.pool = Pool(threads: n)
         self.threads = pool.threads
         let clampedCtx = min(max(max(128, s.canvasLength * 2), maxCtx), s.maxPositions)
+        let initCap = AntLLMKVDefaults.initialCapacity(for: clampedCtx)
         let chunk = min(clampedCtx, max(256, s.canvasLength))
         self.maxContext = clampedCtx
+        self.kvCapacity = initCap
         self.maxChunk = chunk
 
         var caps: [Int] = []
@@ -376,7 +391,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
         kc.reserveCapacity(s.layers)
         vc.reserveCapacity(s.layers)
         for ly in w.layers {
-            let cap = (!ly.isGlobal && s.slideWindow > 0) ? min(clampedCtx, s.slideWindow + chunk) : clampedCtx
+            let cap = (!ly.isGlobal && s.slideWindow > 0) ? min(clampedCtx, s.slideWindow + chunk) : initCap
             caps.append(cap)
             let count = cap * ly.kvHeads * ly.headDim
             kc.append([Float](repeating: 0, count: count))
@@ -416,8 +431,98 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
         self.headBlockLogits = [Float](repeating: 0, count: min(s.canvasLength, headBlockTokens) * s.vocab)
     }
 
+    private func ensureKVCapacity(_ needed: Int) {
+        if needed <= kvCapacity { return }
+        let newCap = AntLLMKVDefaults.nextCapacity(current: kvCapacity, needed: needed, maxContext: maxContext)
+        let s = weights.shape
+        let copyPos = min(position, kvCapacity)
+        for (i, ly) in weights.layers.enumerated() {
+            if !ly.isGlobal && s.slideWindow > 0 { continue }
+            let rowElems = ly.kvHeads * ly.headDim
+            let validCount = max(0, copyPos) * rowElems
+            var newK = [Float](repeating: 0, count: newCap * rowElems)
+            var newV = [Float](repeating: 0, count: newCap * rowElems)
+            if validCount > 0 {
+                kCache[i].withUnsafeBufferPointer { src in
+                    newK.withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
+                    }
+                }
+                vCache[i].withUnsafeBufferPointer { src in
+                    newV.withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.update(from: src.baseAddress!, count: validCount)
+                    }
+                }
+            }
+            kCache[i] = newK
+            vCache[i] = newV
+            kvCaps[i] = newCap
+        }
+        kvCapacity = newCap
+    }
+
+    package func resetKVCapacityForTesting(_ cap: Int) throws {
+        guard position == 0 else {
+            throw AntKernelsError.format("cannot set test KV capacity when position != 0")
+        }
+        let clamped = min(maxContext, max(1, cap))
+        let s = weights.shape
+        for (i, ly) in weights.layers.enumerated() {
+            if !ly.isGlobal && s.slideWindow > 0 { continue }
+            let count = clamped * ly.kvHeads * ly.headDim
+            kvCaps[i] = clamped
+            kCache[i] = [Float](repeating: 0, count: count)
+            vCache[i] = [Float](repeating: 0, count: count)
+        }
+        kvCapacity = clamped
+        kvWrittenThrough = 0
+    }
+
     public func reset() {
         position = 0
+        kvWrittenThrough = 0
+        if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
+            let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
+            if initCap < kvCapacity {
+                let s = weights.shape
+                for (i, ly) in weights.layers.enumerated() {
+                    if !ly.isGlobal && s.slideWindow > 0 { continue }
+                    let count = initCap * ly.kvHeads * ly.headDim
+                    kvCaps[i] = initCap
+                    kCache[i] = [Float](repeating: 0, count: count)
+                    vCache[i] = [Float](repeating: 0, count: count)
+                }
+                kvCapacity = initCap
+            }
+        }
+    }
+
+    public func rewind(to newPosition: Int) throws {
+        guard newPosition >= 0 && newPosition <= position else {
+            throw AntKernelsError.format("rewind position \(newPosition) out of range 0...\(position)")
+        }
+        if newPosition == 0 {
+            reset()
+            return
+        }
+        let s = weights.shape
+        let ringHigh = max(position, kvWrittenThrough)
+        if s.slideWindow > 0 && newPosition < ringHigh {
+            for (i, ly) in weights.layers.enumerated() where !ly.isGlobal {
+                let ringCap = kvCaps[i]
+                if ringCap > 0 && ringHigh > ringCap {
+                    let oldestIntact = ringHigh - ringCap
+                    let firstNeeded = max(0, newPosition - s.slideWindow)
+                    if firstNeeded < oldestIntact {
+                        throw AntKernelsError.format(
+                            "cannot rewind from position \(ringHigh) to \(newPosition): sliding window \(s.slideWindow) " +
+                            "needs position \(firstNeeded), but ring buffer (capacity \(ringCap)) overwrote positions < \(oldestIntact)"
+                        )
+                    }
+                }
+            }
+        }
+        position = newPosition
     }
 
     @inline(__always)
@@ -893,9 +998,11 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
                 guard position + T <= maxContext else {
                     throw AntKernelsError.format("position \(position + T) exceeds maxContext \(maxContext)")
                 }
+                ensureKVCapacity(position + T)
                 try embedTokens(tokens[idx..<end], into: &hBuf)
                 runLayers(T: T, pos0: position, isDecoder: false)
                 position += T
+                kvWrittenThrough = max(kvWrittenThrough, position)
                 idx = end
             }
         }
@@ -942,6 +1049,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
         guard position + T <= maxContext else {
             throw AntKernelsError.format("position \(position) + canvas \(T) exceeds maxContext \(maxContext)")
         }
+        ensureKVCapacity(position + T)
 
         var argmax = [Int](repeating: 0, count: T)
         var sampled = [Int](repeating: 0, count: T)
@@ -1007,6 +1115,7 @@ public final class DiffusionGemmaModel: @unchecked Sendable {
 
             // 3. Transformer layers (bidirectional inside canvas)
             runLayers(T: T, pos0: position, isDecoder: true)
+            kvWrittenThrough = max(kvWrittenThrough, position + T)
 
             // 4. Final RMSNorm -> hnBuf
             hBuf.withUnsafeBufferPointer { hp in

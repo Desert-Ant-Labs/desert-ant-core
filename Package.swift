@@ -105,11 +105,12 @@ struct ModelPackage {
     var web: Bool = true
     /// Whether this model gets a `Node` dynamic library.
     var nodeLibrary: Bool = true
+    var shipsOnAndroid = true
 }
 
 let models: [ModelPackage] = [
     .init(name: "Emo", testResources: [.copy("Resources/emo_ranking_golden.json")]),
-    .init(name: "Clips", dependencies: ["Transcript"]),
+    .init(name: "Clips", dependencies: ["Transcript"], shipsOnAndroid: false),
     .init(
         name: "Clear",
         dependencies: ["AudioIO", "AudioDSP"],
@@ -249,9 +250,7 @@ let modelDependencies: [Target.Dependency] = models.map { .byName(name: $0.name)
 
 // Tongue is a pure model: a 2 MB int8 head plus a frozen normalizer/router
 // specification, no inference runtime and no model download; the weights ship
-// as target resources. It lives outside the `models` list and on the base core
-// alone. Its Kotlin and JavaScript SDKs run this same code, through the
-// compiled cores TongueAndroid and TongueWeb.
+// as target resources. It depends on the base core alone.
 // What Face shares with Eye: the catalog, the detector and the embedder, and the
 // types both return. Not a model (check:isolation lets two models share it), so
 // Eye reaches Face's detector without carrying the Face SDK. It is
@@ -269,17 +268,12 @@ let faceCoreTargets: [Target] = [
 let tongueProducts: [Product] = [
     .library(name: "Tongue", targets: ["Tongue"]),
 ]
-// Tongue's compiled cores for Android and JavaScript: the model and the base
-// core. A dynamic library cannot link for wasm32 and the wasm entry needs
-// JavaScriptKit, so the two follow the same gate as every model's.
-+ (noJavaScriptKit
-    ? [.library(name: "TongueAndroid", type: .dynamic, targets: ["TongueNative"])]
-    : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
++ (noJavaScriptKit ? [] : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
 // v0.1.2 keeps v0.1.1's xcframework packaging: its platforms, minimum OS versions and versioned macOS bundle.
-let antKernelsVersion = "v0.1.2"
+let antKernelsVersion = "v0.1.5"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "878dab2e0245a3f0d163b013480074d3923f0439091a1d2ab06317739b11b026"
+let antKernelsXCFrameworkChecksum = "c7c700cb91f4db5dc1fd9e1bce45e7e1eed17d726b50332f7f847792df260930"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
@@ -342,7 +336,13 @@ let llmTargets: [Target] = [
             antKernels,
         ] + antKernelsLLM + [
             "ModelStore",
+            "PlatformSupport",
+            "Usage",
             .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+            // The host's regex, JSON and normalization, which stand in for Foundation's on Android.
+            .target(name: "Regex", condition: .when(platforms: [.android])),
+            .target(name: "JSON", condition: .when(platforms: [.android])),
+            .target(name: "TextNormalization", condition: .when(platforms: [.android])),
         ],
         swiftSettings: llmSwiftSettings
     ),
@@ -350,6 +350,8 @@ let llmTargets: [Target] = [
         name: "LLMTests",
         dependencies: [
             "LLM",
+            "PlatformSupport",
+            "Usage",
             antKernels,
         ] + antKernelsLLM + [
             .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
@@ -358,6 +360,10 @@ let llmTargets: [Target] = [
         swiftSettings: llmSwiftSettings
     ),
 ]
+
+let llmAndroidTargets: [Target] = androidBuild
+    ? [.target(name: "LLMNative", dependencies: ["LLM", "ModelStore", "FFIBuffer", "DesertAnt", "NativeBindings"])]
+    : []
 
 let tongueTargets: [Target] = [
     // The model: the catalog entry, the pipeline and the license calls, with no
@@ -451,7 +457,6 @@ let modelProducts: [Product] = models.flatMap { model -> [Product] in
     !noJavaScriptKit
         ? [.library(name: model.name, targets: [model.name])]
         : [.library(name: model.name, targets: [model.name])]
-            + [.library(name: "\(model.name)Android", type: .dynamic, targets: [model.name])]
             + (model.nodeLibrary
                 ? [.library(name: "\(model.name)Node", type: .dynamic, targets: [model.name])]
                 : [])
@@ -612,15 +617,15 @@ let modelTestTargets: [Target] = [
             .byName(name: "DesertAnt"),
             .byName(name: "TestSupport"),
         ] + model.testDependencies,
-        resources: model.testResources
+        resources: model.testResources,
+        swiftSettings: (antMac && ["Clips", "Title"].contains(model.name) ? [.define("DAL_ANT_NATIVE")] : [])
     )
 }
 
-let inferenceDependencies: [Target.Dependency] =
-    (antMac ? [.byName(name: "AntKernels")] : []) + [
+let inferenceDependencies: [Target.Dependency] = [
         "ModelStore", "Usage", "CStrings",
-        // AntSession and AntDecoder use them on Linux, Android and Windows only (`#if os(...)`).
-        antKernelsOffApple,
+        // AntSession and AntDecoder use them on Linux, Android and Windows (`#if os(...)`), and on macOS under DAL_ANT_MAC.
+        antMac ? .byName(name: "AntKernels") : antKernelsOffApple,
         // Unconditional even though JSHost is empty off wasm: PackageToJS
         // walks target dependencies to collect the BridgeJS skeletons it
         // must generate glue from, and a platform-conditional edge is
@@ -862,12 +867,8 @@ let testTargets: [Target] = [
 let vozProducts: [Product] = [
     .library(name: "Voz", targets: ["Voz"]),
 ]
-// The dynamic products exist for the Android and Node pipelines only and
-// follow the same wasm gate as the models' (dynamic libraries cannot link for
-// wasm32); the web entry point takes the opposite side of the same gate.
 + (noJavaScriptKit
     ? [
-        .library(name: "VozAndroid", type: .dynamic, targets: ["Voz"]),
         .library(name: "VozNode", type: .dynamic, targets: ["Voz"]),
     ]
     : [.executable(name: "VozWeb", targets: ["VozWeb"])])
@@ -882,8 +883,8 @@ let vozDependencies: [Target.Dependency] = [
     .byName(name: "CStrings"),
     .target(name: "CHostBridge", condition: .when(platforms: [.android])),
     // Voz's whole pipeline off Apple (Engine+Ant.swift): the mel, encoder and decode step, and the CPU profile their
-    // slots and lanes follow. SwiftPM counts Android apart from Linux.
-    antKernelsOffApple,
+    // slots and lanes follow. SwiftPM counts Android apart from Linux. Under DAL_ANT_MAC, Voz also links AntKernels on macOS.
+    antMac ? .byName(name: "AntKernels") : antKernelsOffApple,
     // CUDA's backend (CUDARuntime.swift): the shim fails cleanly where it doesn't load the library (see antCUDAShimPlatforms).
     .target(name: "CAntCUDAShim", condition: .when(platforms: antCUDAShimPlatforms)),
 ]
@@ -895,7 +896,7 @@ let vozTestDependencies: [Target.Dependency] = [
 ]
 
 let vozLibraryDependencies: [Target.Dependency] =
-    (antMac ? ["AntKernels", "CAntKernels"] : []) + vozDependencies
+    (antMac ? ["CAntKernels"] : []) + vozDependencies
 let vozLibrarySwiftSettings: [SwiftSetting] = (antMac ? [.define("DAL_ANT_NATIVE")] : []) + wasmAnt
 let vozWebDependencies: [Target.Dependency] =
     [.byName(name: "Voz")]
@@ -942,7 +943,7 @@ let vozWebTargets: [Target] = noJavaScriptKit ? [] : [
 ]
 let vozMacPrototypeTargets: [Target] = antMac ? [
     // WEB PROTOTYPE: the encoder on this CPU's kernels, the reference for the wasm and WebGPU outputs.
-    .executableTarget(name: "AntEncRun", dependencies: ["AntKernels"], path: "Tools/web-gpu/AntEncRun"),
+    .executableTarget(name: "AntEncRun", dependencies: ["AntKernels", "CAntKernels"], path: "Tools/web-gpu/AntEncRun"),
     // The browser's pipeline (Engine+AntWeb.swift) on the native kernels: the per-stage reference for the web profile.
     .executableTarget(name: "VozAntRun", dependencies: ["Voz", "AudioIO"], path: "Tools/web-gpu/VozAntRun"),
     // WEB PROTOTYPE: Clips and Title on this Mac's Ant Kernels through AntSession, the web models' reference.
@@ -954,7 +955,7 @@ let vozTargets: [Target] = vozBaseTargets + vozWebTargets + vozMacPrototypeTarge
 
 let coreTargets: [Target] =
     libraryTargets + testTargets + modelTargets + modelTestTargets + cpuKernelTargets
-    + faceCoreTargets + tongueTargets + llmTargets + vozTargets
+    + faceCoreTargets + tongueTargets + llmTargets + llmAndroidTargets + vozTargets
 
 // On wasm every test target is its own runner (SwiftPM 6.4 builds one
 // `<Target>-test-runner.wasm` per test target), so each needs JavaScriptKit's
@@ -965,6 +966,11 @@ for target in coreTargets where target.type == .test {
     target.dependencies += jsTestSupport
 }
 
+let androidModelTargets = models.filter { $0.shipsOnAndroid }.map { $0.name } + ["Voz", "TongueNative", "LLMNative"]
+let androidProducts: [Product] = androidBuild
+    ? [.library(name: "DesertAntAndroid", type: .dynamic, targets: androidModelTargets)]
+    : []
+
 let package = Package(
     name: "DesertAnt",
     // The package floor lets apps use Title's CPU kernels and Tongue on older systems.
@@ -972,7 +978,7 @@ let package = Package(
     // tvOS 18 or visionOS 2. ModelOSFloorTests checks the catalog against these floors.
     // WEB PROTOTYPE: the native reference builds (DAL_ANT_MAC) take the Ant sessions, which need Mutex (macOS 15).
     platforms: [.iOS(.v17), .macOS(.v14), .tvOS(.v16), .visionOS(.v1)],
-    products: products + modelProducts + tongueProducts + llmProducts + vozProducts,
+    products: products + modelProducts + tongueProducts + llmProducts + vozProducts + androidProducts,
     traits: [
         .trait(
             name: "Xet",
