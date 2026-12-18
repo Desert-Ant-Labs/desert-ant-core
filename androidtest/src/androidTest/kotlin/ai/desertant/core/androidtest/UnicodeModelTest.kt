@@ -16,7 +16,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** All models coexist and initialize normally, including their independent JNI bridges. */
+private const val MODEL_SETUP_TIMEOUT_MS = 180_000L
+private const val INFERENCE_TEST_TIMEOUT_MS = 120_000L
+private const val EMO_SUGGESTION_LIMIT = 5
+
 @RunWith(AndroidJUnit4::class)
 class UnicodeModelTest {
     companion object {
@@ -28,7 +31,7 @@ class UnicodeModelTest {
         private lateinit var toxic: Toxic
 
         @JvmStatic @BeforeClass fun downloadPinnedModels() = runBlocking {
-            withTimeout(180_000) {
+            withTimeout(MODEL_SETUP_TIMEOUT_MS) {
                 emo = Emo(context, directory("emo").path)
                 gist = Gist(context, directory("gist").path)
                 redact = Redact(context, directory("redact").path)
@@ -42,6 +45,36 @@ class UnicodeModelTest {
             if (::gist.isInitialized) gist.close()
             if (::redact.isInitialized) redact.close()
             if (::toxic.isInitialized) toxic.close()
+        }
+    }
+
+    @Test fun modelsRunConcurrentlyAndSurviveAnotherModelClosing() = runBlocking {
+        withTimeout(INFERENCE_TEST_TIMEOUT_MS) {
+            try {
+                val start = CompletableDeferred<Unit>()
+                val results = listOf(
+                    async(Dispatchers.Default) {
+                        start.await()
+                        assertTrue(emo.suggestions("Pay my bills", limit = EMO_SUGGESTION_LIMIT).isNotEmpty())
+                    },
+                    async(Dispatchers.Default) {
+                        start.await()
+                        assertTrue(gist.classify("A one-pan roast chicken recipe for weeknights").any { it.slug == "food-drink" })
+                    },
+                    async(Dispatchers.Default) {
+                        start.await()
+                        assertFalse(toxic.analyze("Have a lovely day").isToxic)
+                    },
+                )
+                start.complete(Unit)
+                results.awaitAll()
+                gist.close()
+                assertTrue(emo.suggestions("Book a flight to Tokyo", limit = EMO_SUGGESTION_LIMIT).isNotEmpty())
+                assertFalse(toxic.analyze("Thank you for your help").isToxic)
+            } finally {
+                gist.close()
+                gist = Gist(context, directory("gist").path)
+            }
         }
     }
 
@@ -65,10 +98,10 @@ class UnicodeModelTest {
     }
 
     @Test fun semanticResultsAndPositionsRemainAcceptable() = runBlocking {
-        withTimeout(120_000) {
+        withTimeout(INFERENCE_TEST_TIMEOUT_MS) {
             withContext(Dispatchers.Default) {
                 repeat(2) {
-                    val suggestions = emo.suggestions("Pay my bills", limit = 5)
+                    val suggestions = emo.suggestions("Pay my bills", limit = EMO_SUGGESTION_LIMIT)
                     assertTrue(suggestions.any { it.emoji in listOf("💰", "💳", "🧾", "🏦", "📄") })
                     assertTrue(suggestions.all { it.confidence.isFinite() && it.confidence in 0.0..1.0 })
                     assertTrue(gist.classify("A one-pan roast chicken recipe for weeknights").any { it.slug == "food-drink" })
@@ -103,7 +136,7 @@ class UnicodeModelTest {
     }
 
     @Test fun publicKotlinBoundaryHandlesAdversarialInputs() = runBlocking {
-        withTimeout(120_000) {
+        withTimeout(INFERENCE_TEST_TIMEOUT_MS) {
             for (text in listOf("", "Ａ\u0000ﬁ", "a\uD800z", "a\uDC00z", "مرحبا नमस्ते 你好 𠀀 👩‍💻", "word ".repeat(100))) {
                 val repaired = text.toByteArray().decodeToString()
                 assertEquals(emo.suggestions(repaired), emo.suggestions(text))

@@ -87,11 +87,11 @@ metadata, builds against versionless dependencies with the pinned Kotlin
 compiler, and checks that an older model request aligns without an explicit
 BOM import.
 
-The Android compatibility workflow stages the consumer APKs with
-`mise run test:android-prepare`. Full runs test APIs 24 and 37. The handshake test constructs Emo from matching artifacts. CI also installs the minified
-release app and creates every model in it, and `Tools/android/r8_check.py` checks that R8 kept every name native code looks up.
-These smoke tests need no model weights or network access on the device. CI stages only the emulator ABI for these APKs. To run
-the smoke test on a connected Android target:
+The Android compatibility workflow stages the consumer APKs with `mise run test:android-prepare`. Full runs test APIs 24 and 37. The handshake fixture checks that matching artifacts construct Emo and that the runtime rejects an older model forced onto current core. The minified app creates every model, and `Tools/android/r8_check.py` verifies that the app preserves the JNI methods and host callbacks.
+
+The consumer check verifies the native contents of APKs with one, three, and all Android SDKs. Each tested ABI carries the same `libDesertAnt.so` from the core AAR. The APK size report is at `.build/android-compat/size-apks/sizes.json`.
+
+These smoke tests need no model downloads. CI stages the emulator ABI for the device run. Run the smoke tests on a connected Android target with:
 
 ```sh
 python3 Tools/android/consumer.py run .build/android-compat/consumer "$ANDROID_SERIAL" .build/android-compat/results/consumer

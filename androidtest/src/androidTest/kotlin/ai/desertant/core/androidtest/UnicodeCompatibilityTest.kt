@@ -142,13 +142,11 @@ class UnicodeCompatibilityTest {
     }
 }
 
-/** Each invocation gets a new instrumentation process, with one model selected by the runner. */
 @RunWith(AndroidJUnit4::class)
 class NativeLibraryCompatibilityTest {
     @Test fun loadsShippingLibrary() {
         val library = InstrumentationRegistry.getArguments().getString("nativeLibrary")
             ?: error("nativeLibrary argument is required")
-        // Without LiteRT loaded first: a library resolves LiteRT when it creates a session, not when it loads.
         System.loadLibrary(library)
         System.loadLibrary(library)
     }

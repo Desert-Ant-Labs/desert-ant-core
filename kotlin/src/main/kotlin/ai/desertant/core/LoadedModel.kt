@@ -11,42 +11,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /**
- * A model loaded through the shared native core, behind its opaque handle: the
- * Android counterpart of the Swift SDK's `LoadedModel` and the JS SDK's. A model
- * SDK keeps only its public API and its payload schemas.
- *
- * The handle is a retained pointer, so releasing it twice over-releases the
- * model and using it after release dereferences freed memory, both easy to hit
- * with `use { }` plus a defensive `close()`; this class guards both.
- *
- * ```kotlin
- * class Emo(context: Context, directory: String? = null) : AutoCloseable {
- *     private val model = LoadedModel(MODEL_ID, "Emo", context, directory, ::EmoException, EmoNative)
- *
- *     suspend fun suggestions(text: String, limit: Int = 3): List<EmoSuggestion> {
- *         return model.run(text, FfiWriter().int(limit).done()) { r ->
- *             List(r.int()) { EmoSuggestion(r.string(), r.double()) }
- *         }
- *     }
- *
- *     override fun close() = model.close()
- * }
- * ```
- *
- * @param modelId the catalog id (`"emo"`, `"redact"`, ...), which is how the
- *   model-agnostic native ABI is asked for this model.
- * @param name the public SDK name, used in its existing creation/closed errors.
- * @param context the base of the managed model cache (its cache dir), and the
- *   source of the app identity and license store ([HostBridge.attach]).
- * @param directory the model's home. Files already there are adopted (so an app
- *   that ships the model points at the folder it unpacked it into), otherwise
- *   the model is downloaded into it. Null uses the managed cache.
- * @param fail builds the SDK's own exception type, so callers keep catching
- *   `EmoException` / `RedactException` rather than something generic.
- * @param native the model package's JNI bridge. Each model has its own native
- *   library.
- * @param computeUnits the hardware the model may run on. A model whose bridge
- *   doesn't take them loads as with [ComputeUnits.ALL].
+ * Owns a native model handle and releases it after outstanding calls finish.
+ * Existing files in [directory] are reused. A null directory uses the managed cache.
  */
 class LoadedModel internal constructor(
     modelId: String,
@@ -58,15 +24,10 @@ class LoadedModel internal constructor(
     computeUnits: ComputeUnits = ComputeUnits.ALL,
     private val failure: ((ModelFailure) -> Exception)? = null,
 ) : AutoCloseable {
-    private val handle: Long
+    /** The native model: released once, when close() has come and the last call on it has returned. */
+    private val handle: NativeHandle
 
-    /** Guards the fields below. Held only briefly: never across a native run. */
-    private val state = Any()
-    private var closed = false
-    private var destroyed = false
-    /** Native calls under way, which close() lets finish before it releases the handle. */
-    private var inFlight = 0
-    /** Runs started on the handle (the native side counts them the same way), and the one under way. */
+    /** Runs started on the handle (the native side counts them the same way), and the one under way. Under the handle's lock. */
     private var runs = 0L
     private var current: Call? = null
 
@@ -138,12 +99,13 @@ class LoadedModel internal constructor(
         val root = cacheRoot.toByteArray(Charsets.UTF_8)
         val dir = directory?.toByteArray(Charsets.UTF_8)
         // The default keeps the original entry point, which every model's bridge has.
-        handle = if (computeUnits == ComputeUnits.ALL) {
+        val created = if (computeUnits == ComputeUnits.ALL) {
             native.create(id, root, dir)
         } else {
             native.createWithComputeUnits(id, root, dir, computeUnits.nativeValue)
         }
-        if (handle == 0L) throw fail("failed to create $name")
+        if (created == 0L) throw fail("failed to create $name")
+        handle = NativeHandle(created, { fail("this $name is closed") }, native::destroy)
     }
 
     /** One run: its number once it starts, and whether its caller gave up on it. */
@@ -158,28 +120,16 @@ class LoadedModel internal constructor(
      * so another thread can never destroy it while it is in use. Operations take
      * turns on the handle.
      */
-    private inline fun <T> withHandle(operation: (Long) -> T): T {
-        synchronized(state) {
-            if (closed) throw fail("this $name is closed")
-            inFlight += 1
-        }
-        try {
-            return synchronized(gate) {
-                if (synchronized(state) { closed }) throw fail("this $name is closed")
-                operation(handle)
-            }
-        } finally {
-            val destroy = synchronized(state) {
-                inFlight -= 1
-                (closed && inFlight == 0 && !destroyed).also { if (it) destroyed = true }
-            }
-            if (destroy) native.destroy(handle)
+    private fun <T> withHandle(operation: (Long) -> T): T = handle.withHandle { h ->
+        synchronized(gate) {
+            if (handle.isClosed) throw fail("this $name is closed")
+            operation(h)
         }
     }
 
     /** The SDK's exception for the native layer's last failure, or [fail] with [message] when it gave no reason. */
     private fun failed(message: String): Exception {
-        val reason = native.lastFailure(handle)?.let(ModelFailure::read)
+        val reason = native.lastFailure(handle.handle)?.let(ModelFailure::read)
         return when {
             reason == null -> fail(message)
             reason.kind == ModelFailure.Kind.CANCELLED -> CancellationException(reason.message)
@@ -236,7 +186,7 @@ class LoadedModel internal constructor(
             // Checked under the same lock that registers the run, so a close() either comes first and the run
             // never starts, or comes after and finds it in `current` to cancel. The check in withHandle alone
             // left a gap between the two where close() saw no run and the native one then ran to completion.
-            synchronized(state) {
+            handle.locked { closed ->
                 if (closed) throw fail("this $name is closed")
                 if (call.abandoned) throw CancellationException("cancelled")
                 runs += 1
@@ -246,7 +196,7 @@ class LoadedModel internal constructor(
             try {
                 native.run(it, input, options) ?: throw failed(failureMessage)
             } finally {
-                synchronized(state) { current = null }
+                handle.locked { current = null }
             }
         }
 
@@ -255,18 +205,12 @@ class LoadedModel internal constructor(
      * and runs on what stays. Doesn't wait for a run under way, which goes on; a closed model ignores it.
      */
     fun memoryWarning() {
-        synchronized(state) {
-            if (closed) return
-            inFlight += 1
-        }
+        if (handle.isClosed) return
         try {
-            native.memoryWarning(handle)
-        } finally {
-            val destroy = synchronized(state) {
-                inFlight -= 1
-                (closed && inFlight == 0 && !destroyed).also { if (it) destroyed = true }
-            }
-            if (destroy) native.destroy(handle)
+            handle.withHandle(native::memoryWarning)
+        } catch (e: Exception) {
+            // Closed in the meantime: nothing to release.
+            if (!handle.isClosed) throw e
         }
     }
 
@@ -302,9 +246,10 @@ class LoadedModel internal constructor(
     }
 
     /** Stop [call]: before it starts, it never does; under way, the native side stops it. */
-    private fun cancel(call: Call) = synchronized(state) {
+    private fun cancel(call: Call) = handle.locked {
         call.abandoned = true
-        if (current === call && !destroyed) native.cancel(handle, call.run)
+        // A current run holds the handle, so it can't have been released.
+        if (current === call) native.cancel(handle.handle, call.run)
     }
 
     /**
@@ -313,16 +258,10 @@ class LoadedModel internal constructor(
      * [CancellationException]. Returns at once: the handle is released when the
      * last native call on it returns.
      */
-    override fun close() {
-        val destroy = synchronized(state) {
-            if (closed) return
-            closed = true
-            memoryCallbacks?.unregister()
-            memoryCallbacks = null
-            current?.let { native.cancel(handle, it.run) }
-            (inFlight == 0).also { if (it) destroyed = true }
-        }
-        if (destroy) native.destroy(handle)
+    override fun close() = handle.close {
+        memoryCallbacks?.unregister()
+        memoryCallbacks = null
+        current?.let { native.cancel(handle.handle, it.run) }
     }
 }
 

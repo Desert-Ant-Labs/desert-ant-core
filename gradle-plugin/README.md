@@ -1,6 +1,6 @@
 # Desert Ant Android convention plugins
 
-Three plugins that carry the Android build/publish boilerplate every
+Four plugins that carry the Android build/publish boilerplate every
 `packages/<model>-kotlin` module and `kotlin/` (the core AAR) would otherwise
 copy:
 
@@ -8,19 +8,16 @@ copy:
   AGP, which compiles the Kotlin too (built-in Kotlin), with compileSdk, minSdk,
   the JVM target and the Kotlin floor from `gradle/libs.versions.toml`. Applied
   by the core AAR, and by `model-sdk`.
-- **`ai.desertant.model-sdk`** - a model's AAR module. Applies the defaults
-  above, wires the Swift JNI cross-compile
-  (`mise run build:android-natives <model>`), depends on `ai.desertant:core`, and
-  applies the publishing convention below.
+- **`ai.desertant.model-sdk`** - applies the Android defaults and publishing
+  convention to a model AAR and adds its dependency on `ai.desertant:core`.
+- **`ai.desertant.swift-natives`** - builds `libDesertAnt.so` once per ABI with
+  `mise run build:android-natives`. The core AAR packages the output.
 - **`ai.desertant.publish`** - the Maven Central publishing convention on its
   own: Central portal upload, signing when a key is present, one release variant
   with sources and javadoc, and the shared source-available POM. Used by the core
   AAR, which is not a model.
 
-Each model AAR contains only its model-specific JNI library; the core dependency
-supplies the shared native code once to an app that imports one or several models. Model weights
-stay downloads, into the app cache or a directory the app provides. Tongue is the
-exception: its 2 MB of weights ship in its AAR.
+Model AARs contain their Kotlin APIs and resources. Every model uses the shared JNI library from the core AAR. The SDK downloads weights into the app cache or a directory the app provides. Tongue bundles its weights in its model AAR.
 
 ## Using them
 

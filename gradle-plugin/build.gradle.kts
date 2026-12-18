@@ -44,6 +44,12 @@ gradlePlugin {
             displayName = "Desert Ant model SDK (Android)"
             description = "Android library + publish convention for Desert Ant Labs model SDKs."
         }
+        create("swiftNatives") {
+            id = "ai.desertant.swift-natives"
+            implementationClass = "ai.desertant.gradle.SwiftNativesPlugin"
+            displayName = "Desert Ant Android native build"
+            description = "Builds the shared JNI library for the Android core."
+        }
         create("publish") {
             id = "ai.desertant.publish"
             implementationClass = "ai.desertant.gradle.CoreLibraryPlugin"

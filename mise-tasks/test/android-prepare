@@ -11,9 +11,7 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 rm -f .build/android-compat/artifacts.json .build/android-compat/artifacts.md
 python3 -m unittest discover -s Tools/android -p 'test_*.py'
 
-# Keep Gradle's native-build input stable throughout preparation: every step
-# below builds the same SDK ABIs, or the later ones would rebuild every model's
-# natives. CI uses x86_64 for host-only checks and both shipping ABIs for full runs.
+# Keep the selected SDK ABIs stable so later steps reuse the shared library.
 sdk_abi="${usage_sdk_abi:-all}"
 DAL_ANDROID_ABIS=$(dal_android_abis "$sdk_abi")
 export DAL_ANDROID_ABIS

@@ -10,12 +10,17 @@ import subprocess
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from native_size import LIBRARY, sha256
+
 
 GROUP = "ai.desertant"
 NAMESPACE = {"m": "http://maven.apache.org/POM/4.0.0"}
 APP = "ai.desertant.consumer.handshake"
-# The minified fixture app, which instruments itself (SmokeInstrumentation).
+HANDSHAKE_RUNNER = APP + ".test/androidx.test.runner.AndroidJUnitRunner"
 SMOKE_APP = "ai.desertant.consumer"
+HANDSHAKE_TIMEOUT_SECONDS = 120
+MINIFIED_SMOKE_TIMEOUT_SECONDS = 300
+SINGLE_TEST_SUCCESS = "OK (1 test)"
 
 
 def artifact(repo, module, version, extension):
@@ -82,6 +87,28 @@ def older_platform(repo, version, older):
             artifact(repo, name, older, "aar").hardlink_to(source)
 
 
+def sdk_native_payloads(directory, repo, version, abis):
+    with ZipFile(artifact(repo, "core", version, "aar")) as core:
+        expected = {f"lib/{abi}/{LIBRARY}": sha256(core.read(f"jni/{abi}/{LIBRARY}")) for abi in abis}
+    report = {}
+    for selection in ("one", "three", "all"):
+        path = directory / f"{selection}.apk"
+        with ZipFile(path) as apk:
+            entries = [entry for entry in apk.infolist()
+                       if entry.filename.startswith("lib/") and entry.filename.endswith(".so")]
+            if sorted(entry.filename for entry in entries) != sorted(expected):
+                raise ValueError(f"{path}: expected exactly {sorted(expected)}, found {[entry.filename for entry in entries]}")
+            totals = {}
+            for entry in entries:
+                if sha256(apk.read(entry)) != expected[entry.filename]:
+                    raise ValueError(f"{path}/{entry.filename} differs from the published core AAR")
+                abi = entry.filename.split("/")[1]
+                totals[abi] = {"nativeBytes": entry.file_size, "zipCompressedNativeBytes": entry.compress_size}
+        report[selection] = {"apkBytes": path.stat().st_size, "abis": totals}
+    (directory / "sizes.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
 def smoke_passed(output, models):
     """`am instrument` exits 0 whatever happened, so read what SmokeInstrumentation reported.
 
@@ -101,21 +128,32 @@ def run(prepared, serial, results):
     results.mkdir(parents=True, exist_ok=True)
     adb = [shutil.which("adb") or "adb", "-s", serial]
     directory = prepared / "matching"
-    subprocess.run(adb + ["install", "-r", "-t", str(directory / "app.apk")], check=True, timeout=120)
-    subprocess.run(adb + ["install", "-r", "-t", str(directory / "test.apk")], check=True, timeout=120)
-    result = subprocess.run(adb + ["shell", "am", "instrument", "-w", APP + ".test/androidx.test.runner.AndroidJUnitRunner"],
-                            capture_output=True, text=True, timeout=120)
+    subprocess.run(adb + ["install", "-r", "-t", str(directory / "app.apk")], check=True, timeout=HANDSHAKE_TIMEOUT_SECONDS)
+    subprocess.run(adb + ["install", "-r", "-t", str(directory / "test.apk")], check=True, timeout=HANDSHAKE_TIMEOUT_SECONDS)
+    result = subprocess.run(adb + ["shell", "am", "instrument", "-w", HANDSHAKE_RUNNER],
+                            capture_output=True, text=True, timeout=HANDSHAKE_TIMEOUT_SECONDS)
     output = result.stdout + result.stderr
     (results / "consumer-matching.txt").write_text(output)
-    if result.returncode != 0 or "OK (1 test)" not in output:
+    if result.returncode != 0 or SINGLE_TEST_SUCCESS not in output:
         raise RuntimeError(f"Consumer handshake failed:\n{output}")
     print("Consumer handshake passed")
 
-    # The minified release app: R8 ran over every SDK, and native code still
-    # has to find what it looks up by name.
-    subprocess.run(adb + ["install", "-r", "-t", str(prepared / "minified" / "app.apk")], check=True, timeout=300)
+    forced = prepared / "forced"
+    legacy = (forced / "model-version").read_text().strip()
+    for path in (forced / "app.apk", forced / "test.apk"):
+        subprocess.run(adb + ["install", "-r", "-t", str(path)], check=True, timeout=HANDSHAKE_TIMEOUT_SECONDS)
+    result = subprocess.run(adb + ["shell", "am", "instrument", "-w", "-e", "legacyModelVersion", legacy,
+                                  "-e", "coreVersion", version, HANDSHAKE_RUNNER],
+                            capture_output=True, text=True, timeout=HANDSHAKE_TIMEOUT_SECONDS)
+    output = result.stdout + result.stderr
+    (results / "consumer-forced-mismatch.txt").write_text(output)
+    if result.returncode != 0 or SINGLE_TEST_SUCCESS not in output:
+        raise RuntimeError(f"Forced version mismatch check failed:\n{output}")
+    print("Consumer rejected the forced model/core mismatch")
+
+    subprocess.run(adb + ["install", "-r", "-t", str(prepared / "minified" / "app.apk")], check=True, timeout=MINIFIED_SMOKE_TIMEOUT_SECONDS)
     result = subprocess.run(adb + ["shell", "am", "instrument", "-w", "-r", SMOKE_APP + "/.SmokeInstrumentation"],
-                            capture_output=True, text=True, timeout=300)
+                            capture_output=True, text=True, timeout=MINIFIED_SMOKE_TIMEOUT_SECONDS)
     output = result.stdout + result.stderr
     (results / "consumer-minified.txt").write_text(output)
     if result.returncode != 0 or not smoke_passed(output, models):
@@ -134,6 +172,11 @@ def main():
     older.add_argument("repo", type=Path)
     older.add_argument("version")
     older.add_argument("older")
+    payloads = actions.add_parser("native-payloads")
+    payloads.add_argument("directory", type=Path)
+    payloads.add_argument("repo", type=Path)
+    payloads.add_argument("version")
+    payloads.add_argument("abis", nargs="+")
     device = actions.add_parser("run")
     device.add_argument("prepared", type=Path)
     device.add_argument("serial")
@@ -143,6 +186,8 @@ def main():
         verify(args.repo, args.version, args.models.split(","))
     elif args.action == "older-platform":
         older_platform(args.repo, args.version, args.older)
+    elif args.action == "native-payloads":
+        sdk_native_payloads(args.directory, args.repo, args.version, args.abis)
     else:
         run(args.prepared, args.serial, args.results)
 

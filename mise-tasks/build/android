@@ -7,14 +7,6 @@
 #USAGE flag "--abi <abi>" help="ABIs to build: arm64-v8a (the default), x86_64, or all"
 source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 
-# One Gradle build owns every publishable Android artifact (settings.gradle.kts),
-# so this is one command. Each model module's `preBuild` runs
-# `mise run build:android-natives <model>`, which cross-compiles the Swift JNI
-# library into its jniLibs, so there is nothing to sequence by hand.
-
-# No Windows host lane; the reason lives in build:android-natives, which is
-# what Gradle's preBuild would call. Skipping here keeps `mise run build` to
-# "every artifact this host can build" instead of failing the whole run.
 if [ "$(dal_host_os)" = windows ]; then
     echo "skip: no Windows host lane for the Android cross-compile (see build:android-natives)"
     exit 0
@@ -22,17 +14,11 @@ fi
 
 want="${usage_model:-all}"
 
-# Resolved once and exported: Gradle's preBuild runs build:android-natives,
-# which has to build the same ABIs this task checks for below.
 DAL_ANDROID_ABIS=$(dal_android_abis "${usage_abi:-}")
 export DAL_ANDROID_ABIS
 
-# Remove any leftover LiteRT jniLibs from persistent runners so core-release.aar stays clean.
-rm -rf kotlin/src/main/jniLibs
-
 if [ "$want" = core ]; then
     ./gradlew :core:assembleRelease
-    models=""
 else
     models=$(dal_select "$want" kotlin)
     projects=(":core:assembleRelease")
@@ -42,48 +28,4 @@ else
     ./gradlew "${projects[@]}"
 fi
 
-# Read each archive's listing whole before searching it. In `unzip | grep -q`, grep exits at the first
-# match and unzip can die writing the rest, which pipefail reports as no match.
-aar=kotlin/build/outputs/aar/core-release.aar
-entries=$(unzip -Z1 "$aar")
-grep -q 'libLiteRt' <<< "$entries" && {
-    echo "error: the core AAR must not bundle LiteRT" >&2
-    exit 1
-}
-
-for model in $models; do
-    product=$(dal_product "$model")
-    aar=$(find "packages/$model-kotlin/build/outputs/aar" -name '*-release.aar' | head -1)
-    [ -n "$aar" ] || { echo "error: no release AAR for $model" >&2; exit 1; }
-    entries=$(unzip -Z1 "$aar")
-    grep -Eq 'libLiteRt|libc\+\+_shared' <<< "$entries" && {
-        echo "error: the $model AAR duplicates a runtime that ai.desertant:core owns" >&2
-        exit 1
-    }
-    # The Swift cross-compile honors the ABI choice, so check what was built.
-    for abi in $DAL_ANDROID_ABIS; do
-        grep -qx "jni/$abi/lib${product}Android.so" <<< "$entries" \
-            || { echo "error: the $model AAR is missing jni/$abi/lib${product}Android.so" >&2; exit 1; }
-    done
-    # Tongue ships its weights and runs in its own library: the AAR must carry
-    # the weights, and the library must stay on the base core, with no LiteRT.
-    if [ "$model" = tongue ]; then
-        unpacked=$(mktemp -d)
-        unzip -qo "$aar" classes.jar 'jni/*' -d "$unpacked"
-        resources=$(unzip -Z1 "$unpacked/classes.jar")
-        for resource in tongue_int8.bin tongue_meta.json; do
-            grep -qx "$resource" <<<"$resources" \
-                || { echo "error: the tongue AAR is missing its bundled $resource" >&2; exit 1; }
-        done
-        # The library's name in the dynamic section is how a dependency shows.
-        if LC_ALL=C grep -rlaF 'libLiteRt' "$unpacked/jni"; then
-            echo "error: libTongueAndroid.so links LiteRT; Tongue's library is the base core alone" >&2
-            exit 1
-        fi
-        rm -rf "$unpacked"
-    fi
-    echo "ok: $aar"
-done
-
-# Inspect stripped payloads too: stripping removes the symbol table but leaves ICU data.
 python3 Tools/android/artifacts.py --model "$want" --abis $DAL_ANDROID_ABIS --output .build/android-compat/artifacts.json

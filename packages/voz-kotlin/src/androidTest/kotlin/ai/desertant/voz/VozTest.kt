@@ -11,13 +11,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/**
- * Fast instrumented smoke for the Android binding, so voz stays in the
- * every-commit device lane without downloading the model. The suite never
- * downloads: it proves the part only a device can, that libVozAndroid.so and the
- * static Swift runtime load, and that a handle created through the
- * shared core crosses JNI and releases cleanly.
- */
 @RunWith(AndroidJUnit4::class)
 class VozTest {
     private lateinit var voz: Voz

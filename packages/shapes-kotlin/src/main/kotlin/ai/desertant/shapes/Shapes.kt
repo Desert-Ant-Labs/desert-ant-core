@@ -5,8 +5,7 @@ import ai.desertant.core.FfiReader
 import ai.desertant.core.FfiWriter
 import ai.desertant.core.LoadedModel
 
-/** The catalog id, which is how the shared native layer is asked for Shapes. */
-private const val MODEL_ID = "shapes"
+internal const val MODEL_ID = "shapes"
 private const val MODEL_NAME = "Shapes"
 
 /** How Shapes snaps a recognized shape's rotation. */

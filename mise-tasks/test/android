@@ -27,9 +27,6 @@ dal_require_swift_packages
 api="${DAL_ANDROID_API:-24}"
 export SWIFT_ANDROID_STATIC_BUILD=1 # drops JavaScriptKit (host macros) from the graph
 
-# Which ABIs to stage: --abi, else DAL_ANDROID_ABIS, else arm64-v8a (see
-# dal_android_abis). CI's emulator is x86_64, so CI sets that. Exported so the
-# model AARs Gradle builds below (preBuild -> build:android-natives) match.
 abis=$(dal_android_abis "${usage_abi:-}")
 export DAL_ANDROID_ABIS="$abis"
 
@@ -176,10 +173,6 @@ if [ -n "${DAL_LICENSE_ENDPOINT:-}" ]; then
 fi
 ./gradlew --no-daemon "${core[@]}"
 
-# Each model AAR's own instrumented suite, on the same booted device, in one
-# Gradle invocation so the JVM/configuration cost is paid once. Gradle builds
-# the model natives first (preBuild -> build:android-natives), so run
-# `mise run build:android` before this if you want the two costs separated.
 [ -n "${usage_core_only:-}" ] && exit 0
 # The core AAR's own JVM tests (HostBridge, LoadedModel) run on the host, not
 # the device, and nothing else runs them.

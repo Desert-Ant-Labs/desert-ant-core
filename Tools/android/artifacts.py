@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect the actual AAR payload, including ICU data in stripped ELF files."""
 import argparse
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,13 @@ import tempfile
 import time
 import zipfile
 from sdk import sdk_root
-from native_size import attribution, is_prebuilt_runtime, relocations, sha256
+from native_size import LIBRARY, attribution, relocations, sha256
+
+BYTES_PER_MIB = 1024 * 1024
+MODEL_BUDGET_MIB = 2
+MODEL_BUDGET_BYTES = MODEL_BUDGET_MIB * BYTES_PER_MIB
+ELF_LOAD_ALIGNMENT_BYTES = 16 * 1024
+ARTIFACT_REPORT_SCHEMA = 3
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -110,14 +117,15 @@ def inspect(data, name, tool):
         if fields and fields[0] == 'LOAD':
             offset, address, alignment = (int(fields[index], 16) for index in (1, 2, -1))
             segments.append({'offset': offset, 'virtualAddress': address, 'alignment': alignment})
-            if alignment < 16384 or (address - offset) % 16384:
+            if alignment < ELF_LOAD_ALIGNMENT_BYTES or (address - offset) % ELF_LOAD_ALIGNMENT_BYTES:
                 problems.append('ELF LOAD segment is not 16 KB aligned')
     if not segments:
         problems.append('no ELF LOAD segments')
     needed = re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic)
     if any(re.match(r'lib(?:icu|Foundation)', lib, re.I) for lib in needed):
         problems.append('ICU/Foundation dynamic dependency')
-    return {'bytes': len(data), 'needed': needed, 'loadSegments': segments, 'problems': problems}
+    soname = re.search(r'\(SONAME\).*?\[(.*?)\]', dynamic)
+    return {'bytes': len(data), 'needed': needed, 'soname': soname[1] if soname else None, 'loadSegments': segments, 'problems': problems}
 
 
 def main():
@@ -134,16 +142,19 @@ def main():
         with Path(os.environ['GITHUB_OUTPUT']).open('a') as destination:
             destination.write(f'available={str(available).lower()}\n')
         return
-    manifest = json.loads((ROOT / 'manifest.json').read_text())
-    models = [m for m in manifest['models'] if m['sdks'].get('kotlin', {}).get('status') == 'live'
-              and (ROOT / 'packages' / (m['id'] + '-kotlin') / 'src/main/AndroidManifest.xml').exists()]
+    models = sorted(path.parent.name.removesuffix('-kotlin')
+                    for path in ROOT.glob('packages/*-kotlin/build.gradle.kts'))
+    modules = {model: [model.capitalize()] for model in models}
+    modules['llm'] = ['LLM', 'LLMNative', 'AntKernelsLLM']
+    modules['tongue'] = ['TongueCore', 'TongueNative']
     tool = readelf_tool()
     allowed = json.loads((ROOT / 'Tools/android/runtime-archives.json').read_text())
-    report = {'schema': 2, 'baseline': args.baseline, 'abis': args.abis, 'artifacts': [], 'errors': [],
+    report = {'schema': ARTIFACT_REPORT_SCHEMA, 'baseline': args.baseline, 'abis': args.abis, 'artifacts': [], 'errors': [],
               'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
               'manifestSha256': sha256((ROOT / 'manifest.json').read_bytes()), 'ci': ci_identity()}
     paths = [('core', 'kotlin/build/outputs/aar/core-release.aar')]
-    paths += [(m['id'], f"packages/{m['id']}-kotlin/build/outputs/aar/{m['id']}-kotlin-release.aar") for m in models if args.model in ('all', m['id'])]
+    paths += [(model, f"packages/{model}-kotlin/build/outputs/aar/{model}-kotlin-release.aar")
+              for model in models if args.model in ("all", model)]
     for model, pattern in paths:
         path = ROOT / pattern
         if not path.exists() and model != 'core':
@@ -156,25 +167,39 @@ def main():
             continue
         entry['compressedBytes'] = path.stat().st_size
         with zipfile.ZipFile(path) as aar:
+            names = [name for name in aar.namelist() if name.startswith('jni/') and name.endswith('.so')]
+            expected = [f'jni/{abi}/{LIBRARY}' for abi in args.abis] if model == 'core' else []
+            if sorted(names) != sorted(expected):
+                report['errors'].append(f'{model}: expected native entries {expected}, found {names}')
+            if model == 'tongue':
+                with zipfile.ZipFile(BytesIO(aar.read('classes.jar'))) as classes:
+                    missing = {'tongue_int8.bin', 'tongue_meta.json'} - set(classes.namelist())
+                if missing:
+                    report['errors'].append(f'tongue: missing bundled resources {sorted(missing)}')
             for abi in args.abis:
-                names = [n for n in aar.namelist() if n.startswith(f'jni/{abi}/') and n.endswith('.so')]
-                if not names and model != 'core':
-                    report['errors'].append(f'{model}: missing {abi}')
                 for name in names:
+                    if name != f'jni/{abi}/{LIBRARY}' or model != 'core':
+                        continue
                     data = aar.read(name)
                     result = inspect(data, name, tool)
                     result['sha256'] = sha256(data)
                     try:
                         result['relocations'] = relocations(data)
-                        if model != 'core':
-                            result['problems'] += result['relocations']['problems']
-                        if not is_prebuilt_runtime(model, name):
-                            directory = ROOT / '.build-android/reports' / model / abi
-                            result['attribution'] = attribution(directory, data, allowed[model])
-                            result['problems'] += result['attribution']['problems']
-                            modules = result['attribution']['modules']
-                            result['modelModuleBytes'] = sum(size for module, size in modules.items() if module.lower() == model.lower())
-                            result['runtimeArchiveBytes'] = sum(result['attribution']['archives'].values())
+                        result['problems'] += result['relocations']['problems']
+                        if result['soname'] != LIBRARY:
+                            result['problems'].append(f'SONAME must be {LIBRARY}')
+                        directory = ROOT / '.build-android/reports/core' / abi
+                        linked = attribution(directory, data, allowed['core'])
+                        result['attribution'] = linked
+                        result['problems'] += linked['problems']
+                        shares = {model_id: sum(linked['modules'].get(target, 0) for target in targets)
+                                  for model_id, targets in modules.items() if model_id in models}
+                        if 'llm' in shares:
+                            shares['llm'] += linked['llmKernelBytes']
+                        result['modelModuleBytes'] = shares
+                        result['modelBudgetReviews'] = [model_id for model_id, size in shares.items()
+                                                        if size > MODEL_BUDGET_BYTES]
+                        result['runtimeArchiveBytes'] = sum(linked['archives'].values()) - linked['llmKernelBytes']
                     except (OSError, ValueError, KeyError) as error:
                         result['problems'].append(f'invalid native size report: {error}')
                     result['compressedBytes'] = aar.getinfo(name).compress_size
@@ -188,7 +213,13 @@ def main():
              '| --- | --- | ---: | ---: | ---: | ---: | ---: |']
     for artifact in report['artifacts']:
         for name, library in artifact['libraries'].items():
-            lines.append(f"| {artifact['model']} | {name} | {library['bytes']} | {library['compressedBytes']} | {library.get('relocations', {}).get('bytes', '?')} | {library.get('modelModuleBytes', '-')} | {library.get('runtimeArchiveBytes', '-')} |")
+            lines.append(f"| {artifact['model']} | {name} | {library['bytes']} | {library['compressedBytes']} | {library.get('relocations', {}).get('bytes', '?')} | {sum(library.get('modelModuleBytes', {}).values())} | {library.get('runtimeArchiveBytes', '-')} |")
+    for artifact in report['artifacts']:
+        for name, library in artifact['libraries'].items():
+            lines += ['', f'Contributions to {name}', '', '| SDK | Bytes | Size review |', '| --- | ---: | --- |']
+            for model_id, size in library.get('modelModuleBytes', {}).items():
+                review = f'Over {MODEL_BUDGET_MIB} MiB' if model_id in library['modelBudgetReviews'] else ''
+                lines.append(f'| {model_id} | {size} | {review} |')
     args.output.with_suffix('.md').write_text('\n'.join(lines) + '\n')
     print(f"Inspected {len(report['artifacts'])} AARs; {len(report['errors'])} violations. Report: {args.output}")
     if report['errors'] and not args.baseline:

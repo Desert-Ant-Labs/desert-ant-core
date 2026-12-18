@@ -5,6 +5,14 @@ plugins {
 val sdkVersion = rootDir.resolve("../VERSION").readText().trim()
 val handshakeAbi = providers.gradleProperty("dalConsumerHandshakeAbi").orNull
 
+val extraModels = providers.gradleProperty("dalConsumerExtraModels").orNull
+val forcedEmoVersion = providers.gradleProperty("dalConsumerForcedModelVersion").orNull
+if (forcedEmoVersion != null) {
+    configurations.configureEach {
+        resolutionStrategy.force("ai.desertant:emo:$forcedEmoVersion")
+    }
+}
+
 android {
     namespace = "ai.desertant.consumer.handshake"
     compileSdk = 37
@@ -28,9 +36,10 @@ kotlin {
 }
 
 dependencies {
-    // The explicit platform would normally align even an old model.
     implementation(platform("ai.desertant:bom:$sdkVersion"))
     implementation("ai.desertant:emo")
+    implementation("ai.desertant:core")
+    extraModels?.split(',')?.forEach { implementation("ai.desertant:$it") }
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)

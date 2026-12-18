@@ -4,14 +4,14 @@ import json
 from pathlib import Path
 import re
 import struct
+import subprocess
+
+
+LIBRARY = "libDesertAnt.so"
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def is_prebuilt_runtime(model, name):
-    return model == 'core' or (model == 'title' and Path(name).name == 'liblitert-lm.so')
 
 
 def relocations(data):
@@ -62,10 +62,16 @@ def relocations(data):
             'packedBytes': sum(t['bytes'] for t in packed), 'problems': problems}
 
 
+KERNEL_ARCHIVES = frozenset({'libantgpu.a', 'libantkernels.a'})
+C_TARGET_OBJECT = re.compile(r'/C[A-Z]\w*(?:-t)?(?:[.]build/.*)?[.]o$')
+NM_STRONG_DEFINITION = re.compile(r'(.+): [0-9a-fA-F]+ [TDBRSGC] (\S+)')
+LLM_KERNEL_MEMBER = re.compile(r'(?:gemma|qwen|inkling|hybrid|speculat|diffusion|mtp|llm|eagle|g4_assistant|gptoss)', re.I)
+
+
 def link_map(text):
     if not re.search(r'VMA\s+LMA\s+Size\s+Align\s+Out\s+In\s+Symbol', text):
         raise ValueError('unrecognized LLD map header')
-    archives, modules, generated = {}, {}, 0
+    archives, modules, generated, llm_kernel_bytes = {}, {}, 0, 0
     output = ''
     for line in text.splitlines():
         columns = line.split(None, 4)
@@ -90,6 +96,8 @@ def link_map(text):
         if archive:
             name = re.sub(r'libclang_rt\.builtins-(?:aarch64|x86_64)-android', 'libclang_rt.builtins-android', archive[1])
             archives[name] = archives.get(name, 0) + size
+            if name in KERNEL_ARCHIVES and LLM_KERNEL_MEMBER.search(source.rsplit('/', 1)[-1]):
+                llm_kernel_bytes += size
         else:
             module = re.search(r'/([^/]+?)(?:-t)?\.build/', source)
             name = module[1] if module else Path(source).stem
@@ -97,7 +105,28 @@ def link_map(text):
     if not archives or not modules:
         raise ValueError('LLD map has no archive or module contributions')
     return {'archives': dict(sorted(archives.items())), 'modules': dict(sorted(modules.items())),
-            'linkerGeneratedBytes': generated}
+            'linkerGeneratedBytes': generated, 'llmKernelBytes': llm_kernel_bytes}
+
+
+def duplicate_c_symbols(text, nm, vendor):
+    # A conflicting archive member may have been skipped by the linker.
+    inputs = set(vendor.glob('*.a'))
+    for line in text.splitlines():
+        fields = line.split(None, 4)
+        if len(fields) != 5:
+            continue
+        source, _, _ = fields[4].rpartition(':(')
+        if C_TARGET_OBJECT.search(source):
+            inputs.add(Path(source))
+    definitions = {}
+    for path in sorted(inputs):
+        output = subprocess.check_output([nm, '-A', '--defined-only', '--extern-only', path], text=True)
+        for line in output.splitlines():
+            match = NM_STRONG_DEFINITION.fullmatch(line)
+            if match:
+                location, symbol = match.groups()
+                definitions.setdefault(symbol, set()).add(location)
+    return {symbol: sorted(locations) for symbol, locations in definitions.items() if len(locations) > 1}
 
 
 def attribution(directory, data, allowed):
@@ -108,6 +137,10 @@ def attribution(directory, data, allowed):
     result = link_map(map_data.decode())
     result['build'] = metadata
     result['problems'] = [f'unreviewed runtime archive: {name}' for name in result['archives'] if name not in allowed]
+    if 'duplicateCSymbols' not in metadata:
+        result['problems'].append('no duplicate C symbol check recorded for this link')
+    for symbol, locations in metadata.get('duplicateCSymbols', {}).items():
+        result['problems'].append(f'duplicate C symbol {symbol}: {", ".join(locations)}')
     return result
 
 
@@ -120,9 +153,12 @@ if __name__ == '__main__':
     parser.add_argument('--ndk', required=True)
     parser.add_argument('--api', required=True)
     parser.add_argument('--litert', required=True)
+    parser.add_argument('--nm', required=True)
+    parser.add_argument('--vendor', type=Path, required=True)
     args = parser.parse_args()
     (args.directory / 'build.json').write_text(json.dumps({
         'librarySha256': sha256(args.library.read_bytes()),
         'mapSha256': sha256((args.directory / 'link.map').read_bytes()),
+        'duplicateCSymbols': duplicate_c_symbols((args.directory / 'link.map').read_text(), args.nm, args.vendor),
         'swift': args.swift, 'ndk': args.ndk, 'api': args.api, 'litert': args.litert,
     }, indent=2) + '\n')

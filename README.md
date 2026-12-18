@@ -66,7 +66,7 @@ The weights for every model are on [Hugging Face](https://huggingface.co/desert-
 
 ### Open-weight LLMs and diffusion models
 
-Desert Ant runs seven open-weight autoregressive LLMs (Qwen4-35B-A3B, Inkling-2-Mini, Qwen3.5-9B, Qwen3.5-4B, Gemma 4 E4B, Gemma 4 E2B, Ministral 3 3B) and Google's block-diffusion model (`DiffusionGemma-26B-A4B-it`) through the `LLM` Swift product and CUDA C ABI, with built-in tokenization, chat templates, and on-demand `ModelStore` downloads. See [docs/llm.md](docs/llm.md) and [docs/diffusion.md](docs/diffusion.md).
+Desert Ant runs seven open-weight autoregressive LLMs (Qwen4-35B-A3B, Inkling-2-Mini, Qwen3.5-9B, Qwen3.5-4B, Gemma 4 E4B, Gemma 4 E2B, Ministral 3 3B) and Google's block-diffusion model (`DiffusionGemma-26B-A4B-it`) through the `LLM` Swift product, the `ai.desertant:llm` Kotlin SDK on Android and the CUDA C ABI, with built-in tokenization, chat templates, and on-demand `ModelStore` downloads. See [docs/llm.md](docs/llm.md) and [docs/diffusion.md](docs/diffusion.md).
 
 ## Swift
 
@@ -75,14 +75,14 @@ On Apple platforms, the Swift package requires iOS 18+, macOS 15+, tvOS 18+, vis
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add a product for each model you use, such as `Emo`. Your app includes only the models you add.
 
 ## Android
 
-The Android SDK requires API 24+ and Kotlin 2.3+, and runs on arm64-v8a and x86_64. Each model runs on the Ant Kernels and ships its own native library.
+The Android SDK requires API 24+ and Kotlin 2.3+, and runs on arm64-v8a and x86_64.
 
 ```kotlin
 // settings.gradle.kts
@@ -95,7 +95,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("ai.desertant:bom:7.0.1"))
+    implementation(platform("ai.desertant:bom:7.0.2"))
     implementation("ai.desertant:emo")
     implementation("ai.desertant:redact")
     implementation("ai.desertant:clear")
@@ -123,15 +123,15 @@ or native libraries if the versions in your build file already agree.
 
 Models run on the Ant Kernels (CPU, and GPU where a device class has passed its gate). On an emulator they run on the CPU.
 
-Two optional calls help with debugging, and nothing needs them to run a model. `DesertAnt.recentRuns()` lists the last 256 model calls in the process, in memory only, with the processors each one ran on. `DesertAnt.checkHealth(context)` returns a message for each setup problem it finds, or an empty list, and logs each one: a model library built for another ABI, no API key, or no INTERNET permission.
+Two optional calls help with debugging, and nothing needs them to run a model. `DesertAnt.recentRuns()` lists the last 256 model calls in the process, in memory only, with the processors each one ran on. `DesertAnt.checkHealth(context)` returns a message for each setup problem it finds, or an empty list, and logs each one. It checks native library packaging, API key configuration, and the INTERNET permission.
 
 ### R8 and ProGuard
 
 You do not need keep rules of your own. `ai.desertant:core`, which every model
 brings, ships consumer rules that R8 and ProGuard apply on their own. They keep
-only what the native libraries look up by name: the host callbacks in
-`ai.desertant.DesertAntNative` and each model's JNI bridge class. The rest of the
-SDKs is shrunk, optimized and renamed like any other dependency. Our CI builds a
+the host callbacks in `ai.desertant.DesertAntNative` and the model JNI bridge
+classes that native code resolves by name. The rest of the SDKs is shrunk,
+optimized and renamed like any other dependency. Our CI builds a
 minified app against the SDKs, with R8 in full mode, resource shrinking and no
 rules beyond these, and runs it on an emulator.
 
@@ -200,7 +200,7 @@ For [offline use](docs/notes/offline.md), put the weights and supporting files i
 Our Hugging Face repos use [Xet](https://huggingface.co/docs/hub/en/xet/index) storage, which splits each file into deduplicated chunks that download in parallel instead of as one stream. On Apple platforms, the Swift package can download through Xet when you turn on a package trait:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2",
         traits: ["Xet"])
 ```
 

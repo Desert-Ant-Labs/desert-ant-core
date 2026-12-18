@@ -57,6 +57,15 @@ class R8CheckTests(unittest.TestCase):
     def test_a_kept_build_passes_and_optional_lookups_the_host_lacks_are_ignored(self):
         self.assertEqual(problems(*self.kept()), [])
 
+    def test_a_declared_native_method_missing_from_one_abi_fails(self):
+        exports, dex, declared, lookups = self.kept()
+        expected = exports['arm64-v8a'].copy()
+        exports['x86_64'] = set()
+        self.assertEqual(
+            ['x86_64: ai.desertant.emo.EmoNative.create is missing from libDesertAnt.so'],
+            problems(exports, dex, declared, lookups, expected=expected),
+        )
+
     def test_a_renamed_native_method_fails(self):
         exports, dex, declared, lookups = self.kept()
         dex['ai.desertant.emo.EmoNative'] = {'a': {('', 'void')}}
