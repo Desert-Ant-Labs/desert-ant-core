@@ -8,6 +8,8 @@ import ai.desertant.eye.Eye
 import ai.desertant.face.Face
 import ai.desertant.face.FaceDetector
 import ai.desertant.gist.Gist
+import ai.desertant.llm.LLM
+import ai.desertant.llm.LLMDescriptor
 import ai.desertant.groove.Groove
 import ai.desertant.moderator.Moderator
 import ai.desertant.redact.Redact
@@ -19,6 +21,7 @@ import ai.desertant.uhm.Uhm
 import ai.desertant.voz.Voz
 import ai.desertant.who.Who
 import android.content.Context
+import kotlinx.coroutines.runBlocking
 
 /**
  * What [smoke] saw: the names it created (every SDK, by its module name, which
@@ -53,6 +56,10 @@ fun smoke(context: Context): SmokeReport {
     create("face", { Face(context) }, Face::isDownloaded)
     create("gist", { Gist(context) }, Gist::isDownloaded)
     create("groove", { Groove(context) }, Groove::isDownloaded)
+    // The LLMs load through LLM.load, which downloads; asking whether one is downloaded loads the library and
+    // crosses JNI the same way.
+    runBlocking { LLM.isDownloaded(context, LLMDescriptor.gemma4E2B) }
+    created += "llm"
     create("moderator", { Moderator(context) }, Moderator::isDownloaded)
     create("redact", { Redact(context) }, Redact::isDownloaded)
     create("shapes", { Shapes(context) }, Shapes::isDownloaded)

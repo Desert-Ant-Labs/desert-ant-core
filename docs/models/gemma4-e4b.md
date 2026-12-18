@@ -7,13 +7,15 @@ Converted .antk weights for Google DeepMind's Gemma 4 E4B-it, packaged for the D
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Upstream** | [google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it) (Apache-2.0) |
 | **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/gemma4-e4b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
-This repository holds converted `.antk` weights for [google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it) to run natively on Apple Silicon, iPhone, NVIDIA CUDA, Vulkan, and CPU through the Desert Ant SDK. Gemma 4 E4B-it is an external open-weight model from Google DeepMind and is not trained by Desert Ant Labs.
+Run Gemma 4 E4B on device with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Gemma 4 E4B is an open-weight model from Google DeepMind, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+
+Speeds and memory on each device: <https://desertant.com/kernels>
 
 Use Gemma 4 E4B for daily local chat, writing, and summarization on laptops, desktops, and phones with 8GB or more of memory. Per-layer embeddings stream from memory-mapped storage, keeping active GPU memory at 2.13GB for the Silver edition.
 
@@ -23,10 +25,17 @@ Use Gemma 4 E4B for daily local chat, writing, and summarization on laptops, des
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `LLM` product to your target.
+
+**Kotlin** ([requirements](../../README.md#android))
+
+```kotlin
+implementation(platform("ai.desertant:bom:7.0.2"))
+implementation("ai.desertant:llm")
+```
 <!-- model-install:end -->
 
 ## Quickstart
@@ -51,6 +60,16 @@ for try await chunk in llm.stream("Summarize what a KV cache stores in two sente
 }
 ```
 
+### Kotlin
+
+```kotlin
+import ai.desertant.llm.LLM
+import ai.desertant.llm.LLMDescriptor
+
+val llm = LLM.load(context, LLMDescriptor.gemma4E4B)
+llm.stream("Summarize what a KV cache stores in two sentences.").collect { print(it) }
+```
+
 For multi-turn sessions, thinking mode, and explicit backend selection, see the [LLM guide](../llm.md).
 
 ## Files and editions
@@ -68,20 +87,6 @@ This repository provides two quantized editions, two speculative draft heads, an
 | `ant/gemma4-e4b-eagle3.antk` | EAGLE-3 speculative draft head (4-bit NL4) | 90.2MB | `774dadd7bfb6871b2b8131ca180fc82c5b75b7763705c49496f76e6011d0c6cc` |
 | `tokenizer.json` | Upstream tokenizer | 32.2MB | `91d9cf86906f78e197021fda88214d448e5c120665d0243a8e776e046986c6bc` |
 
-## Performance (Desert Ant SDK 7.0)
-
-Single-stream decode speeds (`B=1`) measured on Desert Ant Silver unless noted, with plain and speculative decoding shown separately:
-
-| Device (backend) | Plain (tok/s) | Speculative (tok/s) | Speculative head | Memory footprint |
-| --- | ---: | ---: | --- | --- |
-| NVIDIA RTX 5090 (CUDA) | 356.7 | 531.4 | EAGLE-3 | 5.93GB VRAM (Standard NL4: 358.6 tok/s plain) |
-| Apple M6 (Metal) | 60.8 | 130.7 | Assistant MTP | 2.13GB GPU-active mmap, 224MB dirty RAM |
-| Apple M3 Ultra (Metal) | 135.4 | 234.3 | Assistant MTP | 2.13GB GPU-active mmap, 462MB dirty RAM |
-| iPhone 18 Pro (Metal) | 37.3 burst (25.6 steady) | 34.5 steady | EAGLE-3 | 2.13GB GPU-active mmap, 262MB dirty RAM |
-| AMD Radeon 780M (Vulkan) | 29.5 | 77.3 | Assistant MTP | 2.13GB GPU-active mmap |
-
-100% greedy token-for-token parity between speculative and non-speculative decoding on the same .antk file (1024/1024 desktop, 512/512 iPhone). 4-prompt 3-run clean medians on idle hardware.
-
 ## Quality evaluation
 
 Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, identical stop tokens, greedy decoding (`temperature=0.0`), and the same grading harness across all four engines (`enable_thinking=False` on GSM8K). MMLU covers the first 10 test questions of all 57 subjects (5-shot, 570 questions), GSM8K covers the first 200 test problems, and HumanEval runs all 164 test problems in a sandboxed Python subprocess (`5s` timeout per problem).
@@ -94,8 +99,6 @@ Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, id
 | Desert Ant Silver | Sub-4-bit: 3-bit NL3 FFN AWQ+GPTQ + 4-bit NL4 attention (5.26GB, 2.13GB GPU-active) | 56.32% (321/570) | 89.00% (178/200) | 75.00% (123/164) |
 
 The v0.2.1 Standard and Silver files add the EAGLE-3 and assistant draft heads. Their model weights are byte-identical to the v0.2.0 files these results were measured on.
-
-Speculative decoding on `gemma4-e4b-silver.antk` with EAGLE-3 (`K=4`) matched non-speculative greedy output on 1024/1024 tokens (100.00% parity across 4 GSM8K and 4 HumanEval prompts, 128 tokens each).
 
 ## Limitations
 

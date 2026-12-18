@@ -1,4 +1,10 @@
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library.
+import Android
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public enum LLMJinjaError: Error, LocalizedError, Equatable, CustomStringConvertible, Sendable {
     case syntaxError(String)
@@ -105,7 +111,7 @@ public indirect enum LLMJinjaValue: Sendable, Equatable {
     }
 
     public static func fromJSONObject(_ raw: Any) -> LLMJinjaValue {
-        if raw is NSNull { return .null }
+        if LLMJSON.isNull(raw) { return .null }
         if let s = raw as? String { return .string(s) }
         #if canImport(Darwin)
         if let num = raw as? NSNumber {
@@ -126,6 +132,7 @@ public indirect enum LLMJinjaValue: Sendable, Equatable {
         if type(of: raw) == Int.self, let i = raw as? Int { return .int(i) }
         if type(of: raw) == Int64.self, let i64 = raw as? Int64 { return .int(Int(i64)) }
         if type(of: raw) == Double.self, let d = raw as? Double { return .double(d) }
+        #if !os(Android)
         if let num = raw as? NSNumber {
             let objCType = String(cString: num.objCType)
             if objCType == "c" || objCType == "B" {
@@ -137,6 +144,7 @@ public indirect enum LLMJinjaValue: Sendable, Equatable {
             }
             return .double(d)
         }
+        #endif
         #endif
         if let arr = raw as? [Any] {
             return .array(arr.map(fromJSONObject))
@@ -196,7 +204,7 @@ public struct LLMJinjaTemplate: Sendable {
     }
 
     public static func loadFromTokenizerConfig(data: Data) throws -> (template: LLMJinjaTemplate, bosToken: String?, eosToken: String?)? {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try LLMJSON.object(from: data) as? [String: Any] else {
             return nil
         }
         let templateString: String?
@@ -2033,7 +2041,7 @@ private final class JinjaEvaluator {
             guard let a = l.asDouble, let b = r.asDouble else {
                 throw LLMJinjaError.runtimeError("Unsupported '**' operands")
             }
-            return .double(Foundation.pow(a, b))
+            return .double(LLMPlatform.pow(a, b))
         case .eq:
             return .bool(valuesEqual(l, r))
         case .ne:
@@ -2516,7 +2524,7 @@ private final class JinjaEvaluator {
         case "round":
             guard let d = target.asDouble else { return target }
             let precision = (posArgs.first.flatMap { if case .int(let i) = $0 { return i }; return nil }) ?? 0
-            let scale = Foundation.pow(10.0, Double(precision))
+            let scale = LLMPlatform.pow(10.0, Double(precision))
             return .double((d * scale).rounded() / scale)
 
         case "min":

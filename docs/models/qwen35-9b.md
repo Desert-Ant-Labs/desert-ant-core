@@ -7,15 +7,17 @@ Converted .antk weights for Qwen3.5-9B, packaged for the Desert Ant SDK.
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Upstream** | [Qwen/Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache-2.0) |
 | **Weights** | [v0.1.0](https://huggingface.co/desert-ant-labs/qwen35-9b/tree/v0.1.0) |
 | **Status** | Beta |
 <!-- model:end -->
 
-This repository holds converted `.antk` weights for [Qwen/Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) to run natively on Apple Silicon, NVIDIA CUDA, Vulkan, and CPU through the Desert Ant SDK. Qwen3.5-9B is an external open-weight model from the Qwen Team at Alibaba Cloud and is not trained by Desert Ant Labs.
+Run Qwen3.5-9B on device with the Desert Ant SDK: on Apple silicon Macs with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Qwen3.5-9B is an open-weight model from the Qwen team at Alibaba Cloud, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
 
-Use Qwen3.5-9B for writing, coding, and structured reasoning on laptops and desktops with 8GB or more of memory.
+Speeds and memory on each device: <https://desertant.com/kernels>
+
+Use Qwen3.5-9B for writing, coding, and structured reasoning on laptops and desktops with 8GB or more of memory, and on Android devices with 12GB.
 
 <!-- model-install:start -->
 ## Install
@@ -23,10 +25,17 @@ Use Qwen3.5-9B for writing, coding, and structured reasoning on laptops and desk
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `LLM` product to your target.
+
+**Kotlin** ([requirements](../../README.md#android))
+
+```kotlin
+implementation(platform("ai.desertant:bom:7.0.2"))
+implementation("ai.desertant:llm")
+```
 <!-- model-install:end -->
 
 ## Quickstart
@@ -51,6 +60,16 @@ for try await chunk in llm.stream("Summarize what a KV cache stores in two sente
 }
 ```
 
+### Kotlin
+
+```kotlin
+import ai.desertant.llm.LLM
+import ai.desertant.llm.LLMDescriptor
+
+val llm = LLM.load(context, LLMDescriptor.qwen35_9B)
+llm.stream("Summarize what a KV cache stores in two sentences.").collect { print(it) }
+```
+
 For multi-turn sessions, thinking mode, and explicit backend selection, see the [LLM guide](../llm.md).
 
 ## Files and editions
@@ -67,18 +86,6 @@ This repository provides two quantized editions plus the upstream tokenizer. `LL
 | `tokenizer.json` | Upstream tokenizer | 12.8MB | `5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42` |
 
 `ant/qwen35-9b-silver.antk` pins v0.1.0, the tag it was first published under, since its bytes did not change. The Standard file pins v0.2.1.
-
-## Performance (Desert Ant SDK 7.0)
-
-Single-stream decode speeds (`B=1`) measured on Desert Ant Silver, with plain and speculative decoding shown separately:
-
-| Device (backend) | Plain (tok/s) | Speculative (tok/s) | Speculative head | Memory footprint |
-| --- | ---: | ---: | --- | --- |
-| NVIDIA RTX 5090 (CUDA) | 310.5 | 607.0 | Native MTP | 4.79GB weights |
-| Apple M6 (Metal) | 34.8 | 77.4 | Native MTP | 4.79GB mmap, 261MB dirty RAM |
-| Apple M3 Ultra (Metal) | 122.9 | 180.8 | Native MTP | 4.79GB mmap, 544MB dirty RAM |
-
-100% greedy token-for-token parity between speculative and non-speculative decoding on the same .antk file (1024/1024 desktop, 512/512 iPhone). 4-prompt 3-run clean medians on idle hardware.
 
 ## Limitations
 

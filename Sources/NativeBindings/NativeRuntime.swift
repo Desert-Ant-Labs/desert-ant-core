@@ -213,7 +213,7 @@ public func nativeRun(
 /// A call's record as the host reads it (DesertAntNative.recordRun): a format
 /// version, whether the call succeeded, its wall time in milliseconds, then
 /// each graph's name, requested and used processor bits, and fallback code.
-func runRecord(_ graphs: [GraphPlacement], elapsed: Duration, succeeded: Bool) -> [UInt8] {
+public func runRecord(_ graphs: [GraphPlacement], elapsed: Duration, succeeded: Bool) -> [UInt8] {
     var writer = FFIWriter()
     writer.u32(1)
     writer.u32(succeeded ? 1 : 0)

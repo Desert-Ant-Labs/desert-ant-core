@@ -3,7 +3,13 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Container family identifier for DiffusionGemma `.antk` weight files (`0x8000_000C`).
 public let diffusionGemmaFamilyID: UInt32 = 0x8000_000C

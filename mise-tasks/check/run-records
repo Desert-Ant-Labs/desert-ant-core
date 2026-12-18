@@ -30,7 +30,10 @@ for model in $(dal_models_with kotlin); do
         fail "$model" "$package has no native core"
         continue
     fi
-    grep -rqE 'InferenceSession|LiteRTSession|runRecorder' "Sources/$product" ||
+    # The LLM records its replies from its own JNI layer, Sources/LLMNative.
+    sources=("Sources/$product")
+    [ -d "Sources/${product}Native" ] && sources+=("Sources/${product}Native")
+    grep -rqE 'InferenceSession|LiteRTSession|runRecorder|hostRecordRun' "${sources[@]}" ||
         fail "$model" "Sources/$product runs no InferenceSession and never reports to InferenceContext.runRecorder"
     # Restore Voz's device assertion once its inference fits in the CI emulator.
     # Tracked in issue #227.
