@@ -29,6 +29,9 @@ const VISIBILITY = ["public", "internal"];
 const STATUS = ["live", "planned", "none"];
 const PLATFORMS = ["apple", "android", "linux", "windows", "web", "node"];
 const SOURCE = ["hub", "bundled", "none"];
+// Lowercase kebab-case, with a dot allowed inside a version, as in qwen3.5: the
+// tag the Hub already files that family under.
+const TAG = /^[a-z0-9]+(\.[0-9]+)*(-[a-z0-9]+(\.[0-9]+)*)*$/;
 const RUNTIME = ["coreml", "coreai", "onnx", "antkernels", "pure"];
 const BASIS = ["derived", "declared", "inherited"];
 
@@ -109,7 +112,7 @@ for (const m of models) {
   if (!Array.isArray(tags) || !tags.length) fail(at, "hub.tags must be a non-empty list");
   else {
     if (new Set(tags).size !== tags.length) fail(at, "duplicate hub.tags");
-    const bad = tags.filter((t) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(t));
+    const bad = tags.filter((t) => !TAG.test(t));
     if (bad.length) fail(at, `hub.tags must be lowercase kebab-case: ${bad}`);
     if (tags.includes("coreml")) fail(at, 'hub.tags: use "core-ml", not "coreml"');
   }
@@ -226,15 +229,26 @@ for (const m of catalogSrc.matchAll(/LLMDescriptor\(\s*\n([\s\S]*?)\n[ \t]*\)/g)
 // A descriptor is either a manifest entry's weights (same id) or one of its variants: the other edition of the same
 // model, pinned to the same repo, file, sha256 and revision.
 const variantPins = llms.flatMap((m) =>
-  (m.variants ?? []).map((v) => ({ llm: m.id, repo: m.weights?.repo, revision: v.revision ?? m.weights?.revision, file: v.file, sha256: v.sha256 }))
+  (m.variants ?? []).map((v) => ({
+    llm: m.id,
+    variant: v.id,
+    descriptorId: v.descriptorId,
+    repo: m.weights?.repo,
+    revision: v.revision ?? m.weights?.revision,
+    file: v.file,
+    sha256: v.sha256,
+  }))
 );
+const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 for (const [id, d] of catalogLLMs) {
+  if (!MODEL_ID_PATTERN.test(id)) fail(`llms/${id}`, `id must match ${MODEL_ID_PATTERN}`);
   if (llmIds.includes(id)) continue;
   const pin = variantPins.find((v) => v.repo === d.repo && v.file === d.file);
   if (!pin) {
     fail(`llms/${id}`, "declared in LLMCatalog.swift but missing from manifest.json, as an entry or a variant");
     continue;
   }
+  eq(`llms/${pin.llm}/${id}`, pin.descriptorId, id, "variant descriptorId");
   eq(`llms/${pin.llm}/${id}`, pin.revision, d.revision, "variant revision");
   eq(`llms/${pin.llm}/${id}`, pin.sha256, d.sha256, "variant sha256");
 }
@@ -271,8 +285,20 @@ for (const m of llms) {
   if (!Array.isArray(llmTags) || !llmTags.length) fail(at, "hub.tags must be a non-empty list");
   else {
     if (new Set(llmTags).size !== llmTags.length) fail(at, "duplicate hub.tags");
-    const badTags = llmTags.filter((t) => !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(t));
+    const badTags = llmTags.filter((t) => !TAG.test(t));
     if (badTags.length) fail(at, `hub.tags must be lowercase kebab-case: ${badTags}`);
+  }
+  // What the upstream card states, for the Hub's language filter: ISO 639-1
+  // codes, plus "multilingual" when the upstream names more languages than it lists.
+  const hubLanguage = m.hub?.language;
+  if (hubLanguage !== undefined) {
+    if (!Array.isArray(hubLanguage) || !hubLanguage.length) fail(at, "hub.language must be a non-empty list");
+    else {
+      const badCodes = hubLanguage.filter((c) => c !== "multilingual" && !/^[a-z]{2}$/.test(c));
+      if (badCodes.length) fail(at, `hub.language holds ISO 639-1 codes or "multilingual": ${badCodes}`);
+      if (new Set(hubLanguage).size !== hubLanguage.length) fail(at, "duplicate hub.language codes");
+    }
+    if (m.languages) fail(at, "set languages or hub.language, not both");
   }
   const llmPage = docsPath(m);
   if (ships(m)) {
@@ -296,6 +322,8 @@ for (const m of llms) {
     if (!v.file || !/^ant\/.+\.antk$/.test(v.file)) fail(`${at}/${v.id}`, `variant file must match ant/*.antk`);
     if (!v.sha256 || !/^[0-9a-f]{64}$/.test(v.sha256)) fail(`${at}/${v.id}`, "variant sha256 must be 64 lowercase hex characters");
     if (v.revision !== undefined && !/^v\d+\.\d+\.\d+$/.test(v.revision)) fail(`${at}/${v.id}`, "variant revision must be a vX.Y.Z tag");
+    if (v.descriptorId !== undefined && !MODEL_ID_PATTERN.test(v.descriptorId))
+      fail(`${at}/${v.id}`, `variant descriptorId must match ${MODEL_ID_PATTERN}`);
   }
   const cat = catalogLLMs.get(m.id);
   if (!cat) {

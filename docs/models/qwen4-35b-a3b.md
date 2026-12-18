@@ -9,11 +9,13 @@ Converted .antk weights for Qwen4-35B-A3B, packaged for the Desert Ant SDK.
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Linux |
 | **Upstream** | [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) |
-| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/qwen4-35b-a3b/tree/v0.2.1) |
+| **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/qwen4-35b-a3b/tree/v0.2.2) |
 | **Status** | Beta |
 <!-- model:end -->
 
-This repository holds converted `.antk` weights for [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) to run natively on Apple Silicon, NVIDIA CUDA, Vulkan, and CPU through the Desert Ant SDK. Qwen4-35B-A3B is an external open-weight model from the Qwen Team at Alibaba Cloud and is not trained by Desert Ant Labs.
+Run Qwen4-35B-A3B on device with the Desert Ant SDK: on Apple silicon Macs with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, and on the CPU. Qwen4-35B-A3B is an open-weight model from the Qwen team at Alibaba Cloud, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+
+Speeds and memory on each device: <https://desertant.com/kernels>
 
 Use Qwen4-35B-A3B for complex coding, writing, and multi-step reasoning on desktops and workstations with 32GB or more of memory.
 
@@ -23,7 +25,7 @@ Use Qwen4-35B-A3B for complex coding, writing, and multi-step reasoning on deskt
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `LLM` product to your target.
@@ -63,24 +65,10 @@ This repository provides a Desert Ant Silver edition, two Standard profiles, and
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/qwen4-35b-a3b-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 20.62GB | `3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259` |
-| `ant/qwen4-m3.antk` | Standard 4-bit (MXFP4/NL4) | 27.40GB | `23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581` |
-| `ant/qwen4-x.antk` | Compact 32GB Mac profile | 24.72GB | `3608500ae3316242999e6495d4f3c67ede00d44cfa32f87899309dd7518ca430` |
+| `ant/qwen4-35b-a3b-silver.antk` | Desert Ant Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 20.62GB | `c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd` |
+| `ant/qwen4-m3.antk` | Standard 4-bit (MXFP4/NL4) | 27.40GB | `e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc` |
+| `ant/qwen4-x.antk` | Compact 32GB Mac profile | 24.72GB | `fd3a638e31823c60eec1e001fbcaff6a70c8932fa039b4ef79127f3a6aad57e2` |
 | `tokenizer.json` | Upstream tokenizer | 13.3MB | `acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e` |
-
-## Performance (Desert Ant SDK 7.0)
-
-Single-stream decode speeds (`B=1`), with plain and speculative decoding shown separately:
-
-| Device (backend) | Profile | Plain (tok/s) | Speculative (tok/s) | Speculative head | Memory footprint |
-| --- | --- | ---: | ---: | --- | --- |
-| NVIDIA RTX 5090 (CUDA) | Standard 4-bit (`qwen4-m3`) | 527.2 | - | - | 24.81GB VRAM |
-| NVIDIA RTX 5090 (CUDA) | Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 546.0 | 762.6 | Native MTP | 15.3GB VRAM + 5.95GiB pinned host RAM (n-gram table) |
-| Apple M6 (Metal) | Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 72.0 | 119.2 | Native MTP | 20.6GB mmap, 657MB dirty RAM |
-| Apple M3 Ultra (Metal) | Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 160.0 | 223.1 | Native MTP | 20.6GB mmap, 935MB dirty RAM |
-| AMD Radeon 780M (Vulkan) | Silver (sub-4-bit: 2-bit/3-bit routed MoE) | 30.6 | 52.0 | Native MTP | 15.3GB GPU + 5.95GiB host RAM |
-
-100% greedy token-for-token parity between speculative and non-speculative decoding on the same .antk file (1024/1024 desktop, 512/512 iPhone). 4-prompt 3-run clean medians on idle hardware.
 
 ## Limitations
 

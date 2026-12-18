@@ -3,7 +3,13 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import ModelStore
 
 public enum LLMOrigin: String, Sendable, Equatable, Hashable {
@@ -82,10 +88,19 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
     /// The download in decimal GB, as the model pages and Finder show it: 10.67GB.
     public var formattedDownloadSize: String { Self.formatMemory(approximateBytes) }
 
-    #if !os(Android) && !os(WASI)
+    #if !os(WASI)
+    /// The store curated downloads go to. Android has no default cache folder, so there `cacheRoot` must name the
+    /// app's, and the host's HTTP stack fetches the files.
+    package static func modelStore(cacheRoot: String?) throws -> ModelStore {
+        #if os(Android)
+        try ModelStore.platformDefault(cacheRoot: cacheRoot)
+        #else
+        ModelStore(cacheRoot: cacheRoot)
+        #endif
+    }
+
     public func isDownloaded(cacheRoot: String? = nil) -> Bool {
-        guard let repo, let revision, let file else { return false }
-        let store = ModelStore(cacheRoot: cacheRoot)
+        guard let repo, let revision, let file, let store = try? Self.modelStore(cacheRoot: cacheRoot) else { return false }
         let shaMap = sha256.map { [file: $0] } ?? [:]
         return store.isDownloaded(ModelSpec(repo: repo, revision: revision, files: downloadFiles(file), sha256: shaMap))
     }
@@ -200,17 +215,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen4-35B-A3B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen4-35b-a3b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/qwen4-m3.antk",
-        sha256: "23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581",
+        sha256: "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
         approximateBytes: 27_401_076_736,
         // The file and 0.76GB of CUDA buffers, measured at a 32768-token context.
         estimatedMemoryBytes: 28_159_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 32 * 1_073_741_824,
-        maxPositions: 32768,
-        // 10 full-attention layers and the MTP layer, 2 KV heads of 256, K and V.
-        kvValuesPerToken: 11264
+        maxPositions: 1048576,
+        // 10 full-attention layers, 2 KV heads of 256, K and V (the MTP head uses a fixed 4096-slot ring).
+        kvValuesPerToken: 10240
     )
 
     public static let inkling2MiniStandard = LLMDescriptor(
@@ -221,16 +236,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "thinkingmachines/Inkling-2-Mini",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/inkling-2-mini",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/inkling2-mini-nv4-nl4.antk",
-        sha256: "17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9",
+        sha256: "d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f",
         approximateBytes: 17_776_427_008,
-        estimatedMemoryBytes: 18_500_000_000,
+        // Includes the 40 fixed sliding-window rings; only the 8 full-attention visits and MTP grow with context.
+        estimatedMemoryBytes: 19_200_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 24 * 1_073_741_824,
-        maxPositions: 32768,
-        // 48 layer visits (24 layers, 12 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
-        kvValuesPerToken: 104448
+        maxPositions: 1048576,
+        // 8 full-attention layer visits (4 layers, 2 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
+        kvValuesPerToken: 22528
     )
 
     public static let ministral3_3BStandard = LLMDescriptor(
@@ -404,16 +420,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "thinkingmachines/Inkling-2-Mini",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/inkling-2-mini",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/inkling-2-mini-silver.antk",
-        sha256: "c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b",
-        approximateBytes: 10_674_192_384,
-        estimatedMemoryBytes: 11_500_000_000,
+        sha256: "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b",
+        approximateBytes: 10_674_176_032,
+        // Includes the 40 fixed sliding-window rings; only the 8 full-attention visits and MTP grow with context.
+        estimatedMemoryBytes: 12_200_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 16 * 1_073_741_824,
-        maxPositions: 32768,
-        // 48 layer visits (24 layers, 12 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
-        kvValuesPerToken: 104448
+        maxPositions: 1048576,
+        // 8 full-attention layer visits (4 layers, 2 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
+        kvValuesPerToken: 22528
     )
 
     public static let qwen4_35B_A3BSilver = LLMDescriptor(
@@ -424,17 +441,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen4-35B-A3B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen4-35b-a3b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/qwen4-35b-a3b-silver.antk",
-        sha256: "3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259",
+        sha256: "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd",
         approximateBytes: 20_616_085_504,
         // The file and 0.76GB of CUDA buffers, measured at a 32768-token context.
         estimatedMemoryBytes: 21_374_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 32 * 1_073_741_824,
-        maxPositions: 32768,
-        // 10 full-attention layers and the MTP layer, 2 KV heads of 256, K and V.
-        kvValuesPerToken: 11264
+        maxPositions: 1048576,
+        // 10 full-attention layers, 2 KV heads of 256, K and V (the MTP head uses a fixed 4096-slot ring).
+        kvValuesPerToken: 10240
     )
 
     // The presets apps name without an edition load the Silver one. `.<model>Standard` loads the Standard (NL4) file,

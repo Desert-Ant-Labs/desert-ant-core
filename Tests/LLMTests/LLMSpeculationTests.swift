@@ -155,8 +155,8 @@ import Testing
         // With no override, the host's CPU decides, and the stats say what ran.
         let path = try LLMModuleTests.makeTinyQwen35(includeMTP: true)
         defer { try? FileManager.default.removeItem(atPath: path) }
-        let llm = try LLM.load(path: path, context: 64, threads: 2, backend: .cpu)
-        let session = try llm.session(context: 64)
+        let llm = try LLM.load(path: path, context: 32, threads: 2, backend: .cpu)
+        let session = try llm.session(context: 32)
         _ = try session.generate(prompt: [1, 2], options: .init(maxTokens: 8, stopTokens: []))
         #expect(try #require(session.lastGenerationStats).usedSpeculation == (CPUMTPPolicy.draftLength() != nil))
     }
@@ -166,9 +166,9 @@ import Testing
     @Test func cpuQwen35MTPRunsAndReportsBySwitch() throws {
         let path = try LLMModuleTests.makeTinyQwen35(includeMTP: true)
         defer { try? FileManager.default.removeItem(atPath: path) }
-        let llm = try LLM.load(path: path, context: 64, threads: 2, backend: .cpu)
+        let llm = try LLM.load(path: path, context: 32, threads: 2, backend: .cpu)
 
-        let on = try llm.session(context: 64)
+        let on = try llm.session(context: 32)
         on.cpuMTPDraftLengthOverride = 1
         let drafted = try on.generate(prompt: [1, 2], options: .init(maxTokens: 8, stopTokens: []))
         let onStats = try #require(on.lastGenerationStats)
@@ -179,7 +179,7 @@ import Testing
         #expect(onStats.generatedTokens == drafted.tokens.count)
         #expect(onStats.speculativeMethod == .mtp)
 
-        let off = try llm.session(context: 64)
+        let off = try llm.session(context: 32)
         let plain = try off.generate(prompt: [1, 2], options: .init(maxTokens: 8, stopTokens: [], speculative: false))
         let offStats = try #require(off.lastGenerationStats)
         #expect(offStats.usedSpeculation == false)
@@ -198,7 +198,7 @@ import Testing
         #expect(try #require(off.lastGenerationStats).usedSpeculation == false)
         #expect(followUp.tokens == followUpOff.tokens)
 
-        let streamed = try llm.session(context: 64)
+        let streamed = try llm.session(context: 32)
         streamed.cpuMTPDraftLengthOverride = 1
         var seen: [Int] = []
         let s = try streamed.generate(prompt: [1, 2], options: .init(maxTokens: 8, stopTokens: []), onToken: {
@@ -212,10 +212,10 @@ import Testing
         let sampled = LLMOptions(maxTokens: 8, temperature: 0.9, topP: 0.95, topK: 8, seed: 11, stopTokens: [])
         var sampledOff = sampled
         sampledOff.speculative = false
-        let sampler = try llm.session(context: 64)
+        let sampler = try llm.session(context: 32)
         sampler.cpuMTPDraftLengthOverride = 1
         let sOn = try sampler.generate(prompt: [1, 2], options: sampled)
-        let sOff = try llm.session(context: 64).generate(prompt: [1, 2], options: sampledOff)
+        let sOff = try llm.session(context: 32).generate(prompt: [1, 2], options: sampledOff)
         #expect(sOn.tokens == sOff.tokens)
         #else
         // Before it, streaming on the CPU decodes one token at a time: MTP hands its tokens back only at the end.

@@ -3,7 +3,13 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// What a Metal model of one file keeps in GPU buffers, to check against the GPU's working set before the Metal open.
 /// A model that outgrows the working set opens, then fails its first command buffer out of GPU memory, so the check
@@ -91,7 +97,7 @@ package struct LLMMetalBudget: Sendable, Equatable {
     /// below `minimumContext` (nor below `defaultContext`, when that is smaller still).
     package func context(requested: Int?, defaultContext: Int, workingSet: UInt64) -> Int? {
         if let requested {
-            let c = min(max(1, requested), maxPositions)
+            let c = max(1, requested)
             return fits(context: c, workingSet: workingSet) ? c : nil
         }
         var c = min(max(1, defaultContext), maxPositions)
@@ -204,7 +210,8 @@ package struct LLMMetalBudget: Sendable, Equatable {
                 // shape: layers, width, vocab, maxPositions, tokenizer, hc, hcRank, heads, kvHeads, headDim, ropeDims, ...
                 let r = row(word(8), word(9))
                 caches = (0..<layers).filter(isFull).map { _ in Cache(bytesPerPosition: r, ring: nil) }
-                if hasMTP { caches.append(Cache(bytesPerPosition: r, ring: nil)) }
+                // HybridMetalModel keeps a fixed 4096-slot sliding ring for the MTP draft head (8 MiB).
+                if hasMTP { caches.append(Cache(bytesPerPosition: r, ring: 4096)) }
                 rope = dim(word(10)) * 4
             case .inkling:
                 // shape: layers, width, vocabPad, vocabUnpad, maxPositions, heads, kvHeads, headDim, ..., coreStart (16),

@@ -3,7 +3,13 @@ import AntKernels
 #if canImport(AntKernelsLLM)
 import AntKernelsLLM
 #endif
+#if os(Android)
+// Not Foundation on Android: it links ICU into the library. The tokenizer and chat templates use the host's regex
+// and JSON there instead.
+import FoundationEssentials
+#else
 import Foundation
+#endif
 #if canImport(Metal)
 import Metal
 #endif
@@ -65,15 +71,38 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
     /// Whether `.auto` passes over the Vulkan GPU: it stopped responding earlier in this process. An explicit
     /// `.vulkan` still uses it.
     public let autoSkipsVulkan: Bool
-    /// Whether the Vulkan GPU shares system memory (an integrated or UMA GPU). `.auto` then runs a model whose file is
-    /// larger than half the system memory on the CPU.
+    /// Whether the Vulkan GPU shares system memory (an integrated or UMA GPU). `gpuMemoryBytes` is then the part of it
+    /// the GPU can address. On Linux RADV without CUDA, a published model whose Vulkan engine can keep experts in host
+    /// memory runs there when the rest fits it, and the whole file fits the system memory; `.auto` runs any other
+    /// model whose file is larger than half the system memory on the CPU.
     public let vulkanSharesSystemMemory: Bool
     public let gpuMemoryBytes: UInt64?
     public let gpuDeviceName: String?
     public let isConstrainedMobileOS: Bool
+    private var osAllowsSharedVulkanSpill = true
+
+    #if os(Linux)
+    package static let hostOSAllowsSharedVulkanSpill = true
+    #else
+    package static let hostOSAllowsSharedVulkanSpill = false
+    #endif
+
+    /// Whether `deviceName` names a Linux Mesa RADV integrated GPU whose shared-memory expert spill and summed heap
+    /// budget are measured. Intel ANV and Windows integrated Vulkan drivers stay on the conservative whole-fit rule.
+    package static func isMeasuredSharedVulkanGPU(deviceName: String?, osAllows: Bool = true) -> Bool {
+        guard osAllows, let deviceName else { return false }
+        return deviceName.lowercased().contains("radv")
+    }
+
+    /// Whether this device's Vulkan GPU shares system memory on a driver where host expert spill is measured, with no
+    /// discrete CUDA GPU taking precedence.
+    package var supportsSharedGPUSpill: Bool {
+        !hasCUDA && !isConstrainedMobileOS && vulkanSharesSystemMemory
+            && Self.isMeasuredSharedVulkanGPU(deviceName: gpuDeviceName, osAllows: osAllowsSharedVulkanSpill)
+    }
 
     public static var defaultIsConstrainedMobileOS: Bool {
-        #if os(iOS) || os(tvOS) || os(visionOS)
+        #if os(iOS) || os(tvOS) || os(visionOS) || os(Android)
         true
         #else
         false
@@ -156,15 +185,17 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
         #if canImport(CAntGPU)
         let vulkan: Bool
         var vulkanShared = false
-        if let vk = try? LLMVulkanContext() {
+        var vulkanOSAllowsSpill = true
+        if let probe = LLMVulkanHealth.deviceProbe() {
             vulkan = true
-            vulkanShared = LLMVulkanHealth.sharesSystemMemory(deviceName: vk.deviceName)
-            if gpuName == nil, !vk.deviceName.isEmpty {
-                gpuName = vk.deviceName
+            vulkanShared = probe.sharesSystemMemory
+            vulkanOSAllowsSpill = probe.osAllowsSharedSpill
+            if gpuName == nil, !probe.deviceName.isEmpty {
+                gpuName = probe.deviceName
             }
             // The memory of the device the kernels open, when CUDA didn't name one.
             if gpuMemory == nil {
-                gpuMemory = LLMVulkanMemory.deviceLocalBytes(deviceName: vk.deviceName)
+                gpuMemory = probe.budgetBytes
             }
         } else {
             vulkan = false
@@ -172,28 +203,31 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
         #else
         let vulkan = false
         let vulkanShared = false
+        let vulkanOSAllowsSpill = true
         #endif
 
-        return LLMDeviceCapabilities(
+        var capabilities = LLMDeviceCapabilities(
             totalMemoryBytes: total,
             availableMemoryBytes: avail,
             freeDiskBytes: disk,
             hasMetal: metal,
             hasCUDA: cuda,
             hasVulkan: vulkan,
-            autoSkipsVulkan: vulkan && LLMVulkanHealth.refusedReason != nil,
+            autoSkipsVulkan: vulkan && (!LLMVulkanHealth.autoConsidersVulkan || LLMVulkanHealth.refusedReason != nil),
             vulkanSharesSystemMemory: vulkanShared,
             gpuMemoryBytes: gpuMemory,
             gpuDeviceName: gpuName,
             isConstrainedMobileOS: Self.defaultIsConstrainedMobileOS
         )
+        capabilities.osAllowsSharedVulkanSpill = vulkanOSAllowsSpill
+        return capabilities
     }
 
     private static func queryAvailableMemory() -> UInt64? {
         #if os(iOS) || os(tvOS) || os(visionOS)
         let bytes = os_proc_available_memory()
         return bytes > 0 ? UInt64(bytes) : nil
-        #elseif os(Linux)
+        #elseif os(Linux) || os(Android)
         guard let text = try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8) else { return nil }
         for line in text.split(separator: "\n") where line.hasPrefix("MemAvailable:") {
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
@@ -220,7 +254,7 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
             #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS)
             dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
             #else
-            dir = NSHomeDirectory()
+            dir = LLMPlatform.homeDirectory
             #endif
         }
         var probe = URL(fileURLWithPath: dir)
@@ -236,8 +270,8 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
         }
         #endif
         if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: probe.path),
-           let free = attrs[.systemFreeSize] as? NSNumber {
-            return free.uint64Value
+           let free = LLMPlatform.number(attrs[.systemFreeSize]) {
+            return free
         }
         return nil
     }
@@ -264,13 +298,13 @@ public enum LLMCompatibility: Sendable, Equatable {
 }
 
 extension LLMDescriptor {
-    /// Bytes each K or V value takes in `backend`'s KV caches for this model. CUDA keeps FP16 caches, except for
-    /// Qwen4 (`.hybrid`), which keeps FP32 so its replies match the CPU's; Vulkan keeps FP32, except for Inkling and
-    /// DiffusionGemma; the CPU keeps FP32 and Metal FP16.
+    /// Bytes each K or V value takes in `backend`'s KV caches for this model. CUDA and Metal keep FP16 caches for
+    /// every model; Vulkan keeps FP16 for Qwen4 (`.hybrid`), Inkling and DiffusionGemma and FP32 for the rest; the CPU
+    /// keeps FP32.
     package func kvBytesPerValue(on backend: LLMBackend) -> UInt64 {
         switch backend {
-        case .cuda: return family == .hybrid ? 4 : 2
-        case .vulkan: return family == .inkling || isDiffusion ? 2 : 4
+        case .cuda: return 2
+        case .vulkan: return family == .hybrid || family == .inkling || isDiffusion ? 2 : 4
         case .cpu: return 4
         case .metal: return 2
         }
@@ -284,9 +318,9 @@ extension LLMDescriptor {
 
     /// The GPU memory the model takes on `backend` at a context of `context` tokens: its weights and buffers, and the
     /// KV caches the backend allocates for the whole context when it opens.
-    /// A context past the file's maximum counts as the maximum, and a figure past UInt64 saturates.
+    /// A figure past UInt64 saturates. The context is weighed as given, also past the file's maximum, which no load runs.
     public func estimatedMemoryBytes(on backend: LLMBackend, context: Int) -> UInt64 {
-        let positions = UInt64(max(0, maxPositions > 0 ? min(context, maxPositions) : context))
+        let positions = UInt64(max(0, context))
         let (perToken, o1) = kvValuesPerToken.multipliedReportingOverflow(by: kvBytesPerValue(on: backend))
         let (caches, o2) = perToken.multipliedReportingOverflow(by: positions)
         let (total, o3) = baseMemoryBytes(on: backend).addingReportingOverflow(caches)
@@ -308,7 +342,7 @@ extension LLMDescriptor {
         let cap = maxPositions > 0 ? maxPositions : Int.max
         func fits(_ c: Int) -> Bool { estimatedMemoryBytes(on: backend, context: c) <= vram }
         if let context {
-            let c = min(max(1, context), cap)
+            let c = max(1, context)
             return fits(c) ? c : nil
         }
         var c = min(max(1, defaultContext), cap)
@@ -318,6 +352,157 @@ extension LLMDescriptor {
             c = max(floor, c / 2)
         }
         return c
+    }
+
+    /// The context `backend` runs the model at on `capabilities`' GPU, as `gpuContext(on:vram:context:defaultContext:)`
+    /// picks it, except on a Vulkan GPU that shares system memory with a model whose experts can stay in host memory.
+    /// There a set context runs when `sharedGPUFit` doesn't refuse it. With none set, the context halves from the
+    /// default until the GPU holds the whole model, as on a discrete GPU; when not even the smallest does, the model
+    /// keeps the default with experts in host memory, halved only until `sharedGPUFit` takes it.
+    package func gpuContext(on backend: LLMBackend, capabilities: LLMDeviceCapabilities, vram: UInt64, context: Int?,
+                            defaultContext: Int) -> Int? {
+        guard backend == .vulkan, sharedGPUFit(on: capabilities, context: Self.minimumGPUContext) != nil else {
+            return gpuContext(on: backend, vram: vram, context: context, defaultContext: defaultContext)
+        }
+        let cap = maxPositions > 0 ? maxPositions : Int.max
+        func runs(_ c: Int) -> Bool {
+            sharedGPUFit(on: capabilities, context: c)?.refusal == nil
+        }
+        if let context {
+            let c = min(max(1, context), cap)
+            return runs(c) ? c : nil
+        }
+        let start = min(max(1, defaultContext), cap)
+        let floor = min(Self.minimumGPUContext, start)
+        var c = start
+        while true {
+            if sharedGPUFit(on: capabilities, context: c) == .whole { return c }
+            guard c > floor else { break }
+            c = max(floor, c / 2)
+        }
+        c = start
+        while !runs(c) {
+            guard c > floor else { return nil }
+            c = max(floor, c / 2)
+        }
+        return c
+    }
+
+    /// Whether this model's Vulkan engine can leave expert layers and its output head in host memory, and run them on
+    /// the CPU, when the GPU can't hold them: Qwen4 (`.hybrid`), Inkling and DiffusionGemma, the kernels' Vulkan engines
+    /// with a CPU expert path. Every other family has to fit the GPU whole.
+    package var vulkanSpillsToHost: Bool {
+        family == .hybrid || family == .inkling || isDiffusion
+    }
+
+    /// What this model's Vulkan engine allocates at a 4096-token context on a GPU that shares system memory: `whole`
+    /// with everything on the GPU, `floor` with every expert layer and the head in host memory. Measured on a Radeon
+    /// 780M with the kernels' own count (AG_VERBOSE's gpu_alloc; for DiffusionGemma, the GTT and VRAM the process took),
+    /// `floor` under ANT_VK_GPU_BUDGET_MB=1024. Qwen4 and Inkling leave large tables of the file in host memory
+    /// whatever the budget, so `whole` is well under the file: Qwen4 Silver's 20.6GB file takes 13.98GB. A nil `whole`
+    /// wasn't measured, since the 780M can't hold that file whole, and is weighed as `estimatedMemoryBytes`;
+    /// DiffusionGemma Silver, which wasn't measured, takes its Standard file's `floor`. Nil for a file this catalog
+    /// doesn't publish, which has to fit whole.
+    package var vulkanSharedFootprint: (whole: UInt64?, floor: UInt64)? {
+        let mib: UInt64 = 1_048_576
+        switch id {
+        case "qwen4-35b-a3b-silver": return (13_328 * mib + mib / 2, 1_355 * mib)
+        case "qwen4-35b-a3b-nl4": return (nil, 1_393 * mib)
+        case "inkling-2-mini-silver": return (10_589 * mib, 726 * mib)
+        case "inkling-2-mini": return (nil, 726 * mib)
+        case "diffusion-gemma-26b-nl4": return (14_118 * mib, 1_362 * mib)
+        case "diffusion-gemma-26b-silver": return (nil, 1_362 * mib)
+        default: return nil
+        }
+    }
+
+    /// The GPU bytes the Vulkan engine needs at a context of `context` tokens with everything on the GPU (`whole`) or
+    /// with experts and head in host memory (`floor`), from `vulkanSharedFootprint`'s 4096-token figures.
+    package func vulkanSharedBytes(context: Int) -> (whole: UInt64, floor: UInt64)? {
+        guard let footprint = vulkanSharedFootprint else { return nil }
+        let cap = maxPositions > 0 ? maxPositions : Int.max
+        let perToken = kvValuesPerToken * kvBytesPerValue(on: .vulkan)
+        let base = perToken * UInt64(min(Self.minimumGPUContext, cap))
+        let (kv, o1) = perToken.multipliedReportingOverflow(by: UInt64(max(1, min(context, cap))))
+        func at(_ measured: UInt64) -> UInt64 {
+            let (v, o2) = (measured > base ? measured - base : 0).addingReportingOverflow(kv)
+            return o1 || o2 ? .max : v
+        }
+        let whole = footprint.whole.map(at) ?? estimatedMemoryBytes(on: .vulkan, context: context)
+        return (whole, at(footprint.floor))
+    }
+
+    /// The GPU memory the kernels leave free on a GPU that shares system memory: 2GiB, or a quarter of a smaller
+    /// budget, as hybrid_vk.c and inkling_vk.c plan it on Linux.
+    package static func sharedGPUHeadroom(budget: UInt64) -> UInt64 { min(2 * 1_073_741_824, budget / 4) }
+
+    /// The system memory left free beside a model on a GPU that shares it: the system, the process, and the scratch of
+    /// the experts the CPU runs. 6GiB keeps a 16GB machine on the CPU for Inkling 2 Mini Silver, which on a 16GB
+    /// Radeon 780M machine opened on the GPU and then failed its first prefill.
+    package static let sharedSystemHeadroom: UInt64 = 6 * 1_073_741_824
+
+    /// How a model fits a Vulkan GPU that shares system memory.
+    package enum SharedGPUFit: Equatable {
+        /// The GPU holds all of it.
+        case whole
+        /// The GPU holds the rest; about `hostBytes` of experts and head stay in host memory and run on the CPU.
+        case partly(hostBytes: UInt64)
+        /// The GPU can't hold even the part it must, and why.
+        case refused(String)
+        /// The system memory the GPU shares can't hold the model beside its caches and `sharedSystemHeadroom`, and why;
+        /// Vulkan refuses it and `.auto` runs on the CPU.
+        case tooLargeForMemory(String)
+
+        /// Why the model can't run on the GPU, or nil when it can.
+        var refusal: String? {
+            switch self {
+            case .refused(let why), .tooLargeForMemory(let why): return why
+            case .whole, .partly: return nil
+            }
+        }
+    }
+
+    /// How the model fits `capabilities`' Vulkan GPU at a context of `context` tokens when that GPU shares system
+    /// memory and the model's engine can keep experts in host memory: the whole file, its KV caches and
+    /// `sharedSystemHeadroom` have to fit the system memory, and the part the GPU must hold has to fit what it can
+    /// address, less `sharedGPUHeadroom`. Nil on any other GPU or model, or when the GPU's memory isn't known.
+    /// `fileBytes` is the file's size, the catalog's when nil.
+    package func sharedGPUFit(on capabilities: LLMDeviceCapabilities, context: Int, fileBytes: UInt64? = nil)
+        -> SharedGPUFit? {
+        guard capabilities.supportsSharedGPUSpill, vulkanSpillsToHost,
+              let budget = capabilities.gpuMemoryBytes, budget > 0 else { return nil }
+        let c = max(1, maxPositions > 0 ? min(context, maxPositions) : context)
+        guard let (whole, floor) = vulkanSharedBytes(context: c) else { return nil }
+        let (kv, o1) = (kvValuesPerToken * kvBytesPerValue(on: .vulkan)).multipliedReportingOverflow(by: UInt64(c))
+        let (system, o2) = (fileBytes ?? approximateBytes).addingReportingOverflow(kv)
+        let (systemNeed, o3) = system.addingReportingOverflow(Self.sharedSystemHeadroom)
+        let total = capabilities.totalMemoryBytes
+        if o1 || o2 || o3 || (total > 0 && systemNeed > total) {
+            return .tooLargeForMemory("\(displayName) needs \(Self.formatMemory(o1 || o2 || o3 ? .max : systemNeed)) of system memory, which this Vulkan GPU shares, at a context of \(c) tokens (device has \(Self.formatDeviceMemory(total)))")
+        }
+        let addressable = budget - Self.sharedGPUHeadroom(budget: budget)
+        if floor > addressable {
+            return .refused("Even with its experts in host memory, \(displayName) needs \(Self.formatMemory(floor)) GPU memory for Vulkan at a context of \(c) tokens, more than the \(Self.formatMemory(addressable)) this GPU can address")
+        }
+        return whole <= addressable ? .whole : .partly(hostBytes: whole - addressable)
+    }
+
+    /// An estimate of the bytes of the model that stay in host memory, run on the CPU, when it runs on `backend` on
+    /// `capabilities` with a context of `context` tokens (with none set, the context a load picks): above zero only on
+    /// a Vulkan GPU that shares system memory and can't hold the whole model. The estimate is how far the model's size
+    /// on the GPU, measured or estimated, passes what the GPU can address; the engine moves whole expert layers and
+    /// the head, so it can leave more than that in host memory. On Qwen4 and Inkling sessions, `LLMSession.placement`
+    /// reports what the engine moved; DiffusionGemma's Vulkan engine does not report placement yet. Zero when the GPU
+    /// holds all of it, and nil when the GPU can't run it.
+    public func hostMemoryBytes(on capabilities: LLMDeviceCapabilities, backend: LLMBackend, context: Int? = nil)
+        -> UInt64? {
+        guard backend == .vulkan else { return 0 }
+        let c = context ?? loadContext(on: capabilities, backend: .vulkan)
+        switch sharedGPUFit(on: capabilities, context: c) {
+        case .none, .whole?: return 0
+        case .partly(let bytes)?: return bytes
+        case .refused?, .tooLargeForMemory?: return nil
+        }
     }
 
     /// The largest context, in steps of 256 tokens, whose caches fit a discrete GPU with `vram` bytes beside the model
@@ -332,12 +517,12 @@ extension LLMDescriptor {
     }
 
     /// The context a load with none set runs this model at on `capabilities`: the default, or less when the caches at
-    /// the default don't fit the discrete GPU `backend` runs on.
+    /// the default don't fit the discrete or shared-memory GPU `backend` runs on.
     public func loadContext(on capabilities: LLMDeviceCapabilities, backend: LLMBackend) -> Int {
         let def = min(defaultContext(on: capabilities), maxPositions > 0 ? maxPositions : Int.max)
         guard backend == .cuda || backend == .vulkan, let vram = capabilities.gpuMemoryBytes, estimatedMemoryBytes > 0
         else { return def }
-        return gpuContext(on: backend, vram: vram, context: nil, defaultContext: def) ?? def
+        return gpuContext(on: backend, capabilities: capabilities, vram: vram, context: nil, defaultContext: def) ?? def
     }
 
     /// Why `.auto` runs the model on the CPU of a device whose CUDA or Vulkan GPU it would otherwise use: the caches at
@@ -349,11 +534,16 @@ extension LLMDescriptor {
         let gpu: LLMBackend = capabilities.hasCUDA ? .cuda : .vulkan
         let cap = maxPositions > 0 ? maxPositions : Int.max
         let defaultCtx = min(defaultContext(on: capabilities), cap)
-        guard gpuContext(on: gpu, vram: vram, context: context, defaultContext: defaultCtx) == nil else { return nil }
+        guard gpuContext(on: gpu, capabilities: capabilities, vram: vram, context: context,
+                         defaultContext: defaultCtx) == nil else { return nil }
+        if gpu == .vulkan, sharedGPUFit(on: capabilities, context: Self.minimumGPUContext) != nil {
+            let c = context.map { min(max(1, $0), cap) } ?? min(Self.minimumGPUContext, defaultCtx)
+            if let why = sharedGPUFit(on: capabilities, context: c)?.refusal { return "\(why), so it runs on the CPU" }
+        }
         let has = "device has \(Self.formatMemory(vram))"
         if let context {
             let largest = largestGPUContext(on: gpu, vram: vram).map { "largest that fits is \($0)" } ?? "no context fits"
-            return "a context of \(min(max(1, context), cap)) tokens doesn't fit the GPU (\(has); \(largest)), so it runs on the CPU"
+            return "a context of \(max(1, context)) tokens doesn't fit the GPU (\(has); \(largest)), so it runs on the CPU"
         }
         let floor = min(Self.minimumGPUContext, defaultCtx)
         let need = Self.formatMemory(estimatedMemoryBytes(on: gpu, context: floor))
@@ -381,6 +571,12 @@ extension LLMDescriptor {
         }
         let fitted = loadContext(on: capabilities, backend: backend)
         guard fitted < def else { return (nil, nil) }
+        if backend == .vulkan, let fit = sharedGPUFit(on: capabilities, context: def) {
+            if let why = fit.refusal { return (fitted, "Context is \(fitted) tokens, not the default \(def): \(why)") }
+            let addressable = vram - Self.sharedGPUHeadroom(budget: vram)
+            let need = Self.formatMemory(vulkanSharedBytes(context: def)?.whole ?? 0)
+            return (fitted, "Context is \(fitted) tokens, not the default \(def): the model and its KV caches at \(def) tokens need \(need), more than the \(Self.formatMemory(addressable)) this GPU can address")
+        }
         let need = Self.formatMemory(estimatedMemoryBytes(on: backend, context: def))
         return (fitted, "Context is \(fitted) tokens, not the default \(def): the model and its KV caches at \(def) tokens need \(need), more than this GPU's \(Self.formatMemory(vram))")
     }
@@ -391,21 +587,32 @@ extension LLMDescriptor {
         alreadyDownloaded: Bool = false,
         context: Int? = nil
     ) -> LLMCompatibility {
+        // LLM.load refuses such a context, so a yes here would be followed by an invalidInput.
+        if let context, maxPositions > 0, context > maxPositions {
+            return .unsupported(reason: "\(displayName): a context of \(context) tokens is more than this model's maximum of \(maxPositions) tokens")
+        }
         let availList = capabilities.availableBackendNames.joined(separator: ", ")
         let defaultCtx = min(defaultContext(on: capabilities), maxPositions > 0 ? maxPositions : Int.max)
 
-        /// Why a discrete GPU can't run the model: with `context` set, its caches at that context don't fit; with none
-        /// set, not even the smallest context the load falls to does. Nil when it runs.
-        func discreteVRAMShortfall(for candidate: LLMBackend) -> String? {
+        /// Why a CUDA or Vulkan GPU can't run the model: with `context` set, its caches at that context don't fit; with
+        /// none set, not even the smallest context the load falls to does. Nil when it runs. On a Vulkan GPU that
+        /// shares system memory, a model whose experts can stay in host memory needs only the rest on the GPU.
+        func gpuShortfall(for candidate: LLMBackend) -> String? {
             guard candidate == .cuda || candidate == .vulkan,
                   let vram = capabilities.gpuMemoryBytes,
                   estimatedMemoryBytes > 0,
-                  gpuContext(on: candidate, vram: vram, context: context, defaultContext: defaultCtx) == nil else {
+                  gpuContext(on: candidate, capabilities: capabilities, vram: vram, context: context,
+                             defaultContext: defaultCtx) == nil else {
                 return nil
+            }
+            if candidate == .vulkan, sharedGPUFit(on: capabilities, context: Self.minimumGPUContext) != nil {
+                let c = context.map { min(max(1, $0), maxPositions > 0 ? maxPositions : Int.max) }
+                    ?? min(Self.minimumGPUContext, defaultCtx)
+                if let why = sharedGPUFit(on: capabilities, context: c)?.refusal { return why }
             }
             let has = "device has \(Self.formatDeviceMemory(vram))"
             if let context {
-                let c = min(max(1, context), maxPositions > 0 ? maxPositions : Int.max)
+                let c = max(1, context)
                 let need = Self.formatMemory(estimatedMemoryBytes(on: candidate, context: c))
                 let largest = largestGPUContext(on: candidate, vram: vram)
                     .map { "the largest context that fits is \($0) tokens" } ?? "no context fits"
@@ -441,14 +648,14 @@ extension LLMDescriptor {
             guard capabilities.hasCUDA else {
                 return .unsupported(reason: "\(displayName) requested CUDA, which is not available on this device (available: \(availList))")
             }
-            if let why = discreteVRAMShortfall(for: .cuda) { return .unsupported(reason: why) }
+            if let why = gpuShortfall(for: .cuda) { return .unsupported(reason: why) }
             backend = .cuda
 
         case .vulkan:
             guard capabilities.hasVulkan else {
                 return .unsupported(reason: "\(displayName) requested Vulkan, which is not available on this device (available: \(availList))")
             }
-            if let why = discreteVRAMShortfall(for: .vulkan) { return .unsupported(reason: why) }
+            if let why = gpuShortfall(for: .vulkan) { return .unsupported(reason: why) }
             backend = .vulkan
 
         case .cpu:
@@ -459,10 +666,10 @@ extension LLMDescriptor {
                 if let metalRefusal { return .unsupported(reason: metalRefusal) }
                 backend = .metal
             } else if capabilities.hasCUDA {
-                if let why = discreteVRAMShortfall(for: .cuda) { return .unsupported(reason: why) }
+                if let why = gpuShortfall(for: .cuda) { return .unsupported(reason: why) }
                 backend = .cuda
             } else if capabilities.hasVulkan {
-                if let why = discreteVRAMShortfall(for: .vulkan) { return .unsupported(reason: why) }
+                if let why = gpuShortfall(for: .vulkan) { return .unsupported(reason: why) }
                 backend = .vulkan
             } else {
                 return .unsupported(reason: "\(displayName) requested a GPU backend, but no Metal, CUDA, or Vulkan GPU is available on this device")
@@ -472,17 +679,19 @@ extension LLMDescriptor {
             if capabilities.hasMetal {
                 backend = metalRefusal == nil ? .metal : .cpu
             } else if capabilities.hasCUDA {
-                if discreteVRAMShortfall(for: .cuda) != nil {
+                if gpuShortfall(for: .cuda) != nil {
                     // Discrete GPU VRAM cannot hold the full weights; use CPU when host memory fits.
                     backend = .cpu
                 } else {
                     backend = .cuda
                 }
             } else if capabilities.hasVulkan && !capabilities.autoSkipsVulkan {
-                if discreteVRAMShortfall(for: .vulkan) != nil
-                    || LLMVulkanHealth.autoPrefersCPU(fileBytes: approximateBytes,
-                                                      systemMemoryBytes: capabilities.totalMemoryBytes,
-                                                      sharesSystemMemory: capabilities.vulkanSharesSystemMemory) {
+                // A model whose experts can stay in host memory is weighed by `sharedGPUFit` instead of the file size.
+                let spills = sharedGPUFit(on: capabilities, context: Self.minimumGPUContext) != nil
+                if gpuShortfall(for: .vulkan) != nil
+                    || (!spills && LLMVulkanHealth.autoPrefersCPU(fileBytes: approximateBytes,
+                                                                  systemMemoryBytes: capabilities.totalMemoryBytes,
+                                                                  sharesSystemMemory: capabilities.vulkanSharesSystemMemory)) {
                     backend = .cpu
                 } else {
                     backend = .vulkan
@@ -492,7 +701,7 @@ extension LLMDescriptor {
             }
         }
 
-        if minimumMemoryBytes > 0 && capabilities.totalMemoryBytes < minimumMemoryBytes {
+        if !Self.meetsMinimumMemory(minimumMemoryBytes, capabilities: capabilities) {
             return .unsupported(reason: "\(displayName) needs at least \(Self.formatDeviceMemory(minimumMemoryBytes)) memory (device has \(Self.formatDeviceMemory(capabilities.totalMemoryBytes)))")
         }
 
@@ -514,6 +723,15 @@ extension LLMDescriptor {
         }
 
         return .supported(backend: backend)
+    }
+
+    /// Whether `capabilities` meets a model's minimum memory, which is what a machine is sold with. Linux and Windows
+    /// report less: the integrated GPU's carve-out and the firmware's reservations come off, so a 32GB machine with a
+    /// Radeon 780M reads 29.7GiB. A computer within an eighth of the minimum meets it; phones keep the exact figure.
+    package static func meetsMinimumMemory(_ minimum: UInt64, capabilities: LLMDeviceCapabilities) -> Bool {
+        guard minimum > 0 else { return true }
+        let floor = capabilities.isConstrainedMobileOS ? minimum : minimum - minimum / 8
+        return capabilities.totalMemoryBytes >= floor
     }
 
     public static func recommended(

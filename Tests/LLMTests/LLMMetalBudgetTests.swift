@@ -41,7 +41,7 @@ import Testing
         family: AntLLMFamily.inkling.rawValue,
         shape: [24, 2304, 201024, 200058, 32768, 24, 8, 128, 16, 1024, 1024, 4, 6, 128, 8, 1152, 6, 18, 3, 64, 200006, 199999],
         layerTypes: (0..<24).map { $0 % 6 == 5 ? 0 : 1 }, hasMTP: true, residentBytes: 10_674_192_384)!)
-    static let qwen4Shape = [40, 2048, 248320, 32768, 3, 4, 256, 16, 2, 256, 64, 16, 32, 128, 128, 4, 256, 8, 512, 512, 4,
+    static let qwen4Shape = [40, 2048, 248320, 1_048_576, 3, 4, 256, 16, 2, 256, 64, 16, 32, 128, 128, 4, 256, 8, 512, 512, 4,
                              128, 2048, 4, 1, 3, 16, 128, 160003584, 4, 248044]
     static let qwen4Silver = onAMac(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: qwen4Shape,
                                                    layerTypes: qwen4Types, hasMTP: true, residentBytes: 20_616_085_504)!)
@@ -117,6 +117,11 @@ import Testing
     @Test func qwen4OnA32GBM4() {
         #expect(Self.qwen4Silver.context(requested: nil, defaultContext: 32768, workingSet: Self.m4) == 32768)
         #expect(Self.qwen4Standard.context(requested: nil, defaultContext: 32768, workingSet: Self.m4) == nil)
+        // At 1M context the MTP draft head stays on its fixed 4096-slot ring (8 MiB) instead of scaling to 2 GiB.
+        let tenFull = UInt64(10) * 1_048_576 * 2048
+        let mtpRing = UInt64(4096) * 2048
+        let rope = UInt64(1_048_576) * 64 * 4
+        #expect(Self.qwen4Silver.contextBytes(1_048_576) == tenFull + mtpRing + rope)
     }
 
     /// checkCompatibility adds each catalog model's KV caches at 4096 tokens, the count load(path:) makes from the file.

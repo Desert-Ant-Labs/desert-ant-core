@@ -261,12 +261,12 @@ import Testing
              "4bc92f1f78b456abd12b7245a626ff33b7152aac1c646e0c5a9d2a3972f436bf", 2_444_525_568),
             ("qwen35-9b-nl4", "v0.2.1", "ant/qwen35-9b-nl4.antk",
              "4abdb3faf22db93ac7d40a46d26a545200e9f69464928b7c01e7183b7ebcb8a5", 5_187_649_536),
-            ("inkling-2-mini", "v0.2.1", "ant/inkling2-mini-nv4-nl4.antk",
-             "17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9", 17_776_427_008),
+            ("inkling-2-mini", "v0.2.2", "ant/inkling2-mini-nv4-nl4.antk",
+             "d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f", 17_776_427_008),
             ("diffusion-gemma-26b-nl4", "v0.1.0", "ant/diffusiongemma-26b-a4b-nl4.antk",
              "ba16588d796c43d9e1c7b24a9e776a8f273a0b095aa98c6dbcc702bd585166f4", 14_225_604_608),
-            ("qwen4-35b-a3b-nl4", "v0.2.1", "ant/qwen4-m3.antk",
-             "23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581", 27_401_076_736),
+            ("qwen4-35b-a3b-nl4", "v0.2.2", "ant/qwen4-m3.antk",
+             "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc", 27_401_076_736),
             ("gemma4-e2b-silver", "v0.2.1", "ant/gemma4-e2b-silver.antk",
              "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc", 3_752_525_824),
             ("gemma4-e4b-silver", "v0.2.1", "ant/gemma4-e4b-silver.antk",
@@ -277,12 +277,12 @@ import Testing
              "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e", 2_161_426_432),
             ("qwen35-9b-silver", "v0.1.0", "ant/qwen35-9b-silver.antk",
              "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff", 4_785_012_736),
-            ("inkling-2-mini-silver", "v0.2.1", "ant/inkling-2-mini-silver.antk",
-             "c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b", 10_674_192_384),
+            ("inkling-2-mini-silver", "v0.2.2", "ant/inkling-2-mini-silver.antk",
+             "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b", 10_674_176_032),
             ("diffusion-gemma-26b-silver", "v0.2.1", "ant/diffusiongemma-26b-a4b-silver.antk",
              "aed8f686199ff7dbd66a0c0b060ddde58548bb4c1e46debac4357151d0d96021", 11_370_856_448),
-            ("qwen4-35b-a3b-silver", "v0.2.1", "ant/qwen4-35b-a3b-silver.antk",
-             "3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259", 20_616_085_504),
+            ("qwen4-35b-a3b-silver", "v0.2.2", "ant/qwen4-35b-a3b-silver.antk",
+             "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd", 20_616_085_504),
         ]
         let presets = LLMDescriptor.standard + LLMDescriptor.silver
         #expect(presets.count == golden.count)
@@ -370,22 +370,29 @@ import Testing
         return try writeAntk(family: AntLLMFamily.dense.rawValue, entries: e)
     }
 
-    #if canImport(AntKernelsLLM) && canImport(CAntGPU)
-    /// Five Vulkan runners pass no NV4 outer scale to the GPU, so a file with one other than 1 must be refused before it
-    /// decodes wrong logits; a scale of 1 needs nothing and loads as far as the GPU lets it.
-    @Test func vulkanRunnersWithoutOuterScalesRefuseNV4FilesThatHaveThem() throws {
+    /// Five Vulkan runners read no NV4 matrix on the GPU, so an NV4 matrix is refused by name whatever its outer scale,
+    /// while an NL4 file passes the check.
+    @Test func vulkanRunnersWithoutNV4ShadersRefuseNV4Matrices() throws {
         let scaled = try Self.makeTinyDense(nv4Outer: 2)
         let unit = try Self.makeTinyDense(nv4Outer: 1)
-        defer { for p in [scaled, unit] { try? FileManager.default.removeItem(atPath: p) } }
-        #expect { _ = try DenseVulkanModel(path: scaled) } throws: { "\($0)".contains("outer scale") }
-        do { _ = try DenseVulkanModel(path: unit) } catch { #expect(!"\(error)".contains("outer scale")) }
-        // The check finds a matrix wherever the weights keep it.
-        let w = try DenseLLMWeights(path: scaled)
-        #expect { try AntLLMMatrix.refuseVulkanOuterScales(in: w) } throws: { _ in true }
-        #expect { try AntLLMMatrix.refuseVulkanOuterScales(in: [Optional(w)]) } throws: { _ in true }
-        try AntLLMMatrix.refuseVulkanOuterScales(in: DenseLLMWeights(path: unit))
+        let nl4 = try Self.makeTinyDense()
+        defer { for p in [scaled, unit, nl4] { try? FileManager.default.removeItem(atPath: p) } }
+        let expected = "l0.down is an NV4 matrix, which the dense Vulkan runner can't read"
+        #if canImport(AntKernelsLLM)
+        #expect { try DenseLLMWeights(path: scaled).layers[0].down.requireVulkanReadable(by: "dense") } throws: {
+            "\($0)".contains(expected)
+        }
+        #expect { try DenseLLMWeights(path: unit).layers[0].down.requireVulkanReadable(by: "dense") } throws: {
+            "\($0)".contains(expected)
+        }
+        try DenseLLMWeights(path: nl4).layers[0].down.requireVulkanReadable(by: "dense")
+        #endif
+        #if canImport(AntKernelsLLM) && canImport(CAntGPU)
+        #expect { _ = try DenseVulkanModel(path: scaled) } throws: { "\($0)".contains(expected) }
+        #expect { _ = try DenseVulkanModel(path: unit) } throws: { "\($0)".contains(expected) }
+        do { _ = try DenseVulkanModel(path: nl4) } catch { #expect(!"\(error)".contains("NV4 matrix")) }
+        #endif
     }
-    #endif
 
     static func makeTinyGptOss() throws -> String {
         let layers = 2, width = 32, vocab = 16, heads = 2, kvHeads = 1, hd = 16, ff = 32
@@ -1394,9 +1401,9 @@ import Testing
                                   hasVulkan: !cuda, gpuMemoryBytes: vram, isConstrainedMobileOS: false)
         }
         let qwen4 = LLMDescriptor.qwen4_35B_A3BStandard
-        // Qwen4 keeps FP32 caches on CUDA: 10 layers and the MTP layer x 2 heads x 256 x K and V x 4 bytes a token.
-        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: 32768) == UInt64(28_159_000_000) + 45_056 * 32768)
-        #expect(qwen4.estimatedMemoryBytes(on: .metal, context: 32768) == UInt64(28_159_000_000) + 22_528 * 32768)
+        // Qwen4 keeps FP16 caches on CUDA and Metal: 10 layers x 2 heads x 256 x K and V x 2 bytes a token (MTP ring is fixed 4K).
+        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: 32768) == UInt64(28_159_000_000) + 20_480 * 32768)
+        #expect(qwen4.estimatedMemoryBytes(on: .metal, context: 32768) == UInt64(28_159_000_000) + 20_480 * 32768)
         let rtx5090 = host(vram: 32607 * mib), rtx4090 = host(vram: 24 * gib)
         #expect(qwen4.checkCompatibility(on: rtx5090, preferredBackend: .cuda) == .supported(backend: .cuda))
         #expect(qwen4.checkCompatibility(on: rtx4090, preferredBackend: .auto) == .supported(backend: .cpu))
@@ -1413,10 +1420,21 @@ import Testing
         let refused = ministral.checkCompatibility(on: vulkan8, preferredBackend: .vulkan, context: 32768)
         #expect(refused.reason?.contains("at a context of 32768 tokens") == true)
         #expect(refused.reason?.contains("the largest context that fits is 28928 tokens") == true)
+        // A context past the model's maximum is refused on every backend, as LLM.load refuses it.
+        let most = ministral.maxPositions
+        #expect(most > 0)
+        for preference in [LLMBackendPreference.auto, .cpu, .gpu, .vulkan] {
+            #expect(ministral.checkCompatibility(on: host(vram: 48 * gib, cuda: false), preferredBackend: preference, context: most + 1)
+                .reason?.contains("a context of \(most + 1) tokens is more than this model's maximum of \(most) tokens") == true)
+        }
+        #expect(ministral.checkCompatibility(on: host(vram: 48 * gib, cuda: false), preferredBackend: .cpu, context: most).isSupported)
 
         // Every Standard and Silver model on common cards, on a 64GB host with no context set: where the GPU runs it
         // below the default context, and where the outcome differs from the weights-only check before.
-        let before: [String: UInt64] = ["qwen4-35b-a3b-nl4": 27_500_000_000, "qwen4-35b-a3b-silver": 21_200_000_000]
+        let before: [String: UInt64] = [
+            "inkling-2-mini": 18_500_000_000, "inkling-2-mini-silver": 11_500_000_000,
+            "qwen4-35b-a3b-nl4": 27_500_000_000, "qwen4-35b-a3b-silver": 21_200_000_000,
+        ]
         let cards: [(String, UInt64)] = [("8GB", 8 * gib), ("12GB", 12 * gib), ("16GB", 16 * gib), ("20GB", 20 * gib),
                                          ("24GB", 24 * gib), ("32607MiB", 32607 * mib), ("48GB", 48 * gib)]
         var smaller: [String] = [], changed: [String] = []
@@ -1435,16 +1453,18 @@ import Testing
             }
         }
         #expect(changed.sorted() == [
-            "CUDA diffusion-gemma-26b-nl4 16GB", "CUDA qwen4-35b-a3b-silver 20GB", "Vulkan qwen4-35b-a3b-silver 20GB",
+            "CUDA diffusion-gemma-26b-nl4 16GB",
         ], "\(changed)")
         #expect(smaller.sorted() == [
             "CUDA diffusion-gemma-26b-nl4 20GB 65536", "CUDA diffusion-gemma-26b-silver 16GB 32768",
-            "CUDA inkling-2-mini 20GB 8192",
-            "CUDA inkling-2-mini-silver 12GB 4096", "CUDA inkling-2-mini-silver 16GB 16384",
-            "Vulkan diffusion-gemma-26b-nl4 16GB 32768", "Vulkan inkling-2-mini 20GB 8192",
-            "Vulkan inkling-2-mini-silver 12GB 4096", "Vulkan inkling-2-mini-silver 16GB 16384",
+            "CUDA inkling-2-mini 20GB 32768",
+            "CUDA inkling-2-mini-silver 12GB 8192",
+            "CUDA qwen4-35b-a3b-silver 20GB 4096",
+            "Vulkan diffusion-gemma-26b-nl4 16GB 32768", "Vulkan inkling-2-mini 20GB 32768",
+            "Vulkan inkling-2-mini-silver 12GB 8192",
             "Vulkan ministral3-3b-nl4 8GB 16384", "Vulkan ministral3-3b-silver 8GB 16384",
             "Vulkan qwen35-9b-nl4 8GB 32768", "Vulkan qwen35-9b-silver 8GB 32768",
+            "Vulkan qwen4-35b-a3b-silver 20GB 4096",
         ], "\(smaller)")
     }
 
@@ -1527,21 +1547,45 @@ import Testing
     /// On a machine with a Vulkan GPU, its memory is read for the fit check.
     @Test func vulkanReportsItsDeviceMemory() {
         guard let vk = try? LLMVulkanContext() else { return }
-        let bytes = LLMVulkanMemory.deviceLocalBytes(deviceName: vk.deviceName)
+        let bytes = LLMVulkanMemory.budgetBytes(deviceName: vk.deviceName)
         #expect((bytes ?? 0) > 1_000_000_000, "\(vk.deviceName): \(String(describing: bytes))")
-        #expect(LLMVulkanMemory.deviceLocalBytes(deviceName: "no such GPU") == nil)
+        #expect(LLMVulkanMemory.budgetBytes(deviceName: "no such GPU") == nil)
     }
     #endif
 
-    /// A context past the file's maximum, up to Int.max, counts as the maximum and doesn't overflow.
-    @Test func aHugeContextIsWeighedAtTheFilesMaximum() {
+    /// A context past the file's maximum is weighed as given, and one up to Int.max saturates instead of overflowing.
+    /// Int.max is 2^31-1 on wasm32, so only a model with very large caches saturates there.
+    @Test func aHugeContextIsWeighedAsGivenAndSaturates() {
         let qwen4 = LLMDescriptor.qwen4_35B_A3BStandard
-        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: .max) == qwen4.estimatedMemoryBytes(on: .cuda, context: 32768))
+        let most = qwen4.maxPositions
+        #expect(most > 0)
+        #expect(qwen4.estimatedMemoryBytes(on: .cuda, context: most + 1)
+            == qwen4.estimatedMemoryBytes(on: .cuda, context: most) + 20_480)
         let unbounded = LLMDescriptor(id: "x", family: .dense, upstreamLicense: "Apache-2.0", estimatedMemoryBytes: 1,
                                       kvValuesPerToken: 1 << 40)
         #expect(unbounded.estimatedMemoryBytes(on: .vulkan, context: .max) == .max)
         #expect(unbounded.estimatedMemoryBytes(on: .vulkan, context: -5) == 1)
     }
+
+    #if canImport(Foundation) && !os(Android) && !os(WASI)
+    /// A context past the model's maximum gets the same answer from the check and from the load, which refuses it
+    /// before it downloads anything.
+    @Test func theCheckAndTheLoadAgreeOnAContextPastTheMaximum() async {
+        let model = LLMDescriptor.ministral3_3BStandard, past = model.maxPositions + 1
+        for preference in [LLMBackendPreference.auto, .cpu] {
+            #expect(LLM.checkCompatibility(for: model, preferredBackend: preference, context: past).reason?
+                .contains("more than this model's maximum of \(model.maxPositions) tokens") == true)
+            do {
+                _ = try await LLM.load(model, context: past, backend: preference)
+                Issue.record("the load took a context past the maximum")
+            } catch LLMError.invalidInput(let why) {
+                #expect(why.contains("more than this model's maximum of \(model.maxPositions) tokens"))
+            } catch {
+                Issue.record("\(error)")
+            }
+        }
+    }
+    #endif
 
     /// DiffusionGemma's CUDA allocations, measured, in place of the estimate the other backends use.
     @Test func diffusionGemmaUsesItsMeasuredCUDAMemory() {
@@ -2172,6 +2216,38 @@ import Testing
         let sess = try explicitCtx.session()
         #expect(sess.contextLength == 16)
     }
+
+    /// A context past the file's maximum is refused, at load and at session open, rather than cut to the maximum.
+    @Test func contextPastTheFileMaximumIsRefused() throws {
+        let path = try Self.makeTinyDense(tied: true)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        #expect(throws: LLMError.invalidInput("a context of 33 tokens is more than this model's maximum of 32 tokens")) {
+            _ = try LLM.load(path: path, context: 33, threads: 2, backend: .cpu)
+        }
+        let llm = try LLM.load(path: path, context: 32, threads: 2, backend: .cpu)
+        #expect(llm.defaultContext == 32)
+        #expect(llm.info.maxPositions == 32)
+        #expect(throws: LLMError.invalidInput("a context of 64 tokens is more than this model's maximum of 32 tokens")) {
+            _ = try llm.session(context: 64)
+        }
+        #expect(try llm.session(context: 8).contextLength == 8)
+        #expect(try llm.session().contextLength == 32)
+    }
+
+    #if canImport(Foundation) && !os(Android) && !os(WASI)
+    /// A catalog model refuses a context past its file's maximum before it downloads anything.
+    @Test func catalogLoadRefusesAContextPastTheMaximumBeforeDownloading() async throws {
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("llm-ctx-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let inkling = LLMDescriptor.inkling2MiniStandard
+        let over = inkling.maxPositions * 2
+        await #expect(throws: LLMError.invalidInput(
+            "a context of \(over) tokens is more than this model's maximum of \(inkling.maxPositions) tokens")) {
+            _ = try await LLM.load(inkling, context: over, cacheRoot: cache.path, checkHardware: false)
+        }
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+    }
+    #endif
 
     @Test func diffusionGemmaCPUExecutionAndStats() throws {
         let path = try Self.makeTinyDiffusionGemma(canvasLength: 4)

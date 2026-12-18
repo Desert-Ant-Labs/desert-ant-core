@@ -97,6 +97,26 @@ import Testing
         #expect(LLMVulkanHealth.unvalidatedGPU(fromOpenError: "no usable Vulkan GPU (2 devices listed)") == nil)
     }
 
+    /// An explicit `.vulkan` that finds no GPU says why, in the kernels' words, instead of only that none is available:
+    /// that the kernels passed over every device, or that the one they picked failed to open. `.gpu` names the reason too.
+    @Test func anExplicitVulkanRequestCarriesTheKernelsReason() {
+        let v3d = LLMVulkanHealth.VulkanOpenFailure.skipped("V3D 7.1: Broadcom V3D is too slow for LLMs; choose it by index to run anyway")
+        #expect(LLMVulkanHealth.vulkanRequestRefusal(v3d, available: "cpu")
+                == "Vulkan backend requested, but no Vulkan GPU opened on this device (V3D 7.1: Broadcom V3D is too slow for LLMs; available: cpu)")
+        #expect(LLMVulkanHealth.vulkanSkipNote(v3d) == "Vulkan: V3D 7.1: Broadcom V3D is too slow for LLMs")
+        #expect(LLMVulkanHealth.vulkanRequestRefusal(
+            .skipped("llvmpipe (LLVM 20.1.2, 256 bits): a CPU implementation of Vulkan; choose it by index to run anyway"), available: "cpu")
+                == "Vulkan backend requested, but no Vulkan GPU opened on this device (llvmpipe (LLVM 20.1.2, 256 bits): a CPU implementation of Vulkan; available: cpu)")
+        #expect(LLMVulkanHealth.vulkanRequestRefusal(.skipped("Mali-G715: not yet validated for LLMs; choose it by index to run anyway"),
+                                                     available: "cpu")
+                == "This device's GPU (Mali-G715) isn't validated for LLMs yet; use the CPU")
+        #expect(LLMVulkanHealth.vulkanRequestRefusal(.skipped(""), available: "cpu")
+                == "Vulkan backend requested, but no Vulkan GPU opened on this device (available: cpu)")
+        #expect(LLMVulkanHealth.vulkanRequestRefusal(.failed("vkCreateDevice failed (-3)"), available: "cpu")
+                == "Vulkan backend requested, but opening the Vulkan GPU failed: vkCreateDevice failed (-3) (available: cpu)")
+        #expect(LLMVulkanHealth.vulkanSkipNote(.failed("vkCreateDevice failed (-3)")) == "Vulkan: opening the GPU failed: vkCreateDevice failed (-3)")
+    }
+
     /// On a machine with a Vulkan GPU. AG_FENCE_TIMEOUT=1, the kernels' test switch, reads every finished submission
     /// as one that didn't finish in 10s, the way a Raspberry Pi 5's V3D fails. The switch is process-wide, so the test
     /// runs only on request, alone: `ANT_TEST_VULKAN_FAULTS=1 swift test --filter autoRetriesAFirstCall`.

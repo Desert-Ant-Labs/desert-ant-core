@@ -1,6 +1,6 @@
 # Open-weight LLMs
 
-Run seven open-weight LLMs and DiffusionGemma on device with the `LLM` Swift SDK and CUDA C ABI, using single `.antk` weight files.
+Run seven open-weight LLMs and DiffusionGemma on device with the `LLM` Swift SDK and CUDA C ABI, using single `.antk` weight files. On Android devices, the `ai.desertant:llm` Kotlin SDK runs Gemma 4 E2B and E4B, Qwen3.5-4B and 9B, and Ministral 3 3B.
 
 The `LLM` product runs on the same Desert Ant runtime as our specialized models. You don't need an external tokenizer or third-party inference runtime. Each model runs locally across Apple Metal (Metal 4 MPP and Metal 3.1), NVIDIA CUDA, Vulkan, and SIMD CPU fallback. For block-diffusion generation with DiffusionGemma-26B-A4B-it, see [DiffusionGemma](diffusion.md).
 
@@ -9,7 +9,7 @@ The `LLM` product runs on the same Desert Ant runtime as our specialized models.
 Add `desert-ant-core` with Swift Package Manager and depend on the `LLM` product:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 ```swift
@@ -17,6 +17,13 @@ Add `desert-ant-core` with Swift Package Manager and depend on the `LLM` product
 ```
 
 On Apple platforms, `desert-ant-core` requires iOS 18+, macOS 15+, tvOS 18+, visionOS 2+, and Swift 6.2+. On Linux and Windows, `desert-ant-core` requires x64 or arm64 and Swift 6.2+.
+
+On Android, add `ai.desertant:llm` with the BOM, as for the specialized models ([requirements](../README.md#android)):
+
+```kotlin
+implementation(platform("ai.desertant:bom:7.0.2"))
+implementation("ai.desertant:llm")
+```
 
 ## Quickstart
 
@@ -107,7 +114,17 @@ if let thought = parsed.thought {
 print("Answer:\n\(parsed.answer)")
 ```
 
-Set `thinking: false` on Qwen3.5, Qwen4, or Inkling-2-Mini to skip the reasoning block and respond directly.
+Set `thinking: false` on Qwen3.5 or Qwen4 to skip the reasoning block and respond directly.
+
+Inkling-2-Mini always reasons first, as its model card says, and `thinking: false` sets its reasoning effort to the lowest level. `respond` and `stream` then give the answer alone, and the session's `lastThought` holds the reasoning:
+
+```swift
+let session = try llm.session()
+let answer = try await session.respond(to: "What is 17 * 23?", options: LLMOptions(thinking: false))
+let reasoning = session.lastThought
+```
+
+Left unset, `maxTokens` is 256 for every model except Inkling-2-Mini, whose `respond` and `stream` calls allow `LLMOptions.inklingMaxTokens` (4096) or what the context has left, so the reasoning doesn't use up the reply before the answer.
 
 ### Chat templates
 
@@ -159,6 +176,43 @@ let clean = try await Redact().redaction(of: transcript.text)
 let summary = try await LLM.load(.gemma4E4B).respond(to: "Summarize:\n\(clean)")
 ```
 
+## Android
+
+The Kotlin SDK mirrors the Swift API: `LLM.load` downloads a curated model into the app's cache on first use, `stream` returns a `Flow<String>` of text pieces, and `session` keeps the KV cache between turns. Every call that generates text runs off the caller's thread, and cancelling the collecting coroutine stops the reply at the next token.
+
+```kotlin
+import ai.desertant.llm.LLM
+import ai.desertant.llm.LLMCompatibility
+import ai.desertant.llm.LLMDescriptor
+import ai.desertant.llm.LLMOptions
+
+val llm = LLM.load(context, LLMDescriptor.gemma4E2B) { progress ->
+    println("${(progress.fraction * 100).toInt()}%")
+}
+llm.stream("List three advantages of local inference.").collect { print(it) }
+
+llm.session(instructions = "Answer in one short sentence.").use { chat ->
+    chat.stream("What is the capital of France?").collect { print(it) }
+    val followUp = chat.respond("What is its population?", LLMOptions(maxTokens = 128, temperature = 0.7f))
+}
+llm.close()
+```
+
+`LLMOptions` takes `maxTokens`, `temperature`, `topP`, `topK`, `seed`, `thinking` and `speculative`, with the same defaults as Swift: greedy decoding, 256 tokens. `LLMThinkingParser.split` separates a reasoning block from the answer. To load a custom conversion, pass its path: `LLM.load(context, "/path/to/model.antk")`.
+
+On Android the models run on the CPU kernels of arm64 devices. `LLMBackendPreference.AUTO` picks the CPU, and `VULKAN` runs on the device's GPU, which no Android device has been tested on for LLMs. Sessions open with a context of 8,192 tokens for Gemma 4 and Qwen3.5 and 4,096 for Ministral 3, unless you pass `contextLength`.
+
+Check that a model fits the device before you offer it, as with Swift's `checkCompatibility`. `LLM.load` runs the same check and throws `LLMIncompatibleHardwareException` before it downloads anything:
+
+```kotlin
+when (val fit = LLM.checkCompatibility(context, LLMDescriptor.gemma4E4B)) {
+    is LLMCompatibility.Supported -> println("runs on ${fit.backend}")
+    is LLMCompatibility.Unsupported -> println(fit.reason)
+}
+```
+
+A device with 8GB of memory runs Gemma 4 E2B and E4B, Qwen3.5-4B and Ministral 3 3B. Qwen3.5-9B needs 8GiB of memory, more than an 8GB device reports, so it runs on devices with 12GB. Qwen4-35B-A3B, Inkling-2-Mini and DiffusionGemma need more memory than an Android device has, so the check refuses them.
+
 ## Model catalog
 
 Desert Ant supports seven open-weight autoregressive models plus [DiffusionGemma-26B-A4B-it](diffusion.md). Every supported open-weight model uses the Apache-2.0 license. We exclude models under non-permissive community licenses.
@@ -195,18 +249,18 @@ In 7.0.0, `.gemma4E2B`, `.gemma4E4B`, `.qwen35_4B`, `.qwen4_35B_A3B`, `.inkling2
 
 Preset ids follow the file: `.gemma4E2B` now has the id `gemma4-e2b-silver`, and `gemma4-e2b-nl4` belongs to `.gemma4E2BStandard`. Code that stores or compares `LLMDescriptor.id` should expect the new ids.
 
-To stay on Standard, switch to the `Standard` preset. A file whose bytes changed in 7.0.1 pins the v0.2.1 revision, and loading it removes the older copy of the same file. A file whose bytes did not change keeps the revision it was first published under, so a cached copy loads without a download.
+To stay on Standard, switch to the `Standard` preset. A file whose bytes changed pins its newer revision (v0.2.1 in 7.0.1, or v0.2.2 in 7.0.2 for Qwen4-35B-A3B and Inkling-2-Mini), and loading it removes the older copy of the same file. A file whose bytes did not change keeps the revision it was first published under, so a cached copy loads without a download.
 
 The table shows what happens to the file each model cached under 7.0.0:
 
-| Model | File cached by 7.0.0 | In 7.0.1 |
+| Model | File cached by 7.0.0 | Current revision |
 | --- | --- | --- |
 | Gemma 4 E2B | `ant/gemma4-e2b-nl4.antk` at v0.2.0 | Unused: `.gemma4E2BStandard` loads the v0.2.1 file |
 | Gemma 4 E4B | `ant/gemma4-e4b-nl4.antk` at v0.2.0 | Unused: `.gemma4E4BStandard` loads the v0.2.1 file |
 | Qwen3.5-4B | `ant/qwen35-4b-nl4.antk` at v0.2.0 | Unused: `.qwen35_4BStandard` loads the v0.2.1 file. `.qwen35_4B` loads Silver from the same v0.2.0 folder |
 | Qwen3.5-9B | `ant/qwen35-9b-silver.antk` at v0.1.0 | Loaded by `.qwen35_9B` |
-| Qwen4-35B-A3B | `ant/qwen4-m3.antk` at v0.1.2 | Unused: `.qwen4_35B_A3BStandard` loads the v0.2.1 file |
-| Inkling-2-Mini | `ant/inkling2-mini-nv4-nl4.antk` at v0.2.0 | Unused: `.inkling2MiniStandard` loads the v0.2.1 file |
+| Qwen4-35B-A3B | `ant/qwen4-m3.antk` at v0.1.2 | Unused: `.qwen4_35B_A3BStandard` loads the v0.2.2 file |
+| Inkling-2-Mini | `ant/inkling2-mini-nv4-nl4.antk` at v0.2.0 | Unused: `.inkling2MiniStandard` loads the v0.2.2 file |
 | Ministral 3 3B | `ant/ministral3-3b-nl4.antk` at v0.2.0 | Unused: `.ministral3_3BStandard` loads the v0.2.1 file |
 | DiffusionGemma-26B-A4B-it | `ant/diffusiongemma-26b-a4b-nl4.antk` at v0.1.0 | Loaded by `.diffusionGemma26BStandard` |
 
@@ -323,10 +377,10 @@ The `LLM` product picks the fastest available backend automatically with no manu
 
 `LLM.load(...)`, `LLM.session(...)`, `LLMSession.open(...)`, and `checkCompatibility(on:preferredBackend:alreadyDownloaded:)` accept `LLMBackendPreference`:
 
-- `.auto` (default): Selects the fastest available GPU backend and falls back to CPU if GPU initialization fails. A Vulkan GPU that opens but stops responding on a session's first call (a lost device, or a submission still running after 10s) hands that session to the CPU, which runs the call again; `.auto` then skips that GPU for the rest of the process, and `checkCompatibility` reports the CPU for it. On a Vulkan GPU that shares system memory (an integrated GPU), `.auto` runs a model whose file is larger than half the system memory on the CPU from the start.
+- `.auto` (default): Selects the fastest available GPU backend and falls back to CPU if GPU initialization fails. A Vulkan GPU that opens but stops responding on a session's first call (a lost device, or a submission still running after 10s) hands that session to the CPU, which runs the call again; `.auto` then skips that GPU for the rest of the process, and `checkCompatibility` reports the CPU for it. On a Vulkan GPU that shares system memory (an integrated GPU), `.auto` runs a model whose file is larger than half the system memory on the CPU from the start, except on Linux RADV GPUs for Qwen4, Inkling, and DiffusionGemma: those engines can keep routed expert layers and the output head in host memory (`LLMDescriptor.hostMemoryBytes` estimates the host share, and `LLMSession.placement` reports what Qwen4 and Inkling moved) and run on Vulkan when the file, KV caches, and 6GiB of system headroom fit system memory. Desktops within an eighth of a model's nominal memory minimum pass `checkCompatibility` so integrated GPU BIOS carve-outs do not reject a 16GB or 32GB machine.
 - On a Mac, a model has to fit the Metal working set (`recommendedMaxWorkingSetSize`) with its KV caches at the session's context and 512MiB of headroom, or Metal opens it and then runs out of GPU memory on a call. Every model but DiffusionGemma starts its caches at 4096 tokens and doubles them as a conversation grows, and each growth holds the old caches beside the new ones, so the check counts both. With no context set, `LLM.load` picks the largest power of two up to the default that fits, at least 4096 tokens, and `defaultContext` and `defaultContextNote` say what it picked and why. A context you set that doesn't fit is refused, and the error names the largest one that does. A model that doesn't fit at 4096 tokens runs on the CPU under `.auto`; `.metal` and `.gpu` refuse it, as does `checkCompatibility`. On a 16GB M1, DiffusionGemma Silver gets 16384 tokens and Inkling 2 Mini Silver 4096.
-- `.gpu`: Requires Metal, CUDA, or Vulkan and throws `LLMError.unsupportedBackend` instead of falling back to CPU.
-- `.metal`, `.cuda`, `.vulkan`, `.cpu`: Pins execution to that backend and throws `LLMError.unsupportedBackend` if unavailable or unsupported by the model.
+- `.gpu`: Requires Metal, CUDA, or Vulkan and throws `LLMError.incompatibleHardware` when the device's GPU memory or working set cannot hold the model at the requested context, or `LLMError.unsupportedBackend` when no supported GPU backend is available, instead of falling back to CPU.
+- `.metal`, `.cuda`, `.vulkan`, `.cpu`: Pins execution to that backend and throws `LLMError.incompatibleHardware` when the Metal working set or Linux RADV shared-memory budget cannot hold the model at the requested context, or `LLMError.unsupportedBackend` if the backend is unavailable or unsupported by the model.
 
 When `.auto` falls back from a GPU backend to CPU, `session.backendFallbackReason` and `llm.lastBackendFallbackReason` record the reason:
 
@@ -381,8 +435,23 @@ For diffusion-specific C ABI usage (`akc_llm_generate_diffusion`), see [Diffusio
 
 - Large MoE models (`Qwen4-35B-A3B`, `Inkling-2-Mini`, `DiffusionGemma-26B-A4B-it`) require desktop-class memory (16GB to 32GB+) and do not fit in iOS app memory limits.
 - CUDA autoregressive generation samples with a top-k of at most 1024. A larger top-k switches to Vulkan or CPU.
-- The `LLM` product supports Swift and the CUDA C ABI. Kotlin and JavaScript SDKs currently cover Desert Ant's specialized models only.
+- The `LLM` product supports Swift, Kotlin on Android, and the CUDA C ABI. The JavaScript SDK covers Desert Ant's specialized models only.
+- On Android, the LLMs run on the CPU kernels of arm64 devices. The Kotlin SDK has no token-level generation and doesn't run DiffusionGemma.
+
+## API key and server use
+
+The `LLM` module checks licenses on load and on every run, matching the specialized models. Set your API key once at startup before loading a model (see [SDK setup](setup.md)):
+
+```swift
+import DesertAnt
+import LLM
+
+DesertAnt.configure(apiKey: apiKey)
+let llm = try await LLM.load(.gemma4E2B)
+```
+
+On a server serving multiple end-user devices, configure `deviceIdSecret` once, bind each call's `InferenceContext.deviceId` around `respond`, `stream`, `generate`, `send`, or `prefill` (call `stream(...)` inside `withValue`), and call `await DesertAnt.flushLicenses()` before exit. See [Run on a server](notes/server.md).
 
 ## License
 
-The Desert Ant SDK and runtime ship under the [Desert Ant Labs Source-Available License](https://license.desertant.com). Each converted open-weight model keeps its upstream Apache-2.0 license. For commercial licensing above the free tier, see [license.desertant.com](https://license.desertant.com) or email <licensing@desertant.com>.
+The Desert Ant SDK, `.antk` packaging, and runtime ship under the [Desert Ant Labs Source-Available License](https://license.desertant.com) (free up to 100,000 monthly active devices; see [SDK setup](setup.md)). Each converted open-weight model keeps its upstream Apache-2.0 license. For commercial licensing above the free tier, see [license.desertant.com](https://license.desertant.com) or email <licensing@desertant.com>.
