@@ -39,6 +39,6 @@ The x86 scores are not byte-identical to arm64's, and Windows's are not byte-ide
 
 ## Speed
 
-The speed table is in [moderator.md](../models/moderator.md#speed-on-x86-64). On a Ryzen 7 255, 8 threads run a crop in 4.85ms against 7.86ms on 4; on a Ryzen 9 9950X3D, 3.56ms against 5.04ms. Hence one thread per physical core, up to 8.
+On a Ryzen 7 255, 8 threads run a crop in 4.85ms against 7.86ms on 4; on a Ryzen 9 9950X3D, 3.56ms against 5.04ms. Hence one thread per physical core, up to 8.
 
 The Ryzen AI 5 330 has 4 cores with 2 hardware threads each, so the SDK runs it on 4 threads at 9.31ms. Its 8 hardware threads run a crop in 8.41ms. The Windows timings come from a laptop with other work in the background, so its rounds vary more than the Linux ones.

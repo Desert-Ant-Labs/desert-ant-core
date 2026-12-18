@@ -21,7 +21,7 @@ Eye tags photos on device so apps can find and filter them: what a photo is (scr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Eye` product to your target.
@@ -29,7 +29,7 @@ Then add the `Eye` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:eye")
 ```
 
@@ -199,31 +199,29 @@ Every tag has a confidence calibrated so 0.5 is the recommended cutoff and 0.9 a
 
 ## Accuracy
 
-On the same test sets, through the same scoring code:
+On public test sets, scoring the Core ML build:
 
-| Test set | Metric | Core ML | `eye.tflite` (CPU) |
-|---|---|---:|---:|
-| KonIQ-10k | aesthetic SRCC | 0.6288 | 0.6291 |
-| COCO val2017 | person AP50 | 0.3814 | 0.3837 |
-| MIT1003 | where people look, CC | 0.7153 | 0.7195 |
-| CUHK cropping | crop IoU | 0.8244 | 0.8241 |
-| CEW | eyes open AUC | 0.9947 | 0.9949 |
+| Test set | Metric | Core ML |
+|---|---|---:|
+| KonIQ-10k | aesthetic SRCC | 0.6288 |
+| COCO val2017 | person AP50 | 0.3814 |
+| MIT1003 | where people look, CC | 0.7153 |
+| CUHK cropping | crop IoU | 0.8244 |
+| CEW | eyes open AUC | 0.9947 |
 
 Eye finds faces with Face's detector, whose accuracy is on the [Face](face.md#detection-accuracy) page.
 
 ## Speed
 
-One photo, `photo_peak`, on a Mac with an Apple M6:
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| Runtime | ms |
-|---|---:|
-| Core ML, Neural Engine | 5.5 |
-| LiteRT, GPU (Metal) | 30 |
-| LiteRT.js, WebGPU, in Chrome | 41 |
-| LiteRT, CPU, 4 threads | 49 |
-| LiteRT.js, wasm with threads, in Chrome | 176 |
-
-The LiteRT and LiteRT.js rows time `eye.tflite`. Outside Apple platforms, including the browser, the SDK runs `ant/eye.antk` instead.
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | A 900x420 photo | 29.6ms |
+| iPhone 17 Pro | A 900x420 photo | 34.8ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 3MP photo | 863ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A 3MP photo | 982ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo | 889ms |
 
 ## Limitations
 

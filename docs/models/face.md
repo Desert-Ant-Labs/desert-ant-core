@@ -20,7 +20,7 @@ Face finds the faces in a photo and gives each one a faceprint: 128 numbers that
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Face` product to your target.
@@ -28,7 +28,7 @@ Then add the `Face` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:face")
 ```
 
@@ -208,13 +208,11 @@ In Swift the options are `FaceDetector.Options`, which `Face` also takes as `Fac
 
 ### Detection accuracy
 
-| Test set | Metric | Core ML | LiteRT |
-| --- | --- | ---: | ---: |
-| Open Images faces, upright | AP50 | 0.8601 | 0.8598 |
-| Open Images faces, turned 90, 180 or 270 degrees | AP50 | 0.80 | 0.80 |
-| WIDER Face val | AP easy / medium / hard | 0.8903 / 0.8631 / 0.6960 | |
-
-The LiteRT column scores `face_detect.tflite`. Outside Apple platforms, the SDK runs `ant/face_detect.antk` instead.
+| Test set | Metric | Core ML |
+| --- | --- | ---: |
+| Open Images faces, upright | AP50 | 0.8601 |
+| Open Images faces, turned 90, 180 or 270 degrees | AP50 | 0.80 |
+| WIDER Face val | AP easy / medium / hard | 0.8903 / 0.8631 / 0.6960 |
 
 ### Files
 
@@ -231,18 +229,13 @@ In the browser, a `modelBaseUrl` serves `ant/face_detect.antk` and `ant/face.ant
 
 ### Speed
 
-Milliseconds per photo, the median of 50 to 100 runs after two warm-up runs: `FaceDetector`, then `Face` (detection and a faceprint per face), on a 900 x 420 photo with two faces and on the same photo scaled to 12 MP. The last column is how long a `FaceLibrary` takes to add 20,000 faces one photo at a time and group them.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on the board (median of 15 calls).
 
-| Device | Runtime | `FaceDetector` | `Face` | `Face`, 12 MP | 20,000 faces grouped |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Mac mini, M6, macOS 27 | Core ML | 4.0 | 5.8 | 11.6 | 2.3 s |
-| Mac Studio, M3 Ultra, macOS 27 | Core ML | 10.5 | 13.0 | 18.3 | 2.9 s |
-| MacBook Pro, M1, macOS 26 | Core ML | 13.0 | 16.0 | 33.3 | 5.1 s |
-| AMD Ryzen 7 255, Ubuntu 26.04 | LiteRT, CPU | 64 | 77 | 90 | 22 s |
-| Nothing A001T, MediaTek MT6878, Android 16 | LiteRT, GPU (OpenCL) | 173 | 220 | 317 | 3 min 22 s |
-| Chrome 151 on the Mac mini, M6 | LiteRT.js, WebGPU | 21 | 28 | 102 | 1 min 49 s |
-
-The LiteRT rows time `face_detect.tflite` and `face.tflite`. On those devices, the SDK runs the Ant Kernels files instead.
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | A 900x420 photo with two faces | 10.5ms |
+| iPhone 17 Pro | A 900x420 photo with two faces | 12.0ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo with two faces | 272ms |
 
 On Apple platforms the first `Face` call after a download takes a few seconds longer, while Core ML compiles the models for the device.
 

@@ -25,7 +25,7 @@ On genuinely ambiguous input, Tongue says so rather than guessing: `"la casa"` c
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Tongue` product to your target.
@@ -33,7 +33,7 @@ Then add the `Tongue` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:tongue")
 ```
 
@@ -193,7 +193,17 @@ eld is an independent benchmark. The table shows accuracy over the languages Ton
 
 ## Latency
 
-We timed single detections in JavaScript on an Apple M4 laptop. One word takes 0.034ms. A short sentence takes 0.044ms. A 197-character input takes 0.17ms, with a p99 of 0.25ms. Phones will take longer. The design target is under 1ms.
+Tongue is designed to answer in under 1ms.
+
+Measured December 2026 on SDK 7.0.1. Tongue runs in the SDK's own code on the CPU, with no Ant Kernels file: median of 5 calls on iPhone, 3 benchmark rounds on Android, 15 calls on the board.
+
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | A four-word sentence | 0.012ms |
+| iPhone 17 Pro | A four-word sentence | 0.013ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A short text | 0.12ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A short text | 0.14ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A four-word sentence | 0.55ms |
 
 <!-- model-footer:start -->
 ## License

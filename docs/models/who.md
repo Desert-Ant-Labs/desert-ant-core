@@ -13,7 +13,7 @@ On-device speaker labeling: per-person turns with timestamps.
 | **Status** | Beta |
 <!-- model:end -->
 
-Label the speakers in a recording and see exactly when each person starts and stops talking. A 50-minute interview takes 3s on a MacBook Pro, entirely on the device.
+Label the speakers in a recording and see exactly when each person starts and stops talking. A minute of audio takes 19ms on an iPhone 18 Pro, entirely on the device.
 
 Use the timestamps to label a transcript by speaker, jump to the next time a guest talks, or cut every time the speaker changes. Who is a speaker diarization model made for podcasts, interviews, calls and meetings, and handles recordings of any length.
 
@@ -25,7 +25,7 @@ Who numbers the speakers in the order they first speak, and when two people talk
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Who` product to your target.
@@ -33,7 +33,7 @@ Then add the `Who` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:who")
 ```
 
@@ -190,9 +190,15 @@ On VoxConverse, the error rate rises with the number of speakers in a recording.
 
 ## Performance
 
-With desert-ant-core 4.2.0 on a MacBook Pro (M5 Pro, macOS 26.6), the 8-bit Core ML build ran 965x faster than real time on 16 meetings totaling 544 minutes.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-On CPU alone, the 8-bit LiteRT build runs the same 544 minutes in 89s on the M5 Pro, measured outside the SDK. Outside Apple platforms, the SDK runs the Ant Kernels files instead.
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | 60s of speech | 19.0ms |
+| iPhone 17 Pro | 60s of speech | 21.3ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of a meeting | 5.81s |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of a meeting | 7.10s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 336ms |
 
 ## Limitations
 

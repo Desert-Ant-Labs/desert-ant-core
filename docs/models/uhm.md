@@ -21,7 +21,7 @@ Find every "uh", "um" and "hmm" in an audio file, down to 20ms. Uhm runs on devi
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Uhm` product to your target.
@@ -29,7 +29,7 @@ Then add the `Uhm` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:uhm")
 ```
 
@@ -143,30 +143,29 @@ On Apple platforms, the Swift SDK builds the detector from `ant/uhm.antk`. The S
 
 The Core ML input shape is `(30, 1, 1, 16080)` float16: the 30s window, pre-cut into 30 overlapping tiles. The Core ML output shape is `(1, 6, 1, 1499)` float16. The SDK builds the tiled layout for you. The Neural Engine caps every tensor axis at 16384, and the tiled layout lets the whole model run on the Neural Engine. The Swift SDK requires iOS 18 or macOS 15 or later.
 
-## Performance
+## Accuracy
 
-We measured warm runs of an earlier fp16 Core ML build, with the model load excluded.
-
-| Device | Realtime factor |
-|---|---:|
-| iPhone 17 Pro | 296x |
-| iPhone 15 Pro | 169x |
-| iPad Pro M4 | 279x |
-
-The realtime factor is the audio duration divided by the time `analyze` takes.
-
-In the browser, Uhm runs `ant/uhm.antk` on the Ant Kernels in WebAssembly (`@desert-ant-labs/ant-web`). Core ML on an M4 Mac runs at 272x.
-
-### `uhm.tflite` against Core ML
-
-We compared the LiteRT and Core ML reference builds on three episodes from the [PodcastFillers](https://zenodo.org/records/7121457) test set, 2.1 hours of real podcast audio. The two models agree on 635 of 642 fillers. For those fillers, 95% of start and end times match to within 20ms, and 95% of confidences differ by less than 0.02. Both score the same against the human labels:
+We scored Uhm against the human labels on three episodes from the [PodcastFillers](https://zenodo.org/records/7121457) test set, 2.1 hours of real podcast audio:
 
 | Runtime | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | Core ML, macOS | 0.80 | 0.74 | 0.77 |
-| `uhm.tflite`, LiteRT.js in the browser | 0.80 | 0.74 | 0.77 |
 
 A detected filler counts as correct when the filler starts within 0.2s of a labeled filler.
+
+## Performance
+
+In the browser, Uhm runs `ant/uhm.antk` on the Ant Kernels in WebAssembly (`@desert-ant-labs/ant-web`).
+
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | 60s of speech | 85.4ms |
+| iPhone 17 Pro | 60s of speech | 133ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 11.36s |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 16.15s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 4.29s |
 
 ## Limitations
 

@@ -12,7 +12,7 @@ On-device spoken language identification across 102 languages.
 | **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/ear/tree/v0.2.1) |
 <!-- model:end -->
 
-Detect the spoken language of a recording with Ear before you transcribe it, so you run the right transcription model. Ear works on 5-30s of speech and takes 7.6ms on a MacBook Pro, entirely on the device.
+Detect the spoken language of a recording with Ear before you transcribe it, so you run the right transcription model. Ear names the language of a minute of audio in 74ms on an iPhone 18 Pro, entirely on the device.
 
 Ear is a spoken language identification model for 102 languages. Ear gives each language a confidence score. When the top two are too close to call, Ear flags the answer as unreliable. You can then ask the user or fall back to a general model instead of transcribing in the wrong language. The SDK downloads 14MB of weights and builds the Core ML detector on Apple platforms.
 
@@ -22,7 +22,7 @@ Ear is a spoken language identification model for 102 languages. Ear gives each 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Ear` product to your target.
@@ -30,7 +30,7 @@ Then add the `Ear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:ear")
 ```
 
@@ -202,14 +202,15 @@ Ear covers 102 languages, from Afrikaans to Zulu, listed in output order in `lan
 
 ## Performance
 
-We measured median latency on one 30s clip after warm-up. These measurements use reference builds. The SDK downloads 14MB of fp16 weights.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| Build | Device | Compute | Size | Latency |
-|---|---|---|---:|---:|
-| Core ML, 6-bit weights | MacBook Pro, M5 Pro, macOS 26 | Apple Neural Engine, 100% resident | 5.0MB | 7.6ms |
-| LiteRT, int8 | MacBook Pro, M5 Pro, macOS 26 | CPU, 4 threads | 10.7MB | 26.8ms |
-
-The LiteRT row times `ear.tflite`. Outside Apple platforms, the SDK runs `ant/ear.antk` instead.
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | 60s of speech | 74.0ms |
+| iPhone 17 Pro | 60s of speech | 106ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 894ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 1.04s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 1.05s |
 
 ## Limitations
 

@@ -20,7 +20,7 @@ Voz transcribes speech on device, in 25 languages, with word-level timestamps. I
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Voz` product to your target.
@@ -28,7 +28,7 @@ Then add the `Voz` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:voz")
 ```
 
@@ -161,18 +161,18 @@ You can pass audio at any sample rate, mono or stereo. The SDK handles the conve
 
 ## Performance
 
-We timed 10 minutes of audio on Apple devices and kept the fastest of three runs after the model loaded:
-
-| Device | Time | Realtime factor |
-|---|---:|---:|
-| M3 Ultra | 0.72s | **828x** |
-| M6 | 0.84s | **718x** |
-| iPhone 18 Pro | 0.98s | **615x** |
-| M5 | 1.15s | **520x** |
-
-Short clips run slower than long files. On an M3 Ultra, a 5s clip takes 38ms (130x) and a 10s clip 48ms (210x).
-
 On Apple platforms, Voz leaves your app the GPU: the encoder runs on the Neural Engine and the decoder on the CPU. On Android, Linux and Windows, Voz runs on the CPU, or on a GPU that passed the accuracy bar.
+
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone, encoder on the Neural Engine (median of 9 runs over 3 launches); CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the boards (median of 15 runs in 3 processes).
+
+| Device | Audio | Time | Realtime factor |
+| --- | --- | ---: | ---: |
+| iPhone 18 Pro | 10 minutes | 0.83s | **727x** |
+| iPhone 17 Pro | 10 minutes | 1.35s | **445x** |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes | 6.97s | **43.1x** |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes | 8.12s | **37.0x** |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 5 minutes | 10.7s | **28.0x** |
+| Raspberry Pi 5, 8GB | 5 minutes | 13.6s | **22.0x** |
 
 ## Accuracy
 
