@@ -6,7 +6,7 @@ public enum AlignModel: ModelDeclaration {
     public static let id = "align"
     public static let product = "Align"
     public static let revision = "v1.2.0"
-    public static let sdkVersion = "7.0.1"
+    public static let sdkVersion = "7.0.2"
     public static let summary = "Word-timestamp refinement for any transcript, on device."
 
     /// Coarse cascade stage in the Core ML cache.

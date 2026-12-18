@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/tongue",
-  "version": "7.0.1",
+  "version": "7.0.2",
   "desertant": {
     "pure": true
   },
@@ -59,7 +59,7 @@
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.3.0",
-    "@desert-ant-labs/core": "^7.0.1"
+    "@desert-ant-labs/core": "^7.0.2"
   },
   "devDependencies": {
     "@types/node": "^22",

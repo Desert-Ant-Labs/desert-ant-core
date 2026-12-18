@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/ear",
-  "version": "7.0.1",
+  "version": "7.0.2",
   "description": "On-device spoken language identification for JavaScript in Node. The browser entry refuses with Ear's unsupported error until Ear runs in the browser.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -65,8 +65,8 @@
     "README.md"
   ],
   "dependencies": {
-    "@desert-ant-labs/ant-web": "^7.0.1",
-    "@desert-ant-labs/core": "^7.0.1"
+    "@desert-ant-labs/ant-web": "^7.0.2",
+    "@desert-ant-labs/core": "^7.0.2"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"

@@ -24,7 +24,7 @@ public enum TitleModel: ModelDeclaration {
     public static let product = "Title"
     public static let revision = "v0.4.0"
 
-    public static let sdkVersion = "7.0.1"
+    public static let sdkVersion = "7.0.2"
     public static let summary =
         "On-device titles and descriptions: a short factual title and a one- to two-sentence "
         + "description for any passage of text."
