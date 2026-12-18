@@ -39,6 +39,7 @@ android.sourceSets["androidTest"].assets.srcDir("../Tests/RedactTests/Resources"
 android.sourceSets["androidTest"].assets.srcDir("../Tests/TongueTests/Resources")
 // alpha-pixels.json and its PNGs, which the Swift decoder tests read too.
 android.sourceSets["androidTest"].assets.srcDir("../Tests/Fixtures")
+android.sourceSets["androidTest"].assets.srcDir("../packages/voz-node/test/fixtures")
 android.sourceSets["androidTest"].assets.srcDir("../.build/android-compat/metadata")
 
 dependencies {
