@@ -23,7 +23,7 @@ Clips carry no title. To write one for each clip, pair Clips with [Title](title.
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Clips` product to your target.
@@ -75,14 +75,6 @@ The SDK downloads the weights from Hugging Face on first use and caches them. Se
 
 Clips has no limit on transcript length. The selector reads sentences in batches of 16, and the scorer scores each candidate clip on its own, so a longer video only takes longer. The longest transcript we've run is an 835-sentence podcast.
 
-| Transcript | iPhone 17 Pro | iPhone 15 Pro |
-|---|---:|---:|
-| 404 sentences, 25 minutes of video, 12 clips | **9.19s** | **10.22s** |
-| 57 sentences | 2.23s | |
-| per candidate, encoder only | 2.78ms | 3.13ms |
-
-We measured on iPhone at batch 16, with Core ML pinned to `.cpuAndNeuralEngine`.
-
 ## Files
 
 | File | Format | Size | Contents |
@@ -105,6 +97,16 @@ An absolute cut at 0.65 returns nothing on 21% of videos, and at 0.75 on half of
 |---|---:|---:|---|
 | 0.8 | 5.0 | 17% | highlights |
 | 0.3 | 32.1 | 74% | auto edit |
+
+## Performance
+
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on the board (median of 15 calls).
+
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | 12 sentences from 60s of speech | 355ms |
+| iPhone 17 Pro | 12 sentences from 60s of speech | 420ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 12 sentences from 60s of speech | 4.34s |
 
 ## Limitations
 

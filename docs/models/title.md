@@ -21,7 +21,7 @@ Title is fine-tuned on transcript clips, but it works on any prose. The register
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Title` product to your target.
@@ -29,7 +29,7 @@ Then add the `Title` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:title")
 ```
 <!-- model-install:end -->
@@ -125,7 +125,13 @@ The model sometimes drifts off this format, so parse the reply tolerantly. When 
 
 ## Performance
 
-On 19 sample passages, through the Kotlin API, Title writes a card in 0.79s on a Nothing Phone (4a) Pro and in 1.22s on a Nothing Phone (3a), with the app at 421-428MB peak memory. A Raspberry Pi 5 on 4 threads writes one in 1.66s.
+Measured December 2026 on SDK 7.0.1, with the model already open. CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+
+| Device | Input | Time |
+| --- | --- | ---: |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A passage of a talk transcript | 767ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A passage of a talk transcript | 1.20s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 1,034-character transcript | 1.47s |
 
 ## Limitations
 

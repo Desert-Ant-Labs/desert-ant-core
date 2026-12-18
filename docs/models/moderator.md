@@ -22,7 +22,7 @@ Per-region detail (nipples, genitals, buttocks, nudity, sexual activity) is avai
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Moderator` product to your target.
@@ -30,7 +30,7 @@ Then add the `Moderator` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:moderator")
 ```
 
@@ -138,31 +138,25 @@ Clean, controlled provenance end to end is unusual for an NSFW classifier, where
 
 Held-out evaluation set (464 images, 75% SFW / 25% NSFW), scored on the single NSFW score at threshold 0.5 with the default `accurate` quality.
 
-| Metric | Core ML | LiteRT | Ant Kernels | NudeNet |
-|---|---:|---:|---:|---:|
-| Recall (catches NSFW) | **84.3%** | **85.2%** | **84.3%** | 82.6% |
-| Specificity (SFW passed) | **95.1%** | **93.4%** | **94.8%** | 87.1% |
-| False-block rate (SFW flagged) | **4.9%** | **6.6%** | **5.2%** | 12.9% |
+| Metric | Core ML | Ant Kernels | NudeNet |
+|---|---:|---:|---:|
+| Recall (catches NSFW) | **84.3%** | **84.3%** | 82.6% |
+| Specificity (SFW passed) | **95.1%** | **94.8%** | 87.1% |
+| False-block rate (SFW flagged) | **4.9%** | **5.2%** | 12.9% |
 
-Each Moderator file catches more NSFW images than NudeNet and flags about half as many SFW images or fewer. The Ant Kernels column holds on every CPU they run on: arm64 and x86-64 flag the same images.
+Each Moderator file catches more NSFW images than NudeNet and flags about half as many SFW images or fewer. The Ant Kernels column holds on every CPU they run on: every x86-64 lane scores within 1.2e-7 of arm64 and flags the same images, as the [x86 gate](../notes/moderator-x86-gate.md) shows.
 
-### Speed on x86-64
+## Performance
 
-Milliseconds per 384x384 crop on the CPU, the median of 45 runs, then the median of 3 rounds. The Ant Kernels run the AVX-512 lane where the CPU has it; the SDK runs Moderator's Ant Kernels file on one thread per physical core, up to 8. LiteRT runs `moderator.tflite`, the file the SDK used on x86-64 before. ONNX Runtime runs an fp32 export of the same network, which the SDK does not ship.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| CPU | Threads | Ant Kernels | LiteRT 2.3.0 | ONNX Runtime 1.32, fp32 |
-|---|---:|---:|---:|---:|
-| AMD Ryzen 7 255, Ubuntu 26.04 | 4 | **7.86** | 11.34 | 10.35 |
-| AMD Ryzen 7 255, Ubuntu 26.04 | 8 | **4.85** | 7.12 | 6.46 |
-| AMD Ryzen 9 9950X3D, Ubuntu 26.04 | 4 | 5.04 | 5.48 | **4.60** |
-| AMD Ryzen 9 9950X3D, Ubuntu 26.04 | 8 | 3.56 | 3.93 | **3.15** |
-| AMD Ryzen 9 9950X3D, Ubuntu 26.04 | 16 | **2.91** | 3.28 | 4.08 |
-| AMD Ryzen AI 5 330, Windows 11 | 4 | **9.31** | 16.96 | 18.95 |
-| AMD Ryzen AI 5 330, Windows 11 | 8 | **8.41** | 18.72 | 13.66 |
-
-The Ant Kernels beat LiteRT on every CPU and thread count here. ONNX Runtime's fp32 file is faster on the Ryzen 9 9950X3D at 4 and 8 threads. The next speed step there is an int8 convolution on AVX-512. On the Ryzen 9 9950X3D, AVX-VNNI runs a crop in 5.55ms and AVX2 in 7.12ms at 4 threads; on the Ryzen 7 255, AVX2 takes 10.55ms.
-
-Every lane scores within 1.2e-7 of the arm64 Ant Kernels and flags the same crops; the [x86 gate](../notes/moderator-x86-gate.md) has the evidence.
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | A 512x291 photo | 9.21ms |
+| iPhone 17 Pro | A 512x291 photo | 11.5ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 3MP photo | 211ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A 3MP photo | 244ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 512x291 photo | 248ms |
 
 ## Limitations
 

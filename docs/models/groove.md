@@ -19,7 +19,7 @@ Find the beats, bars, tempo, drum hits and sections of a song, on device. Use Gr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Groove` product to your target.
@@ -27,7 +27,7 @@ Then add the `Groove` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:groove")
 ```
 
@@ -161,16 +161,15 @@ Section starts against annotated section boundaries:
 
 ## Performance
 
-Times start from decoded audio, with the model already loaded. A 30s clip is one pass of the network.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| Device | 30s clip | 3-minute song |
-| --- | ---: | ---: |
-| iPhone 16 Pro, A18 Pro | 16ms | 0.10s |
-| Mac mini, M1 | 22ms | 0.14s |
-| Mac mini, M6 | 13ms | 0.08s |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 149ms | 0.96s |
-| Windows PC, Intel Core Ultra 7 256V | 136ms | 1.72s |
-| Linux PC, AMD Ryzen 7 255 | 48ms | 0.37s |
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | A 30s drum loop | 18.7ms |
+| iPhone 17 Pro | A 30s drum loop | 19.9ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 60s of music | 529ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 60s of music | 575ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 30s drum loop | 388ms |
 
 ## Limitations
 

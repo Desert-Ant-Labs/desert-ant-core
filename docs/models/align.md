@@ -24,7 +24,7 @@ Both stages fit in a 970KB download and refine a typical result in a few millise
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Align` product to your target.
@@ -32,7 +32,7 @@ Then add the `Align` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:align")
 ```
 
@@ -183,6 +183,18 @@ another aligner. The only figure here not measured against machine references.
 ## Languages
 
 English, Spanish, French, Italian, Portuguese, German, Japanese, Korean, and Chinese. Align passes a locale outside this set through unchanged.
+
+## Performance
+
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+
+| Device | Input | Time |
+| --- | --- | ---: |
+| iPhone 18 Pro | 60s of speech, 174 words | 52.6ms |
+| iPhone 17 Pro | 60s of speech, 174 words | 51.1ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech, 910 words | 5.07s |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech, 910 words | 5.52s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech, 174 words | 1.29s |
 
 ## Limitations
 

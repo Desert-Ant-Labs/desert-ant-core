@@ -14,7 +14,7 @@ On-device hate-speech triage in 35 languages.
 | **Status** | Beta |
 <!-- model:end -->
 
-Toxic flags hateful, abusive and threatening text on device, in 35 languages, so you can warn the writer or hold a message for review before it's posted. For hate speech, Toxic also names the type of protected characteristic the message targets, such as religion, gender or age. Toxic runs on iPhone, iPad, Mac, Apple TV, Vision Pro, Android, Linux, Windows, in the browser and in Node, and text stays on device. On an iPhone 16 Pro, Toxic scores a short message in 2.0ms.
+Toxic flags hateful, abusive and threatening text on device, in 35 languages, so you can warn the writer or hold a message for review before it's posted. For hate speech, Toxic also names the type of protected characteristic the message targets, such as religion, gender or age. Toxic runs on iPhone, iPad, Mac, Apple TV, Vision Pro, Android, Linux, Windows, in the browser and in Node, and text stays on device. On an iPhone 17 Pro, Toxic scores a short message in 2.52ms.
 
 <!-- model-install:start -->
 ## Install
@@ -22,7 +22,7 @@ Toxic flags hateful, abusive and threatening text on device, in 35 languages, so
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Toxic` product to your target.
@@ -30,7 +30,7 @@ Then add the `Toxic` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:toxic")
 ```
 
@@ -147,20 +147,15 @@ The eight sets are RTP-LX, TextDetox multilingual toxicity, Aya red-teaming, the
 
 ## Performance
 
-Toxic scores a short message in 2.0ms on an iPhone 16 Pro and in 17ms on a Galaxy S26. Each time is the median of 50 calls through SDK 4.3.0, one message of up to 80 words per call, and leaves out the time to load the model.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| Device | Runtime | Per text |
+| Device | Input | Time |
 | --- | --- | ---: |
-| MacBook Pro M5 Pro | Core ML | 1.6ms |
-| iPhone 16 Pro | Core ML | 2.0ms |
-| Mac mini M1 | Core ML | 2.7ms |
-| MacBook Pro 16 M1 Max | Core ML | 2.9ms |
-| Linux, x86-64 | LiteRT, CPU | 8.6ms |
-| Galaxy S26, Exynos 2600 | LiteRT, CPU | 17ms |
-| Windows, AMD Ryzen AI 300 | LiteRT, CPU | 20ms |
-| Windows, Intel Core Ultra 200V | LiteRT, CPU | 47ms |
-
-The LiteRT rows measure the previous export. On those devices, the SDK runs `ant/toxic.antk` instead.
+| iPhone 18 Pro | A nine-word message | 3.02ms |
+| iPhone 17 Pro | A nine-word message | 2.52ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 6.08ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 7.68ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A nine-word message | 7.83ms |
 
 ## Limitations
 

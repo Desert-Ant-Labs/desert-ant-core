@@ -12,7 +12,7 @@ On-device shape recognition for pen, touch and mouse input.
 | **Demo** | https://desertant.com/models/shapes/ |
 <!-- model:end -->
 
-Draw a rough circle and Shapes snaps it to a clean one. Boxes, diamonds, stars, hearts, clouds, arrows and connectors snap the same way, drawn in one stroke or several. Shapes works with a pen, a finger, a mouse or a trackpad. It recognizes a stroke in 0.92ms on an iPhone 16 Pro.
+Draw a rough circle and Shapes snaps it to a clean one. Boxes, diamonds, stars, hearts, clouds, arrows and connectors snap the same way, drawn in one stroke or several. Shapes works with a pen, a finger, a mouse or a trackpad. Shapes recognizes a stroke in 0.66ms on an iPhone 17 Pro.
 
 Shapes also recognizes six marks: a check, a cross, a plus, a bracket, a zigzag and a scribble. The app decides what each mark does: a check can tick off an item, and a cross can reject a step. Shapes returns each shape in canvas coordinates, as the points and sizes to draw it, such as the four corners of a box.
 
@@ -22,7 +22,7 @@ Shapes also recognizes six marks: a check, a cross, a plus, a bracket, a zigzag 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.1")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
 ```
 
 Then add the `Shapes` product to your target.
@@ -30,7 +30,7 @@ Then add the `Shapes` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.1"))
+implementation(platform("ai.desertant:bom:7.0.2"))
 implementation("ai.desertant:shapes")
 ```
 
@@ -186,25 +186,19 @@ Quick, Draw! is Google's set of doodles people drew in under 20 seconds in a bro
 
 DIDI is Google's set of flowcharts people drew by hand, copying a diagram shown on screen. We cut every clean box, oval, diamond and arrow out of its 7,330 test drawings, matching each drawing to the diagram it copied.
 
-The LiteRT reference build scores within 0.6 points of Core ML on both sets. Outside Apple platforms, the SDK runs `ant/shapes.antk` instead.
-
 No public set of drawings holds checks, crosses, pluses, brackets, scribbles, pentagons or hearts, so the table leaves those kinds out.
 
 ## Performance
 
-Shapes recognizes a stroke in 0.56ms on a MacBook Pro M5 Pro and in 1.4ms on Linux. Each time is the median of 100 calls through the SDK, after a warm-up, for one stroke of up to 96 points. The times leave out loading the model.
+Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
 
-| Device | Runtime | Per stroke |
+| Device | Input | Time |
 | --- | --- | ---: |
-| MacBook Pro, M5 Pro | Core ML | 0.56ms |
-| iPhone 16 Pro | Core ML | 0.92ms |
-| Linux, x86-64 | LiteRT, CPU | 1.4ms |
-| MacBook Pro 16, M1 Max | Core ML | 2.8ms |
-| Mac mini, M1 | Core ML | 3.0ms |
-| Windows, AMD Ryzen AI 300 | LiteRT, CPU | 3.4ms |
-| Windows, Intel Core Ultra 200V | LiteRT, CPU | 7.8ms |
-
-The LiteRT rows measure the previous export. On those devices, the SDK runs `ant/shapes.antk` instead.
+| iPhone 18 Pro | A hand-drawn square, 100 points | 0.80ms |
+| iPhone 17 Pro | A hand-drawn square, 100 points | 0.66ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A hand-drawn stroke | 9.12ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A hand-drawn stroke | 9.38ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A hand-drawn square, 100 points | 10.8ms |
 
 ## Limitations
 
