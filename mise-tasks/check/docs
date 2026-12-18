@@ -10,6 +10,9 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 # A model page is also its Hub card and its page on the website, so the rules
 # below hold for all three at once.
 
+# The Hub front matter and the org card render, before the pages that use them.
+node --test Tools/manifest-docs.test.mjs >/dev/null
+
 node --input-type=module <<'NODE'
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {

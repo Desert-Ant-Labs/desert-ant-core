@@ -23,6 +23,7 @@ on:
     branches: [main]
     paths:
       - docs/models/**
+      - docs/hub/**
       - LICENSES/**
       - manifest.json
       - Tools/manifest-docs.mjs
