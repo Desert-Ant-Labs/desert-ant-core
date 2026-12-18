@@ -49,6 +49,34 @@ for (let r = 0; r < reps; r++)
     if (!same) failed++;
     console.log(`threads ${t} rep ${r + 1}: ${par.warning ?? `started in ${started.toFixed(0)}ms`}, ${same ? "same bytes as one thread" : "FAILED"}`);
   }
+// Regression for iOS Safari Moderator stack overflow (K=48, KB=24 -> i8b_quantize_rows with small block size).
+{
+  const mN = 64, mK = 48, mKB = 24;
+  const mX = 64 << 20, mOUT = mX + mN * mK * 4 + 4096, mXS = mOUT + (mN + 8) * mK + 4096, mCTX = mXS + (mN + 8) * (mK / mKB) * 4 + 4096;
+  const mPages = Math.ceil((mCTX + 4096) / 65536);
+  const runSmall = (par, memory) => {
+    const f = new Float32Array(memory.buffer, mX, mN * mK);
+    let s = 54321;
+    for (let i = 0; i < f.length; i++) { s = (s * 1103515245 + 12345) >>> 0; f[i] = ((s >>> 8) / (1 << 24) - 0.5) * 4; }
+    new Uint8Array(memory.buffer, mOUT, mXS - mOUT).fill(0xaa);
+    new Int32Array(memory.buffer, mCTX, 7).set([mX, mN, mK, mKB, 4, mOUT, mXS]);
+    par.imports.run(OP_I8B_QUANT, mCTX, 0, mN, 1);
+    return new Uint8Array(memory.buffer.slice(mOUT, mCTX));
+  };
+  const sMem = new WebAssembly.Memory({ initial: mPages, maximum: mPages, shared: true });
+  const sInst = await WebAssembly.instantiate(kernel, { env: { memory: sMem } });
+  sInst.exports.__stack_pointer.value = (1 << 20) + (1536 << 10);
+  sInst.exports.ant_par_init();
+  const sWant = runSmall({ imports: { run: (op, ctx, a, b, align) => sInst.exports.ant_par_main(op, ctx, a, b, align, 1) } }, sMem);
+  const pMem = new WebAssembly.Memory({ initial: mPages, maximum: mPages, shared: true });
+  const par = antparHost(4);
+  await par.start(pMem, kernel, spawn, { timeout: 20000 });
+  const pGot = par.warning ? null : runSmall(par, pMem);
+  const ok = pGot != null && pGot.length === sWant.length && pGot.every((v, i) => v === sWant[i]);
+  par.stop();
+  if (!ok) failed++;
+  console.log(`moderator K=48 KB=24 (4 threads): ${par.warning ?? (ok ? "same bytes as one thread" : "FAILED")}`);
+}
 // A thread that fails to start (its worker reports an error, or never answers) falls back to one thread, with a warning,
 // and every worker the start made is stopped: the core then runs every kernel itself (imports.threads() is 1).
 for (const [what, answer] of [["fails", (post) => post({ error: "test: refused" })], ["never answers", () => {}]]) {
