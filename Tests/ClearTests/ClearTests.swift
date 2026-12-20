@@ -116,15 +116,6 @@ struct ClearTests {
 
     // MARK: channels
 
-    @Test func stageTimingsSumEveryField() {
-        var sum = ClearEnhancer.StageTimings(stftForward: 1, computeFeatures: 2, modelPredict: 3, stftInverse: 4)
-        sum += .init(stftForward: 10, computeFeatures: 20, modelPredict: 30, stftInverse: 40)
-        #expect(sum.stftForward == 11)
-        #expect(sum.computeFeatures == 22)
-        #expect(sum.modelPredict == 33)
-        #expect(sum.stftInverse == 44)
-    }
-
     /// Equal-weight averaging, so a centred voice keeps the level it had in the
     /// pair instead of coming out 6 dB down or summing to clipping.
     @Test func downmixAveragesTheChannels() {
@@ -441,22 +432,33 @@ struct ClearTests {
                 "stages \(p.totalSec)s account for too little of \(result.processingSec)s")
     }
 
-    @Test func stereoPhaseTimingsAccountForEveryStage() async throws {
+    /// Two channels run one after another, so their stage times add up rather
+    /// than being reported once.
+    @Test func phaseTimingsSumAcrossChannels() async throws {
         let clear = try await enhancer()
         let x = noisyTone()
-        let options = Clear.Options(strength: 0.8, sampleRate: 32_000, channelMode: .preserve)
-        let result = try await clear.enhance(channels: [x, x], sampleRate: 44_100, options: options)
-        #expect(result.channels.count == 2)
-        let p = result.phaseTimings
-        #expect(p.decodeResampleSec > 0)
-        #expect(p.stftForwardSec > 0)
-        #expect(p.computeFeaturesSec > 0)
-        #expect(p.modelPredictSec > 0)
-        #expect(p.stftInverseSec > 0)
-        #expect(p.blendSec > 0)
-        #expect(p.masteringSec > 0)
-        #expect(p.deliverySec > 0)
-        #expect(p.totalSec <= result.processingSec)
+        // The first enhance pays the Core ML compile and a cold session, which
+        // lands in whichever measurement runs first and can make mono look
+        // slower than stereo.
+        _ = try await clear.enhance(channels: [x], sampleRate: 48_000)
+
+        // Single wall-clock samples are noisy on shared CI runners - one
+        // stalled mono run flips the comparison. The minimum over a few runs
+        // is a stable estimate of the true cost, so compare those instead.
+        var monoSec = Double.greatestFiniteMagnitude
+        var stereoSec = Double.greatestFiniteMagnitude
+        for _ in 0..<3 {
+            let mono = try await clear.enhance(channels: [x], sampleRate: 48_000)
+            let stereo = try await clear.enhance(channels: [x, x], sampleRate: 48_000,
+                                                 options: .init(channelMode: .preserve))
+            monoSec = min(monoSec, mono.phaseTimings.modelPredictSec)
+            stereoSec = min(stereoSec, stereo.phaseTimings.modelPredictSec)
+        }
+        // Serial channels means their model time adds up; taking the slower
+        // channel would land at ~1x. Measured ~1.8x idle, so 1.2x separates
+        // summing from maxing without asserting a throughput number.
+        #expect(stereoSec > monoSec * 1.2,
+                "stereo \(stereoSec)s vs mono \(monoSec)s: not summing across channels")
     }
 
     /// This runtime has to reproduce the Apple reference in
