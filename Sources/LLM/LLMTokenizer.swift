@@ -123,6 +123,7 @@ public struct LLMTokenizer: Sendable {
 
     private let mode: Mode
     private let normalizerSteps: [NormalizerStep]
+    private let ignoreMerges: Bool
     private let idToToken: [String]
     private let tokenToID: [String: Int]
     private let ranks: [UInt64: (rank: Int32, id: Int32)]
@@ -232,6 +233,7 @@ public struct LLMTokenizer: Sendable {
 
         self.mode = detectedMode
         self.normalizerSteps = normalizerSteps
+        self.ignoreMerges = (model["ignore_merges"] as? Bool) ?? false
         self.idToToken = idToToken
         self.tokenToID = tokenToID
         self.ranks = ranks
@@ -368,6 +370,17 @@ public struct LLMTokenizer: Sendable {
         case .byteLevel(let steps):
             let pieces = Self.applyByteLevelSteps(steps, to: slice, leading: leading)
             for piece in pieces {
+                if ignoreMerges {
+                    var mapped = String.UnicodeScalarView()
+                    mapped.reserveCapacity(piece.utf8.count)
+                    for b in piece.utf8 {
+                        mapped.append(Self.gpt2ByteToScalar[Int(b)])
+                    }
+                    if let direct = tokenToID[String(mapped)], !specialIDs.contains(direct) {
+                        out.append(direct)
+                        continue
+                    }
+                }
                 var ids: [Int32] = []
                 ids.reserveCapacity(piece.utf8.count)
                 for b in piece.utf8 {
@@ -385,6 +398,10 @@ public struct LLMTokenizer: Sendable {
             for sc in slice {
                 if sc == " " { normalized.append("\u{2581}") }
                 else { normalized.unicodeScalars.append(sc) }
+            }
+            if ignoreMerges, let direct = tokenToID[normalized], !specialIDs.contains(direct) {
+                out.append(direct)
+                return
             }
             var ids: [Int32] = []
             ids.reserveCapacity(normalized.unicodeScalars.count)
