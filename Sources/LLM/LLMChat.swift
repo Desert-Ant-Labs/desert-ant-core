@@ -39,6 +39,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
     case mistral
     case phi4
     case harmony
+    case museGlimmer
     case plain
 
     public static func defaultFormat(for family: AntLLMFamily) -> LLMChatFormat {
@@ -46,6 +47,9 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .gemma4: return .gemma4
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemma: return .gemma4
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer: return .museGlimmer
         #endif
         case .qwen35: return .chatML
         case .hybrid: return .qwen4
@@ -58,6 +62,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
 
     public static func defaultFormat(forFamilyID familyID: UInt32) -> LLMChatFormat {
         if familyID == diffusionGemmaFamilyID { return .gemma4 }
+        if familyID == museGlimmerFamilyID { return .museGlimmer }
         if let family = AntLLMFamily(rawValue: familyID) {
             return defaultFormat(for: family)
         }
@@ -69,6 +74,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .gemma4: return "<bos>"
         case .mistral: return "<s>"
         case .harmony: return "<|startoftext|>"
+        case .museGlimmer: return "<|begin_of_text|>"
         case .chatML, .qwen4, .inkling, .phi4, .plain: return nil
         }
     }
@@ -81,6 +87,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .mistral: return "</s>"
         case .phi4: return "<|end|>"
         case .harmony: return "<|return|>"
+        case .museGlimmer: return "<|eot|>"
         case .plain: return nil
         }
     }
@@ -94,6 +101,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .mistral: return ["</s>"]
         case .phi4: return ["<|end|>", "<|endoftext|>"]
         case .harmony: return ["<|return|>"]
+        case .museGlimmer: return ["<|eot|>", "<|end_of_text|>"]
         case .plain: return []
         }
     }
@@ -234,6 +242,47 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             if addGenerationPrompt { out += "<|start|>assistant" }
             return out
 
+        case .museGlimmer:
+            let strength = (thinking == false) ? 8 : 32
+            var sysParts: [String] = [
+                "You are an open source large language model trained by Meta Superintelligence Labs",
+                "Knowledge cutoff: 2026-02-28.",
+            ]
+            var instructions = ""
+            var loopMessages = messages
+            if let first = messages.first, first.role == .system {
+                if !first.content.isEmpty {
+                    instructions = first.content
+                    sysParts.append(first.content)
+                }
+                loopMessages = Array(messages.dropFirst())
+            }
+            if !instructions.lowercased().contains("reasoning strength:") {
+                sysParts.append("Reasoning strength: \(strength).")
+            }
+            sysParts.append("""
+            Use the appropriate recipient for each message:
+
+            - "self": private reasoning and tool planning.
+            - "commentary": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.
+            - "user": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.
+
+            # Valid recipients: "self", "commentary", "user".
+            """)
+            var out = "<|begin_of_text|><|start|>system<|message|>\(sysParts.joined(separator: "\n\n"))<|eot|>"
+            for m in loopMessages {
+                switch m.role {
+                case .system:
+                    out += "<|start|>system<|message|>\(m.content)<|eot|>"
+                case .user:
+                    out += "<|start|>user<|message|>\(m.content)<|eot|>"
+                case .assistant:
+                    out += "<|start|>assistant to=user<|message|>\(m.content)<|eot|>"
+                }
+            }
+            if addGenerationPrompt { out += "<|start|>assistant" }
+            return out
+
         case .plain:
             return messages.map(\.content).joined(separator: "\n")
         }
@@ -275,6 +324,8 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             return "<|end|><|user|>\(user)<|end|><|assistant|>"
         case .harmony:
             return "<|end|><|start|>user<|message|>\(user)<|end|><|start|>assistant"
+        case .museGlimmer:
+            return "<|eot|><|start|>user<|message|>\(user)<|eot|><|start|>assistant"
         case .plain:
             return "\n\(user)"
         }
@@ -330,6 +381,8 @@ public struct LLMChatTemplate: Sendable {
         var effectiveEffort = reasoningEffort
         if effectiveEffort == nil, format == .inkling, let thinking {
             effectiveEffort = thinking ? "high" : "none"
+        } else if effectiveEffort == nil, format == .museGlimmer {
+            effectiveEffort = (thinking == false) ? "low" : "medium"
         }
         return try jinja.renderChat(
             messages: jinjaMessages,
@@ -391,7 +444,7 @@ public struct LLMChatTemplate: Sendable {
         case .mistral: return cachedMistral
         case .harmony: return cachedHarmony
         case .inkling: return cachedInkling
-        case .phi4, .plain: return nil
+        case .phi4, .museGlimmer, .plain: return nil
         }
     }
 }
@@ -409,13 +462,16 @@ public struct LLMThinkingOutput: Sendable, Equatable {
 
 /// Splits reasoning blocks from model output across Qwen (`<think>...</think>`),
 /// Gemma 4 / DiffusionGemma (`<|channel>thought...<channel|>`),
-/// Inkling (`<|content_thinking|>...<|end_message|>`), and
+/// Inkling (`<|content_thinking|>...<|end_message|>`),
+/// Muse Glimmer (`to=self<|message|>...<|eom|>`), and
 /// Harmony / GPT-OSS (`<|channel|>analysis<|message|>...<|end|>`).
 public enum LLMThinkingParser {
     private static let tagPairs: [(open: String, close: String)] = [
         ("<|channel>thought", "<channel|>"),
         ("<|start|>assistant<|channel|>analysis<|message|>", "<|end|>"),
         ("<|channel|>analysis<|message|>", "<|end|>"),
+        ("<|start|>assistant to=self<|message|>", "<|eom|>"),
+        (" to=self<|message|>", "<|eom|>"),
         ("<|message_model|><|content_thinking|>", "<|end_message|>"),
         ("<|content_thinking|>", "<|end_message|>"),
         ("<think>", "</think>"),
@@ -429,6 +485,29 @@ public enum LLMThinkingParser {
         "<|content_text|>",
         "<|end_message|>",
         "<|content_model_end_sampling|>",
+    ]
+
+    private static let museGlimmerMarkers: [String] = [
+        "<|start|>assistant to=self<|message|>",
+        " to=self<|message|>",
+        "<|start|>assistant to=commentary<|message|>",
+        " to=commentary<|message|>",
+        "<|start|>assistant to=user<|message|>",
+        " to=user<|message|>",
+    ]
+
+    private static let museGlimmerSeparators: [String] = [
+        "<|eom|><|start|>assistant to=user<|message|>",
+        "<|eom|><|start|>assistant to=commentary<|message|>",
+    ]
+
+    private static let museGlimmerFramingTokens: [String] = [
+        "<|start|>assistant to=user<|message|>",
+        " to=user<|message|>",
+        "<|start|>assistant to=commentary<|message|>",
+        " to=commentary<|message|>",
+        "<|eot|>",
+        "<|eom|>",
     ]
 
     public static func split(_ text: String) -> LLMThinkingOutput {
@@ -475,9 +554,24 @@ public enum LLMThinkingParser {
                     thoughts.append(rawThought)
                 }
                 let tail = afterOpen[closeRange.upperBound...]
-                remaining = String(tail.drop(while: { $0 == "\n" || $0 == "\r" }))
+                remaining = answerParts.isEmpty
+                    ? String(tail.drop(while: { $0 == "\n" || $0 == "\r" }))
+                    : String(tail)
             } else {
-                let rawThought = String(afterOpen).trimmingCharacters(in: .whitespacesAndNewlines)
+                var rawThought = String(afterOpen).trimmingCharacters(in: .whitespacesAndNewlines)
+                if found.close == "<|eom|>" {
+                    while true {
+                        if rawThought.hasSuffix("<|eot|>") {
+                            rawThought = String(rawThought.dropLast("<|eot|>".count))
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                        } else if rawThought.hasSuffix("<|eom|>") {
+                            rawThought = String(rawThought.dropLast("<|eom|>".count))
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                        } else {
+                            break
+                        }
+                    }
+                }
                 if !rawThought.isEmpty {
                     thoughts.append(rawThought)
                 }
@@ -485,8 +579,17 @@ public enum LLMThinkingParser {
             }
         }
 
+        let hasMuseGlimmerFraming = museGlimmerMarkers.contains { text.contains($0) }
         let joinedThought = thoughts.isEmpty ? nil : thoughts.joined(separator: "\n\n")
         var joinedAnswer = answerParts.joined()
+        if hasMuseGlimmerFraming {
+            for sep in museGlimmerSeparators where joinedAnswer.contains(sep) {
+                joinedAnswer = joinedAnswer.replacingOccurrences(of: sep, with: "\n\n")
+            }
+            for token in museGlimmerFramingTokens where joinedAnswer.contains(token) {
+                joinedAnswer = joinedAnswer.replacingOccurrences(of: token, with: "")
+            }
+        }
         for token in framingTokens where joinedAnswer.contains(token) {
             joinedAnswer = joinedAnswer.replacingOccurrences(of: token, with: "")
         }
@@ -497,45 +600,84 @@ public enum LLMThinkingParser {
 /// Turns a chat reply's tokens into the text `respond` and `stream` hand back, one token at a time.
 ///
 /// Inkling marks its channels with special tokens: `<|content_thinking|>` reasoning `<|end_message|>`, then
-/// `<|message_model|><|content_text|>` answer `<|end_message|>`. It reasons even at effort 0, so decoding without
-/// special tokens glues the reasoning to the front of the answer. For Inkling with thinking off the caller gets the
+/// `<|message_model|><|content_text|>` answer `<|end_message|>`. Muse Glimmer marks its recipients with special
+/// tokens: `to=self<|message|>` reasoning `<|eom|>`, `to=commentary<|message|>` updates `<|eom|>`, and
+/// `to=user<|message|>` answer `<|eot|>`, separated by `<|start|>`. Both reason even at low effort, so decoding
+/// without special tokens glues headers and reasoning to the answer. With thinking off the caller gets the visible
 /// answer only, and the reasoning is kept for `LLMSession.lastThought`. With thinking on, the reasoning stays inline
-/// as `<|content_thinking|>...<|end_message|>`, which `LLMThinkingParser.split` separates, as for the other families.
-/// Any other format decodes as it always has.
+/// in delimited blocks that `LLMThinkingParser.split` separates, while `answer` holds the visible reply for
+/// conversation history. Any other format decodes as it always has.
 struct LLMReplyDecoder {
     static let thinkingOpen = "<|content_thinking|>"
     static let thinkingClose = "<|end_message|>"
+    static let museGlimmerThoughtOpen = "<|start|>assistant to=self<|message|>"
+    static let museGlimmerThoughtClose = "<|eom|>"
 
-    private let channels: (thinking: Int, end: Int, model: Int, text: Int)?
+    private enum Mode {
+        case plain
+        case inkling(thinking: Int, end: Int, model: Int, text: Int)
+        case museGlimmer(start: Int, message: Int, eom: Int, eot: Int)
+    }
+
+    private enum MuseGlimmerChannel {
+        case `self`
+        case commentary
+        case user
+        case suppressed
+    }
+
+    private enum MuseGlimmerState {
+        case header
+        case body(MuseGlimmerChannel)
+        case between
+    }
+
+    private let tokenizer: LLMTokenizer
+    private let mode: Mode
     private let inlineThought: Bool
     private var answerDecoder: LLMTokenizer.StreamDecoder
     private var thoughtDecoder: LLMTokenizer.StreamDecoder
+    private var mgHeaderDecoder: LLMTokenizer.StreamDecoder
     private var inThought = false
     private var thoughts: [String] = []
     private var currentThought = ""
+    private var mgState: MuseGlimmerState = .header
+    private var mgHeaderBuffer = ""
+    private var mgInFramedHeader = false
+    private var mgHasVisibleOutput = false
+    private var mgNeedsVisibleSeparator = false
     /// Everything `push` and `finish` returned so far.
     private(set) var text = ""
-    /// What a conversation's history keeps: Inkling's answer channel alone, or the whole text for other formats.
+    /// What a conversation's history keeps: the visible answer channel alone for channel-routed formats, or the whole
+    /// text for other formats.
     private(set) var answer = ""
 
     init(tokenizer: LLMTokenizer, format: LLMChatFormat, thinking: Bool?) {
+        self.tokenizer = tokenizer
         if format == .inkling,
            let thinking = tokenizer.tokenID(for: Self.thinkingOpen),
            let end = tokenizer.tokenID(for: Self.thinkingClose),
            let model = tokenizer.tokenID(for: "<|message_model|>"),
            let text = tokenizer.tokenID(for: "<|content_text|>") {
-            channels = (thinking, end, model, text)
+            mode = .inkling(thinking: thinking, end: end, model: model, text: text)
+        } else if format == .museGlimmer,
+                  let start = tokenizer.tokenID(for: "<|start|>"),
+                  let message = tokenizer.tokenID(for: "<|message|>"),
+                  let eom = tokenizer.tokenID(for: "<|eom|>"),
+                  let eot = tokenizer.tokenID(for: "<|eot|>") {
+            mode = .museGlimmer(start: start, message: message, eom: eom, eot: eot)
         } else {
-            channels = nil
+            mode = .plain
         }
         inlineThought = thinking != false
         answerDecoder = tokenizer.makeStreamDecoder()
         thoughtDecoder = tokenizer.makeStreamDecoder()
+        mgHeaderDecoder = tokenizer.makeStreamDecoder()
     }
 
     /// The reasoning so far, blocks joined by a blank line, or `nil` when there is none.
     var thought: String? {
-        guard channels != nil else { return LLMThinkingParser.split(text).thought }
+        if case .plain = mode { return LLMThinkingParser.split(text).thought }
         let blocks = (thoughts + (inThought ? [currentThought] : []))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -552,50 +694,287 @@ struct LLMReplyDecoder {
     /// Any text the decoder still holds once the reply has ended.
     mutating func finish() -> String {
         var piece = ""
-        if inThought {
-            let tail = thoughtDecoder.flush()
-            currentThought += tail
-            if inlineThought { piece = tail }
-        } else {
-            piece = answerDecoder.flush()
-            answer += piece
+        switch mode {
+        case .plain, .inkling:
+            if inThought {
+                let tail = thoughtDecoder.flush()
+                currentThought += tail
+                if inlineThought { piece = tail }
+            } else {
+                piece = answerDecoder.flush()
+                answer += piece
+            }
+        case .museGlimmer:
+            switch mgState {
+            case .body(.self):
+                let tail = thoughtDecoder.flush()
+                currentThought += tail
+                if inlineThought { piece = tail }
+            case .body(.commentary), .body(.user):
+                piece = emitMuseGlimmerVisible(answerDecoder.flush())
+            case .body(.suppressed):
+                piece = ""
+            case .header:
+                mgHeaderBuffer += mgHeaderDecoder.flush()
+                if !mgInFramedHeader && !Self.isPartialRecipientPrefix(mgHeaderBuffer) {
+                    piece = emitMuseGlimmerVisible(mgHeaderBuffer)
+                }
+                mgHeaderBuffer = ""
+            case .between:
+                piece = ""
+            }
         }
         text += piece
         return piece
     }
 
     private mutating func route(_ id: Int) -> String {
-        guard let ch = channels else {
+        switch mode {
+        case .plain:
             let piece = answerDecoder.push(id)
             answer += piece
             return piece
-        }
-        switch id {
-        case ch.thinking:
-            guard !inThought else { return "" }
-            let tail = answerDecoder.flush()
-            answer += tail
-            inThought = true
-            return tail + (inlineThought ? Self.thinkingOpen : "")
-        case ch.end:
-            guard inThought else { return "" }
-            let tail = thoughtDecoder.flush()
-            thoughts.append(currentThought + tail)
-            currentThought = ""
-            inThought = false
-            return inlineThought ? tail + Self.thinkingClose : ""
-        case ch.model, ch.text:
-            return ""
-        default:
-            if inThought {
-                let piece = thoughtDecoder.push(id)
-                currentThought += piece
-                return inlineThought ? piece : ""
+
+        case .inkling(let thinking, let end, let model, let textToken):
+            switch id {
+            case thinking:
+                guard !inThought else { return "" }
+                let tail = answerDecoder.flush()
+                answer += tail
+                inThought = true
+                return tail + (inlineThought ? Self.thinkingOpen : "")
+            case end:
+                guard inThought else { return "" }
+                let tail = thoughtDecoder.flush()
+                thoughts.append(currentThought + tail)
+                currentThought = ""
+                inThought = false
+                return inlineThought ? tail + Self.thinkingClose : ""
+            case model, textToken:
+                return ""
+            default:
+                if inThought {
+                    let piece = thoughtDecoder.push(id)
+                    currentThought += piece
+                    return inlineThought ? piece : ""
+                }
+                let piece = answerDecoder.push(id)
+                answer += piece
+                return piece
             }
-            let piece = answerDecoder.push(id)
-            answer += piece
-            return piece
+
+        case .museGlimmer(let start, let message, let eom, let eot):
+            return routeMuseGlimmer(id, start: start, message: message, eom: eom, eot: eot)
         }
+    }
+
+    private mutating func emitMuseGlimmerVisible(_ piece: String) -> String {
+        guard !piece.isEmpty else { return "" }
+        let out: String
+        if mgNeedsVisibleSeparator {
+            out = "\n\n" + piece
+            mgNeedsVisibleSeparator = false
+        } else {
+            out = piece
+        }
+        mgHasVisibleOutput = true
+        answer += out
+        return out
+    }
+
+    private mutating func resetMuseGlimmerHeader() {
+        mgHeaderBuffer = ""
+        mgHeaderDecoder = tokenizer.makeStreamDecoder()
+    }
+
+    private mutating func routeMuseGlimmer(_ id: Int, start: Int, message: Int, eom: Int, eot: Int) -> String {
+        if id == start {
+            switch mgState {
+            case .body(.self):
+                let tail = thoughtDecoder.flush()
+                thoughts.append(currentThought + tail)
+                currentThought = ""
+                inThought = false
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return inlineThought ? tail + Self.museGlimmerThoughtClose : ""
+            case .body(.commentary), .body(.user):
+                let tail = emitMuseGlimmerVisible(answerDecoder.flush())
+                if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return tail
+            case .body(.suppressed):
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return ""
+            case .header:
+                mgHeaderBuffer += mgHeaderDecoder.flush()
+                let tail: String
+                if !mgInFramedHeader && !Self.isPartialRecipientPrefix(mgHeaderBuffer) {
+                    tail = emitMuseGlimmerVisible(mgHeaderBuffer)
+                    if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                } else {
+                    tail = ""
+                }
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return tail
+            case .between:
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return ""
+            }
+        }
+
+        if id == message {
+            guard case .header = mgState else { return "" }
+            mgHeaderBuffer += mgHeaderDecoder.flush()
+            let channel = Self.parseMuseGlimmerChannel(mgHeaderBuffer)
+            resetMuseGlimmerHeader()
+            mgInFramedHeader = false
+            mgState = .body(channel)
+            if channel == .self {
+                inThought = true
+                return inlineThought ? Self.museGlimmerThoughtOpen : ""
+            }
+            inThought = false
+            return ""
+        }
+
+        if id == eom || id == eot {
+            switch mgState {
+            case .body(.self):
+                let tail = thoughtDecoder.flush()
+                thoughts.append(currentThought + tail)
+                currentThought = ""
+                inThought = false
+                mgState = .between
+                if id == eom {
+                    return inlineThought ? tail + Self.museGlimmerThoughtClose : ""
+                }
+                return inlineThought ? tail : ""
+            case .body(.commentary), .body(.user):
+                let tail = emitMuseGlimmerVisible(answerDecoder.flush())
+                if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                mgState = .between
+                return tail
+            case .body(.suppressed):
+                mgState = .between
+                return ""
+            case .header:
+                mgHeaderBuffer += mgHeaderDecoder.flush()
+                let tail: String
+                if !mgInFramedHeader && !Self.isPartialRecipientPrefix(mgHeaderBuffer) {
+                    tail = emitMuseGlimmerVisible(mgHeaderBuffer)
+                    if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                } else {
+                    tail = ""
+                }
+                resetMuseGlimmerHeader()
+                mgInFramedHeader = false
+                mgState = .between
+                return tail
+            case .between:
+                return ""
+            }
+        }
+
+        switch mgState {
+        case .header:
+            mgHeaderBuffer += mgHeaderDecoder.push(id)
+            if !mgInFramedHeader && !Self.canBeInitialHeaderPrefix(mgHeaderBuffer) {
+                let flushed = mgHeaderBuffer
+                mgHeaderBuffer = ""
+                answerDecoder = mgHeaderDecoder
+                mgHeaderDecoder = tokenizer.makeStreamDecoder()
+                mgState = .body(.user)
+                return emitMuseGlimmerVisible(flushed)
+            }
+            return ""
+        case .between:
+            mgState = .header
+            mgInFramedHeader = true
+            resetMuseGlimmerHeader()
+            mgHeaderBuffer = mgHeaderDecoder.push(id)
+            return ""
+        case .body(.self):
+            let piece = thoughtDecoder.push(id)
+            currentThought += piece
+            return inlineThought ? piece : ""
+        case .body(.commentary), .body(.user):
+            return emitMuseGlimmerVisible(answerDecoder.push(id))
+        case .body(.suppressed):
+            return ""
+        }
+    }
+
+    private static func parseMuseGlimmerChannel(_ header: String) -> MuseGlimmerChannel {
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rest: Substring
+        if trimmed.hasPrefix("assistant") {
+            let afterAssistant = trimmed.dropFirst("assistant".count)
+            guard let first = afterAssistant.first, first.isWhitespace else { return .suppressed }
+            rest = afterAssistant.drop { $0.isWhitespace }
+        } else {
+            rest = Substring(trimmed)
+        }
+        guard rest.hasPrefix("to=") else { return .suppressed }
+        let recipient = rest.dropFirst("to=".count)
+        switch recipient {
+        case "self": return .self
+        case "commentary": return .commentary
+        case "user": return .user
+        default: return .suppressed
+        }
+    }
+
+    /// True while an unframed initial buffer could still be a recipient header (`to=<recipient>` or
+    /// `assistant to=<recipient>`) waiting for `<|message|>`. Non-header text (like `"Hello."`, `"assistant here"`, or
+    /// `"redirect_to=/home"`) fails immediately so unframed replies stream without buffering until `finish()`.
+    private static func canBeInitialHeaderPrefix(_ raw: String) -> Bool {
+        let leadingTrimmed = raw.drop { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
+        if leadingTrimmed.isEmpty { return true }
+        if leadingTrimmed.contains("\n") || leadingTrimmed.contains("\r") || leadingTrimmed.count > 64 {
+            return false
+        }
+        let normalized: String
+        if leadingTrimmed.hasPrefix("assistant") {
+            let after = leadingTrimmed.dropFirst("assistant".count)
+            if after.isEmpty {
+                normalized = "assistant"
+            } else if after.first == " " || after.first == "\t" {
+                normalized = "assistant " + after.drop { $0 == " " || $0 == "\t" }
+            } else {
+                return false
+            }
+        } else {
+            normalized = String(leadingTrimmed)
+        }
+        if "to=".hasPrefix(normalized) || "assistant to=".hasPrefix(normalized) {
+            return true
+        }
+        return normalized.hasPrefix("to=") || normalized.hasPrefix("assistant to=")
+    }
+
+    /// True only for an unambiguous partial recipient prefix (`to=...` or `assistant to=...`) cut before `<|message|>`.
+    private static func isPartialRecipientPrefix(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.hasPrefix("to=") { return true }
+        if trimmed.hasPrefix("assistant") {
+            let after = trimmed.dropFirst("assistant".count)
+            if after.first?.isWhitespace == true {
+                let rest = after.drop { $0.isWhitespace }
+                if rest.hasPrefix("to=") { return true }
+            }
+        }
+        return false
     }
 }
 #endif

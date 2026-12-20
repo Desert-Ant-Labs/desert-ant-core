@@ -148,7 +148,7 @@ import Testing
     }
 
     @Test func catalogContainsCuratedPresets() throws {
-        #expect(LLMDescriptor.curated.count == 8)
+        #expect(LLMDescriptor.curated.count == 9)
         #expect(LLMDescriptor.gemma4E2B.family == .gemma4)
         #expect(LLMDescriptor.gemma4E4B.family == .gemma4)
         #expect(LLMDescriptor.ministral3_3B.family == .dense)
@@ -157,12 +157,14 @@ import Testing
         #expect(LLMDescriptor.qwen4_35B_A3B.family == .hybrid)
         #expect(LLMDescriptor.inkling2Mini.family == .inkling)
         #expect(LLMDescriptor.diffusionGemma26B.family == .diffusionGemma)
+        #expect(LLMDescriptor.museGlimmer15.family == .museGlimmer)
         // A preset without an edition is the Silver one, and `.<model>Silver` names it too.
         #expect(LLMDescriptor.gemma4E2B == .gemma4E2BSilver)
         #expect(LLMDescriptor.gemma4E4B == .gemma4E4BSilver)
         #expect(LLMDescriptor.ministral3_3B == .ministral3_3BSilver)
         #expect(LLMDescriptor.qwen35_4B == .qwen35_4BSilver)
         #expect(LLMDescriptor.qwen35_9B == .qwen35_9BSilver)
+        #expect(LLMDescriptor.museGlimmer15 == .museGlimmer15Silver)
         #expect(LLMDescriptor.qwen4_35B_A3B == .qwen4_35B_A3BSilver)
         #expect(LLMDescriptor.inkling2Mini == .inkling2MiniSilver)
         #expect(LLMDescriptor.diffusionGemma26B == .diffusionGemma26BSilver)
@@ -210,30 +212,36 @@ import Testing
         }
     }
 
-    /// A 16GB M1 reports a Metal working set of 12,713,115,648 bytes (11.84GiB). DiffusionGemma 26B NL4 (14.2GB) opened
-    /// there and its first generate ran out of GPU memory; DiffusionGemma Silver (10.59GiB) and Inkling 2 Mini Silver
-    /// (9.94GiB) ran.
+    /// A 16GB M1 reports a Metal working set of 12,713,115,648 bytes (11.84GiB). DiffusionGemma 26B NL4 (14.2GB) and
+    /// Inkling 2 Mini Silver v0.2.3 (12.37GB plus 822MB minimum caches and 512MiB headroom) exceed it and fall back to
+    /// CPU under `.auto`, while DiffusionGemma Silver (11.37GB) runs on Metal there and Inkling Silver runs on Metal on
+    /// a 24GB Mac.
     @Test func metalRefusesAFileLargerThanItsWorkingSetAndAutoUsesTheCPU() {
         let gib: UInt64 = 1 << 30
         let m1 = LLMDeviceCapabilities(totalMemoryBytes: 16 * gib, availableMemoryBytes: 12 * gib, freeDiskBytes: 200 * gib,
                                        hasMetal: true, gpuMemoryBytes: 12_713_115_648, isConstrainedMobileOS: false)
+        let mac24GB = LLMDeviceCapabilities(totalMemoryBytes: 24 * gib, availableMemoryBytes: 18 * gib, freeDiskBytes: 200 * gib,
+                                            hasMetal: true, gpuMemoryBytes: 18 * gib, isConstrainedMobileOS: false)
         func model(_ id: String, _ bytes: UInt64, family: AntLLMFamily = .gemma4, diffusion: Bool = false) -> LLMDescriptor {
             LLMDescriptor(id: id, family: family, upstreamLicense: "Apache-2.0", approximateBytes: bytes,
                           estimatedMemoryBytes: bytes / 2, isDiffusion: diffusion)
         }
-        let dgNL4 = model("dg-nl4", 14_225_604_608, diffusion: true)
+        let dgNL4 = model("dg-nl4", LLMDescriptor.diffusionGemma26BStandard.approximateBytes, diffusion: true)
         #expect(dgNL4.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .cpu))
         let refused = dgNL4.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true)
         #expect(refused.reason?.contains("Metal working set") == true, "\(refused)")
         #expect(!dgNL4.checkCompatibility(on: m1, preferredBackend: .gpu, alreadyDownloaded: true).isSupported)
-        for fits in [model("dg-silver", 11_370_856_448, diffusion: true),
-                     model("inkling-silver", 10_674_192_384, family: .inkling)] {
-            #expect(fits.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .metal), "\(fits.id)")
-            #expect(fits.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true) == .supported(backend: .metal))
-        }
+        let dgSilver = LLMDescriptor.diffusionGemma26BSilver
+        #expect(dgSilver.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .metal))
+        #expect(dgSilver.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true) == .supported(backend: .metal))
+        let inklingSilver = LLMDescriptor.inkling2MiniSilver
+        #expect(inklingSilver.checkCompatibility(on: m1, alreadyDownloaded: true) == .supported(backend: .cpu))
+        #expect(!inklingSilver.checkCompatibility(on: m1, preferredBackend: .metal, alreadyDownloaded: true).isSupported)
+        #expect(inklingSilver.checkCompatibility(on: mac24GB, alreadyDownloaded: true) == .supported(backend: .metal))
+        #expect(inklingSilver.checkCompatibility(on: mac24GB, preferredBackend: .metal, alreadyDownloaded: true) == .supported(backend: .metal))
         // LLM.load(path:) applies the same rule to the file's size.
-        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: 14_225_604_608, workingSet: 12_713_115_648) != nil)
-        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: 11_370_856_448, workingSet: 12_713_115_648) == nil)
+        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: dgNL4.approximateBytes, workingSet: 12_713_115_648) != nil)
+        #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: dgSilver.approximateBytes, workingSet: 12_713_115_648) == nil)
         // Gemma 4 keeps its per-layer embeddings on the CPU side when they don't fit: an 8GB Mac's working set (about
         // 5.3GiB) runs E4B Standard (5.75GB file, 2.57GiB in GPU buffers) on Metal.
         let mac8GB = LLMDeviceCapabilities(totalMemoryBytes: 8 * gib, availableMemoryBytes: 6 * gib, freeDiskBytes: 200 * gib,
@@ -251,8 +259,8 @@ import Testing
     /// Qwen4 35B-A3B Silver ships only if it passes.
     @Test func everyPresetPinsTheseFiles() {
         let golden: [(id: String, revision: String, file: String, sha256: String, bytes: UInt64)] = [
-            ("gemma4-e2b-nl4", "v0.2.1", "ant/gemma4-e2b-nl4.antk",
-             "fb2f17fda55eeefedb05c03ef93df689d876030d16e023c0db41d1b18412e1b2", 3_882_287_104),
+            ("gemma4-e2b-nl4", "v0.2.2", "ant/gemma4-e2b-nl4.antk",
+             "cea52028faef50c7506ac5dfc7dd728ec665d411a2aa5d1e410cbdb234d02593", 3_896_049_696),
             ("gemma4-e4b-nl4", "v0.2.1", "ant/gemma4-e4b-nl4.antk",
              "bb42ae3e63bcfb66d0796d9bb06e6762415c70ebd389f39ebd17e5a4d6dac3be", 5_754_568_736),
             ("ministral3-3b-nl4", "v0.2.1", "ant/ministral3-3b-nl4.antk",
@@ -267,22 +275,26 @@ import Testing
              "ba16588d796c43d9e1c7b24a9e776a8f273a0b095aa98c6dbcc702bd585166f4", 14_225_604_608),
             ("qwen4-35b-a3b-nl4", "v0.2.2", "ant/qwen4-m3.antk",
              "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc", 27_401_076_736),
-            ("gemma4-e2b-silver", "v0.2.1", "ant/gemma4-e2b-silver.antk",
-             "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc", 3_752_525_824),
-            ("gemma4-e4b-silver", "v0.2.1", "ant/gemma4-e4b-silver.antk",
-             "04a0c00201666955f39dcfdcab00432a28930ce87937e134a16c8fde987a1d80", 5_261_443_072),
-            ("ministral3-3b-silver", "v0.2.1", "ant/ministral-3-3b-silver.antk",
-             "8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894", 1_743_749_120),
-            ("qwen35-4b-silver", "v0.2.0", "ant/qwen35-4b-silver.antk",
-             "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e", 2_161_426_432),
-            ("qwen35-9b-silver", "v0.1.0", "ant/qwen35-9b-silver.antk",
-             "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff", 4_785_012_736),
-            ("inkling-2-mini-silver", "v0.2.2", "ant/inkling-2-mini-silver.antk",
-             "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b", 10_674_176_032),
+            ("muse-glimmer-15", "v0.1.0", "ant/muse-glimmer-1.5-nv4.antk",
+             "835a7535310559d5e789657640e73a36bfd19e3943a0216ec0aae7511a5d1c88", 15_677_947_936),
+            ("gemma4-e2b-silver", "v0.2.2", "ant/gemma4-e2b-silver.antk",
+             "f0b1916e945c21365ef8416e3d17246cc5d6f1d00e442a79b131c3ef64278b40", 3_761_569_824),
+            ("gemma4-e4b-silver", "v0.2.2", "ant/gemma4-e4b-silver.antk",
+             "35e4f9aa35a9114e1f3ccaade28c4f7233499d411ef0bb6eb2f15666ed1ada74", 5_587_451_936),
+            ("ministral3-3b-silver", "v0.2.2", "ant/ministral-3-3b-silver.antk",
+             "1f0fe700f7b7d595fe14a8f5db15119f49add105f944b8af039472e872383591", 1_843_625_984),
+            ("qwen35-4b-silver", "v0.2.2", "ant/qwen35-4b-silver.antk",
+             "496a9e96ae188fe7a685705cf412ba3c8882544026493832ed76774fb4783112", 2_302_984_192),
+            ("qwen35-9b-silver", "v0.2.2", "ant/qwen35-9b-silver.antk",
+             "aa3a0e1410efda7fbb618b90bbceac3ddea9bd19dd5dd60a546adc9b1d38065d", 4_885_676_032),
+            ("inkling-2-mini-silver", "v0.2.3", "ant/inkling-2-mini-silver.antk",
+             "99c2506ea8e389ca64d4c41ad6bbe629ba5dff963945c4d62c0d1a274f6597f1", 12_372_869_120),
             ("diffusion-gemma-26b-silver", "v0.2.1", "ant/diffusiongemma-26b-a4b-silver.antk",
              "aed8f686199ff7dbd66a0c0b060ddde58548bb4c1e46debac4357151d0d96021", 11_370_856_448),
-            ("qwen4-35b-a3b-silver", "v0.2.2", "ant/qwen4-35b-a3b-silver.antk",
-             "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd", 20_616_085_504),
+            ("qwen4-35b-a3b-silver", "v0.2.3", "ant/qwen4-35b-a3b-silver.antk",
+             "3cf56eeaf96cfc53ff36f4a0b2b5a45a2aeb14d918a85b10ceb172ca7f9d3d49", 24_239_964_160),
+            ("muse-glimmer-15-silver", "v0.1.0", "ant/muse-glimmer-1.5-silver.antk",
+             "9f7b6ddbeb465266e3f09a5a8c4c1f969d75d8e5f8f34b811988713fdbfa7676", 17_444_536_320),
         ]
         let presets = LLMDescriptor.standard + LLMDescriptor.silver
         #expect(presets.count == golden.count)
@@ -1354,14 +1366,12 @@ import Testing
         #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: mac32GB, preferredBackend: .auto) == .supported(backend: .cpu))
         #expect(!LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: mac32GB, preferredBackend: .gpu).isSupported)
         // Measured on a 32GB M4 with a 26,800,603,136-byte working set: the 27.4GB Standard file opens on Metal, then its
-        // first command buffer fails out of GPU memory, so the rule refuses it before the open. Silver's 20.6GB file
-        // decodes there at 40-42 tok/s and stays on Metal.
+        // first command buffer fails out of GPU memory, so the rule refuses it before the open. Silver's 24.24GB file
+        // fits the working set and stays on Metal.
         let m4_32GB = LLMDeviceCapabilities(totalMemoryBytes: 34_359_738_368, freeDiskBytes: 200 * gib, hasMetal: true,
                                             gpuMemoryBytes: 26_800_603_136, isConstrainedMobileOS: false)
-        let qwen4Standard = LLMDescriptor(id: "qwen4-standard", family: .hybrid, upstreamLicense: "Apache-2.0",
-                                          approximateBytes: 27_401_076_736, estimatedMemoryBytes: 13_700_538_368)
-        let qwen4Silver = LLMDescriptor(id: "qwen4-silver", family: .hybrid, upstreamLicense: "Apache-2.0",
-                                        approximateBytes: 20_616_085_504, estimatedMemoryBytes: 10_308_042_752)
+        let qwen4Standard = LLMDescriptor.qwen4_35B_A3BStandard
+        let qwen4Silver = LLMDescriptor.qwen4_35B_A3BSilver
         #expect(qwen4Standard.checkCompatibility(on: m4_32GB, alreadyDownloaded: true) == .supported(backend: .cpu))
         #expect(!qwen4Standard.checkCompatibility(on: m4_32GB, preferredBackend: .metal, alreadyDownloaded: true).isSupported)
         #expect(qwen4Silver.checkCompatibility(on: m4_32GB, alreadyDownloaded: true) == .supported(backend: .metal))
@@ -1432,8 +1442,8 @@ import Testing
         // Every Standard and Silver model on common cards, on a 64GB host with no context set: where the GPU runs it
         // below the default context, and where the outcome differs from the weights-only check before.
         let before: [String: UInt64] = [
-            "inkling-2-mini": 18_500_000_000, "inkling-2-mini-silver": 11_500_000_000,
-            "qwen4-35b-a3b-nl4": 27_500_000_000, "qwen4-35b-a3b-silver": 21_200_000_000,
+            "inkling-2-mini": 18_500_000_000, "inkling-2-mini-silver": 13_200_000_000,
+            "qwen4-35b-a3b-nl4": 27_500_000_000, "qwen4-35b-a3b-silver": 24_800_000_000,
         ]
         let cards: [(String, UInt64)] = [("8GB", 8 * gib), ("12GB", 12 * gib), ("16GB", 16 * gib), ("20GB", 20 * gib),
                                          ("24GB", 24 * gib), ("32607MiB", 32607 * mib), ("48GB", 48 * gib)]
@@ -1457,14 +1467,13 @@ import Testing
         ], "\(changed)")
         #expect(smaller.sorted() == [
             "CUDA diffusion-gemma-26b-nl4 20GB 65536", "CUDA diffusion-gemma-26b-silver 16GB 32768",
-            "CUDA inkling-2-mini 20GB 32768",
-            "CUDA inkling-2-mini-silver 12GB 8192",
-            "CUDA qwen4-35b-a3b-silver 20GB 4096",
+            "CUDA inkling-2-mini 20GB 32768", "CUDA muse-glimmer-15 16GB 65536",
+            "CUDA qwen4-35b-a3b-silver 24GB 32768",
             "Vulkan diffusion-gemma-26b-nl4 16GB 32768", "Vulkan inkling-2-mini 20GB 32768",
-            "Vulkan inkling-2-mini-silver 12GB 8192",
             "Vulkan ministral3-3b-nl4 8GB 16384", "Vulkan ministral3-3b-silver 8GB 16384",
+            "Vulkan muse-glimmer-15 16GB 65536",
             "Vulkan qwen35-9b-nl4 8GB 32768", "Vulkan qwen35-9b-silver 8GB 32768",
-            "Vulkan qwen4-35b-a3b-silver 20GB 4096",
+            "Vulkan qwen4-35b-a3b-silver 24GB 32768",
         ], "\(smaller)")
     }
 
@@ -1596,13 +1605,18 @@ import Testing
     }
 
     /// A model reached through a symbolic link is weighed at its file's size, not the link's few bytes. WASI can't
-    /// create a symbolic link, so it skips this.
+    /// create a symbolic link, so it skips this. Nor can a Windows account without SeCreateSymbolicLinkPrivilege,
+    /// such as the one a farm runner's service runs as.
     #if !os(WASI)
     @Test func aSymlinkedModelIsWeighedAtItsFilesSize() throws {
         let path = try Self.makeTinyDense()
         let link = path + ".link.antk"
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
         defer { try? FileManager.default.removeItem(atPath: link); try? FileManager.default.removeItem(atPath: path) }
+        #if os(Windows)
+        guard (try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)) != nil else { return }
+        #else
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+        #endif
         let size = try #require((try FileManager.default.attributesOfItem(atPath: path))[.size] as? NSNumber).uint64Value
         #expect(size > 1000)
         #expect(LLM.fileBytes(atPath: link) == size)
@@ -2024,7 +2038,7 @@ import Testing
         #expect(LLMChatFormat.inkling.stopTokenStrings() == ["<|content_model_end_sampling|>"])
         #expect(LLMChatFormat.harmony.stopTokenStrings() == ["<|return|>"])
 
-        let formats: [LLMChatFormat] = [.gemma4, .chatML, .qwen4, .mistral, .harmony, .inkling]
+        let formats: [LLMChatFormat] = [.gemma4, .chatML, .qwen4, .mistral, .harmony, .inkling, .museGlimmer]
         let multi: [LLMMessage] = [
             .system("Be brief."),
             .user("Hi"),
@@ -2033,22 +2047,35 @@ import Testing
         ]
 
         for format in formats {
-            let tmpl = try #require(LLMChatTemplate.bundled(for: format))
+            let tmpl: LLMChatTemplate?
+            if format == .museGlimmer {
+                tmpl = nil
+            } else {
+                let bundled = try #require(LLMChatTemplate.bundled(for: format))
+                tmpl = bundled
+            }
             for thinking in [false, true] {
-                let fullRendered = try tmpl.render(
-                    messages: multi,
-                    addGenerationPrompt: true,
-                    thinking: thinking,
-                    now: fixedDate,
-                    timeZone: tz
-                )
-                let turn1 = try tmpl.render(
-                    messages: [.system("Be brief."), .user("Hi")],
-                    addGenerationPrompt: true,
-                    thinking: thinking,
-                    now: fixedDate,
-                    timeZone: tz
-                )
+                let fullRendered: String
+                let turn1: String
+                if let tmpl {
+                    fullRendered = try tmpl.render(
+                        messages: multi,
+                        addGenerationPrompt: true,
+                        thinking: thinking,
+                        now: fixedDate,
+                        timeZone: tz
+                    )
+                    turn1 = try tmpl.render(
+                        messages: [.system("Be brief."), .user("Hi")],
+                        addGenerationPrompt: true,
+                        thinking: thinking,
+                        now: fixedDate,
+                        timeZone: tz
+                    )
+                } else {
+                    fullRendered = format.format(messages: multi, addGenerationPrompt: true, thinking: thinking)
+                    turn1 = format.format(messages: [.system("Be brief."), .user("Hi")], addGenerationPrompt: true, thinking: thinking)
+                }
                 let turn2Delta = format.formatTurn(
                     user: "2+2?",
                     instructions: "Be brief.",
@@ -2069,6 +2096,8 @@ import Testing
                     emittedCompletion = "<|channel|>final<|message|>Hello."
                 case .inkling:
                     emittedCompletion = "<|message_model|><|content_text|>Hello.<|end_message|>"
+                case .museGlimmer:
+                    emittedCompletion = " to=user<|message|>Hello."
                 case .phi4, .plain:
                     emittedCompletion = "Hello."
                 }
@@ -2560,6 +2589,279 @@ import Testing
         #expect(!diffResult.tokens.isEmpty)
         #expect(diffStepCallbacks > 0)
         #expect(diffTokenCallbacks == diffResult.tokens.count)
+    }
+
+    @Test func museGlimmerFamilyChatFormatThinkingAndBudget() throws {
+        #expect(museGlimmerFamilyID == 0x8000_000D)
+        #expect(LLMChatFormat.defaultFormat(forFamilyID: museGlimmerFamilyID) == .museGlimmer)
+        #expect(LLMChatFormat.museGlimmer.bosTokenString == "<|begin_of_text|>")
+        #expect(LLMChatFormat.museGlimmer.eosTokenString == "<|eot|>")
+        #expect(LLMChatFormat.museGlimmer.stopTokenStrings() == ["<|eot|>", "<|end_of_text|>"])
+        #expect(LLMSpeculativeMethod(family: museGlimmerFamilyID) == .dflash)
+
+        let prompt = LLMChatFormat.museGlimmer.format(
+            messages: [.system("Be concise."), .user("Hi")],
+            addGenerationPrompt: true,
+            thinking: false
+        )
+        #expect(prompt.hasPrefix("<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nBe concise.\n\nReasoning strength: 8.\n\n"))
+        #expect(prompt.contains("# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|>"))
+        #expect(prompt.contains("<|start|>user<|message|>Hi<|eot|>"))
+        #expect(prompt.hasSuffix("<|start|>assistant"))
+
+        let promptMed = LLMChatFormat.museGlimmer.format(
+            messages: [.user("Hi")],
+            addGenerationPrompt: true,
+            thinking: true
+        )
+        #expect(promptMed.contains("Reasoning strength: 32."))
+
+        let promptCustom = LLMChatFormat.museGlimmer.format(
+            messages: [.system("Reasoning strength: 256."), .user("Hi")],
+            addGenerationPrompt: true,
+            thinking: false
+        )
+        #expect(promptCustom.contains("Reasoning strength: 256."))
+        #expect(!promptCustom.contains("Reasoning strength: 8."))
+
+        let followUp = LLMChatFormat.museGlimmer.formatTurn(user: "Next", instructions: nil, isFirstTurn: false)
+        #expect(followUp == "<|eot|><|start|>user<|message|>Next<|eot|><|start|>assistant")
+
+        let parsed = LLMThinkingParser.split(
+            " to=self<|message|>Check 2+2=4.<|eom|><|start|>assistant to=user<|message|>4<|eot|>"
+        )
+        #expect(parsed.thought == "Check 2+2=4.")
+        #expect(parsed.answer == "4")
+
+        let parsedWithCommentary = LLMThinkingParser.split(
+            " to=self<|message|>Plan.<|eom|><|start|>assistant to=commentary<|message|>Checking.<|eom|><|start|>assistant to=user<|message|>Done.<|eot|>"
+        )
+        #expect(parsedWithCommentary.thought == "Plan.")
+        #expect(parsedWithCommentary.answer == "Checking.\n\nDone.")
+
+        let unclosedEot = LLMThinkingParser.split(" to=self<|message|>Still thinking.<|eot|>")
+        #expect(unclosedEot.thought == "Still thinking.")
+        #expect(unclosedEot.answer == "")
+
+        let nonGlimmer = LLMThinkingParser.split("Literal <|eot|> and <|eom|> tokens stay intact.")
+        #expect(nonGlimmer.thought == nil)
+        #expect(nonGlimmer.answer == "Literal <|eot|> and <|eom|> tokens stay intact.")
+
+        // Embedded Jinja template path maps thinking false/true/nil to low/medium/medium, matching the built-in format.
+        let jinjaTpl = try LLMChatTemplate(
+            template: "effort={{ reasoning_effort | default('unset') }};{% for m in messages %}{{ m.role }}:{{ m.content }};{% endfor %}",
+            bosToken: "<|begin_of_text|>",
+            eosToken: "<|eot|>",
+            format: .museGlimmer
+        )
+        #expect(try jinjaTpl.render(messages: [.user("Hi")], thinking: false) == "effort=low;user:Hi;")
+        #expect(try jinjaTpl.render(messages: [.user("Hi")], thinking: true) == "effort=medium;user:Hi;")
+        #expect(try jinjaTpl.render(messages: [.user("Hi")], thinking: nil) == "effort=medium;user:Hi;")
+        #expect(try jinjaTpl.render(messages: [.user("Hi")], thinking: false, reasoningEffort: "high") == "effort=high;user:Hi;")
+
+        // 3:1 sliding-window + global Q8 KV: 131K default on 32GB+ desktop, 64K on 16GB, 8K on mobile, clamped to 1M maxPositions.
+        let desktop32 = LLMDeviceCapabilities(
+            totalMemoryBytes: 36 * 1_073_741_824,
+            hasMetal: true,
+            gpuMemoryBytes: 27 * 1_073_741_824,
+            isConstrainedMobileOS: false
+        )
+        let desktop16 = LLMDeviceCapabilities(
+            totalMemoryBytes: 16 * 1_073_741_824,
+            hasMetal: true,
+            gpuMemoryBytes: 12 * 1_073_741_824,
+            isConstrainedMobileOS: false
+        )
+        let mobile = LLMDeviceCapabilities(
+            totalMemoryBytes: 12 * 1_073_741_824,
+            hasMetal: true,
+            gpuMemoryBytes: 8 * 1_073_741_824,
+            isConstrainedMobileOS: true
+        )
+        #expect(LLM.recommendedDefaultContext(forFamilyID: museGlimmerFamilyID, maxPositions: 1_048_576, capabilities: desktop32) == 131_072)
+        #expect(LLM.recommendedDefaultContext(forFamilyID: museGlimmerFamilyID, maxPositions: 1_048_576, capabilities: desktop16) == 65_536)
+        #expect(LLM.recommendedDefaultContext(forFamilyID: museGlimmerFamilyID, maxPositions: 1_048_576, capabilities: mobile) == 8_192)
+
+        // Metal budget for 52 layers (39 sliding FP16 rings @ window + 576 + 64 = 2688,
+        // 13 global Q8_0 @ 2 KV heads x 144 B/head x K/V = 576 B/pos, rope = 0).
+        let shape52 = [52, 6656, 202048, 1_048_576, 32, 2, 128, 128, 19968, 2048, 200001, 200001, 0]
+        let layerTypes = (0..<52).map { UInt8(($0 % 4 == 3) ? 1 : 0) }
+        let budget = try #require(LLMMetalBudget(
+            family: museGlimmerFamilyID,
+            shape: shape52,
+            layerTypes: layerTypes,
+            hasMTP: false,
+            residentBytes: 17_448_000_000
+        ))
+        #expect(budget.maxPositions == 1_048_576)
+        #expect(budget.ropeBytesPerPosition == 0)
+        #expect(budget.scratchBytes == 0)
+        let expectedGlobalAt1M: UInt64 = 13 * 576 * 1_048_576
+        let expectedSliding: UInt64 = 39 * 2688 * 1024
+        #expect(budget.contextBytes(1_048_576) == expectedGlobalAt1M + expectedSliding)
+        let expectedAt4K: UInt64 = 13 * 576 * 4096 + expectedSliding
+        #expect(budget.contextBytes(4096) == expectedAt4K)
+        let expectedReplaced4K: UInt64 = budget.capacityBeforeLastGrowth(4096).map { budget.contextBytes($0) } ?? 0
+        #expect(budget.neededBytes(context: 4096) == 17_448_000_000 + expectedAt4K + expectedReplaced4K + LLMMetalBudget.headroom)
+
+        // Non-(128, 32, 2) shapes fall back to FP16 global KV (no Q8_0).
+        let shapeFP16 = [4, 256, 1024, 4096, 8, 2, 64, 64, 512, 128, 1, 0, 0]
+        let fp16Budget = try #require(LLMMetalBudget(
+            family: museGlimmerFamilyID,
+            shape: shapeFP16,
+            layerTypes: [0, 0, 0, 1],
+            hasMTP: false,
+            residentBytes: 1_000_000
+        ))
+        let fp16Row: UInt64 = 2 * 64 * 4
+        #expect(fp16Budget.contextBytes(4096) == fp16Row * 4096 + 3 * fp16Row * (128 + 576 + 64))
+
+        // Baked-in DFlash-2 drafter adds its FP16 KV caches and scratch buffers to the Metal budget.
+        // dflash.shape: layers=4, hidden=6656, heads=32, kvHeads=8, headDim=128, ff=19968, block=16, nTaps=5,
+        // maskToken=0, convKernel=3, convGroup=64, selRank=64, selTopK=16, window=2048, vocab=202048, flags=1
+        let dfShape = [4, 6656, 32, 8, 128, 19968, 16, 5, 0, 3, 64, 64, 16, 2048, 202048, 1]
+        let dfBudget = try #require(LLMMetalBudget(
+            family: museGlimmerFamilyID,
+            shape: shape52,
+            layerTypes: layerTypes,
+            hasMTP: false,
+            dflashShape: dfShape,
+            residentBytes: 17_448_000_000
+        ))
+        #expect(dfBudget.caches.count == 52 + 4)
+        let dfKVBytes: UInt64 = 4 * (8 * 128 * 4) * (2048 + 576 + 64)
+        #expect(dfBudget.contextBytes(1_048_576) == expectedGlobalAt1M + expectedSliding + dfKVBytes)
+        #expect(dfBudget.scratchBytes > 60_000_000)
+        #expect(dfBudget.neededBytes(context: 4096) > budget.neededBytes(context: 4096) + dfBudget.scratchBytes)
+
+        // LLMDescriptor KV bytes per token: 9/8 B/val on Metal/CUDA/CPU (144 B/head), 17/16 B/val on Vulkan (136 B/head).
+        let mgDesc = LLMDescriptor(
+            id: "muse-glimmer-test",
+            family: .dense,
+            upstreamLicense: "Custom",
+            chatFormat: .museGlimmer,
+            maxPositions: 1_048_576,
+            kvValuesPerToken: 13 * 2 * 128 * 2
+        )
+        #expect(mgDesc.familyName == "muse_glimmer")
+        #expect(mgDesc.familyID == museGlimmerFamilyID)
+        #expect(LLM.descriptorFamilyID(mgDesc) == museGlimmerFamilyID)
+        #expect(mgDesc.defaultContext(on: desktop32) == 131_072)
+        #expect(mgDesc.defaultContext(on: desktop16) == 65_536)
+        #expect(mgDesc.defaultContext(on: mobile) == 8_192)
+        #expect(mgDesc.kvBytesPerToken(on: .metal) == 13 * 2 * 144 * 2)
+        #expect(mgDesc.kvBytesPerToken(on: .cuda) == 13 * 2 * 144 * 2)
+        #expect(mgDesc.kvBytesPerToken(on: .cpu) == 13 * 2 * 144 * 2)
+        #expect(mgDesc.kvBytesPerToken(on: .vulkan) == 13 * 2 * 136 * 2)
+        // Overflow-safe rational scaling near UInt64.max must saturate instead of trapping.
+        let hugeDesc = LLMDescriptor(
+            id: "muse-glimmer-huge",
+            family: .dense,
+            upstreamLicense: "Custom",
+            chatFormat: .museGlimmer,
+            kvValuesPerToken: UInt64.max
+        )
+        #expect(hugeDesc.kvBytesPerToken(on: .metal) == .max)
+        #expect(hugeDesc.kvBytesPerToken(on: .vulkan) == .max)
+        let nearMaxDesc = LLMDescriptor(
+            id: "muse-glimmer-near-max",
+            family: .dense,
+            upstreamLicense: "Custom",
+            chatFormat: .museGlimmer,
+            kvValuesPerToken: (UInt64.max / 17) * 16 + 15
+        )
+        #expect(nearMaxDesc.kvBytesPerToken(on: .vulkan) == .max)
+        let justBelowMaxDesc = LLMDescriptor(
+            id: "muse-glimmer-just-below-max",
+            family: .dense,
+            upstreamLicense: "Custom",
+            chatFormat: .museGlimmer,
+            kvValuesPerToken: ((UInt64.max / 17) - 1) * 16 + 15
+        )
+        #expect(justBelowMaxDesc.kvBytesPerToken(on: .vulkan) == UInt64.max - 1)
+
+        // LLMModelInfo.familyName reports "muse_glimmer" from the container family ID.
+        let mgInfo = LLMModelInfo(
+            family: .dense, vocab: 202048, layers: 52, width: 6656, maxPositions: 1_048_576, eos: 200001,
+            backend: .cuda, familyID: museGlimmerFamilyID
+        )
+        #expect(mgInfo.familyName == "muse_glimmer")
+    }
+
+    @Test func museGlimmerContainerShapeValidationAndCUDAOnlyErrorPaths() throws {
+        // 52-byte (13-word) and 56-byte (14-word, with CUDA reserved word) shapes both parse cleanly.
+        let validWords: [UInt32] = [52, 6656, 202048, 1_048_576, 32, 2, 128, 128, 19968, 2048, 200001, 200001, 0]
+        for words in [validWords, validWords + [0]] {
+            let path = try Self.writeAntk(family: museGlimmerFamilyID, entries: [("shape", Self.dataOf(words))])
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let parsed = try MuseGlimmerContainerShape.read(atPath: path)
+            #expect(parsed.layers == 52 && parsed.width == 6656 && parsed.headDim == 128 && parsed.slideWindow == 2048)
+        }
+
+        // Invalid shapes must be rejected: short shape, width % 32 != 0, heads % kvHeads != 0, headDim > 128,
+        // odd headDim, ff == 0, eos/pad outside 0..<vocab, or any dimension exceeding Int32.max.
+        let invalidCases: [[UInt32]] = [
+            Array(validWords.prefix(12)),
+            [52, 6650, 202048, 4096, 32, 2, 128, 128, 19968, 2048, 200001, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 3, 128, 128, 19968, 2048, 200001, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 256, 128, 19968, 2048, 200001, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 63, 62, 19968, 2048, 200001, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 128, 128, 0, 2048, 200001, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 128, 128, 19968, 2048, 0xFFFF_FFFF, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 128, 128, 19968, 2048, 202048, 200001, 0],
+            [52, 6656, 202048, 4096, 32, 2, 128, 128, 19968, 2048, 200001, 0xFFFF_FFFF, 0],
+            [52, 6656, 202048, 4096, 32, 2, 128, 128, 19968, 2048, 200001, 202048, 0],
+            [52, 6656, 202048, UInt32(Int32.max) + 1, 32, 2, 128, 128, 19968, 2048, 200001, 200001, 0],
+        ]
+        for bad in invalidCases {
+            let path = try Self.writeAntk(family: museGlimmerFamilyID, entries: [("shape", Self.dataOf(bad))])
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            #expect(throws: LLMError.self) {
+                _ = try MuseGlimmerContainerShape.read(atPath: path)
+            }
+        }
+
+        // CUDA-only Muse Glimmer backend resolution: explicit Metal, Vulkan, CPU report unlinked; auto/gpu/cuda pick CUDA.
+        #expect(try LLM.resolveCUDAOnlyMuseGlimmerBackend(preference: .auto, hasCUDA: true) == .cuda)
+        #expect(try LLM.resolveCUDAOnlyMuseGlimmerBackend(preference: .gpu, hasCUDA: true) == .cuda)
+        #expect(try LLM.resolveCUDAOnlyMuseGlimmerBackend(preference: .cuda, hasCUDA: true) == .cuda)
+        for (pref, label) in [(LLMBackendPreference.cpu, "CPU"), (.metal, "Metal"), (.vulkan, "Vulkan")] {
+            #expect {
+                _ = try LLM.resolveCUDAOnlyMuseGlimmerBackend(preference: pref, hasCUDA: true)
+            } throws: { error in
+                guard case LLMError.unsupportedBackend(let msg) = error else { return false }
+                return msg.contains("Muse Glimmer \(label) backend is not linked")
+            }
+        }
+        #expect {
+            _ = try LLM.resolveCUDAOnlyMuseGlimmerBackend(preference: .auto, hasCUDA: false)
+        } throws: { error in
+            guard case LLMError.unsupportedFamily = error else { return false }
+            return true
+        }
+
+        // CUDA-only Muse Glimmer .auto failure preserves fallbackNotes instead of reporting CPU unlinked.
+        let cudaErr = LLMSession.cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: ["CUDA failed (OOM)"], allowCUDA: true)
+        guard case LLMError.loadFailed(let cudaMsg) = cudaErr else {
+            Issue.record("expected loadFailed with CUDA error, got \(cudaErr)")
+            return
+        }
+        #expect(cudaMsg.contains("CUDA failed (OOM)"))
+
+        let sampleErr = LLMSession.cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: [], allowCUDA: false)
+        guard case LLMError.unsupportedBackend(let sampleMsg) = sampleErr else {
+            Issue.record("expected unsupportedBackend for sampling, got \(sampleErr)")
+            return
+        }
+        #expect(sampleMsg.contains("top-k of at most 1024"))
+
+        // Sampling refusal check fires before clearing self.engine on CUDA-only builds under .auto/.gpu/.cuda.
+        for pref in [LLMBackendPreference.auto, .gpu, .cuda] {
+            let err = LLMSession.cudaSamplingFallbackError(preferredBackend: pref, isCUDAOnlyMuseGlimmer: true)
+            #expect(err != nil)
+        }
+        #expect(LLMSession.cudaSamplingFallbackError(preferredBackend: .auto, isCUDAOnlyMuseGlimmer: false) == nil)
+        #expect(LLMSession.cudaSamplingFallbackError(preferredBackend: .cuda, isCUDAOnlyMuseGlimmer: false) != nil)
     }
 }
 #endif

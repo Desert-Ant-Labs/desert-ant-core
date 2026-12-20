@@ -179,6 +179,8 @@ public struct LLMSpeculativeMethod: RawRepresentable, Hashable, Sendable, Custom
     public static let eagle3 = LLMSpeculativeMethod(rawValue: "eagle3")
     /// A Gemma 4 assistant draft.
     public static let assistant = LLMSpeculativeMethod(rawValue: "assistant")
+    /// A DFlash-2 block-diffusion draft head (Muse Glimmer 1.5).
+    public static let dflash = LLMSpeculativeMethod(rawValue: "dflash")
 }
 
 /// Timing and throughput summary from the most recent generation call on a session.
