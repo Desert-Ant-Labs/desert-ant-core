@@ -13,7 +13,7 @@ Choose your platform. Every platform ships together from [desert-ant-core](https
 Requires iOS 18+, macOS 15+, tvOS 18+, visionOS 2+, and Swift 6.2+ (Xcode 26), or Linux and Windows (x64 or arm64, Swift 6.2+). In Xcode, open File > Add Package Dependencies, enter `https://github.com/Desert-Ant-Labs/desert-ant-core.git`, and add the `Emo` product to your target. In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
 ```
 
 **Kotlin**
@@ -22,7 +22,7 @@ Requires Android API 24+ and Kotlin 2.3+. Packages publish to Maven Central unde
 
 ```kotlin
 dependencies {
-    implementation(platform("ai.desertant:bom:7.0.2"))
+    implementation(platform("ai.desertant:bom:7.0.3"))
     implementation("ai.desertant:emo")
 }
 ```
@@ -32,7 +32,7 @@ dependencies {
 Runs in the browser on Ant Kernels in WebAssembly with no extra runtime peer dependency:
 
 ```bash
-npm i @desert-ant-labs/emo@7.0.2
+npm i @desert-ant-labs/emo@7.0.3
 ```
 
 **Node**
@@ -40,7 +40,7 @@ npm i @desert-ant-labs/emo@7.0.2
 Includes prebuilt native binaries for `linux-x64`, `linux-arm64`, and `darwin-arm64`:
 
 ```bash
-npm i @desert-ant-labs/emo@7.0.2
+npm i @desert-ant-labs/emo@7.0.3
 ```
 
 ## Run your first model
@@ -120,7 +120,7 @@ Every model uses the same install and call pattern:
 - **Audio:** [Clear](models/clear.md) (speech enhancement), [Voz](models/voz.md) (transcription), [Uhm](models/uhm.md) (filler detection), [Clips](models/clips.md) (highlight selection), [Who](models/who.md) (speaker labeling), [Ear](models/ear.md) (spoken language), [Align](models/align.md) (word timing), [Groove](models/groove.md) (music beats, bars, and tempo).
 - **Text:** [Redact](models/redact.md) (PII redaction), [Emo](models/emo.md) (emoji suggestion), [Gist](models/gist.md) (content categorization), [Tongue](models/tongue.md) (text language), [Toxic](models/toxic.md) (hate and abuse detection), [Title](models/title.md) (titles and descriptions).
 - **Vision:** [Eye](models/eye.md) (photo tagging), [Face](models/face.md) (face matching), [Moderator](models/moderator.md) (NSFW detection), [Shapes](models/shapes.md) (hand-drawn shape recognition).
-- **Language models:** [Open-weight LLMs](llm.md) (seven autoregressive models including Qwen4, Gemma 4, Qwen3.5, Inkling, and Ministral) and [DiffusionGemma](diffusion.md) (block-diffusion text generation).
+- **Language models:** [Open-weight LLMs](llm.md) (eight autoregressive models including Qwen4, Muse Glimmer 1.5, Gemma 4, Qwen3.5, Inkling, and Ministral) and [DiffusionGemma](diffusion.md) (block-diffusion text generation).
 
 To run models from the terminal or with a coding agent, install the [Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli) and run `da init` to see which models fit your hardware, chat, benchmark, or copy SDK snippets. Run `desertant skills` to wire the CLI into coding agents such as Claude Code and Codex.
 

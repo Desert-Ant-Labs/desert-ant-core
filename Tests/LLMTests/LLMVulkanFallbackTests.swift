@@ -49,17 +49,12 @@ import Testing
         #expect(model.checkCompatibility(on: skipped, preferredBackend: .vulkan, alreadyDownloaded: true).backend == .vulkan)
     }
 
-    /// A 16GB machine with an integrated GPU that reports 13.9GiB: Inkling 2 Mini Silver (10.67GB) opened on its Vulkan
-    /// GPU in 36s and then ran out of memory on the first prefill, where the CPU ran it. Gemma 4 E4B Standard (5.75GB)
-    /// runs on that GPU.
+    /// A 16GB machine with an integrated GPU that reports 13.9GiB: Inkling 2 Mini Silver (12.37GB) exceeds half the
+    /// memory so `.auto` keeps it off an integrated GPU, while Gemma 4 E4B Standard (5.75GB) runs on that GPU.
     static let integrated13_9GiB: UInt64 = 14_587_304 * 1024
     /// Inkling 2 Mini Silver and Gemma 4 E4B Standard, as the catalog describes them.
-    static let inklingSilver = LLMDescriptor(
-        id: "inkling-2-mini-silver", family: .inkling, upstreamLicense: "Apache-2.0", approximateBytes: 10_674_192_384,
-        estimatedMemoryBytes: 11_500_000_000, minimumMemoryBytes: 16 << 30)
-    static let e4bStandard = LLMDescriptor(
-        id: "gemma4-e4b-nl4", family: .gemma4, upstreamLicense: "Apache-2.0", approximateBytes: 5_754_568_736,
-        estimatedMemoryBytes: 3_200_000_000, minimumMemoryBytes: 7_784_628_224)
+    static let inklingSilver = LLMDescriptor.inkling2MiniSilver
+    static let e4bStandard = LLMDescriptor.gemma4E4BStandard
 
     @Test func autoRunsAFileLargerThanHalfTheMemoryOnTheCPUWhenTheGPUSharesIt() {
         let inkling = Self.inklingSilver.approximateBytes

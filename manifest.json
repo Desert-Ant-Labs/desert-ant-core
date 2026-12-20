@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": "7.0.2",
+  "sdkVersion": "7.0.3",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -2476,7 +2476,7 @@
           "status": "live",
           "package": "LLM",
           "platforms": [
-            "apple",
+            "macos",
             "linux",
             "windows"
           ]
@@ -2593,9 +2593,9 @@
         "source": "hub",
         "repo": "desert-ant-labs/gemma4-e2b",
         "url": "https://huggingface.co/desert-ant-labs/gemma4-e2b",
-        "revision": "v0.2.1",
+        "revision": "v0.2.2",
         "file": "ant/gemma4-e2b-nl4.antk",
-        "sha256": "fb2f17fda55eeefedb05c03ef93df689d876030d16e023c0db41d1b18412e1b2",
+        "sha256": "cea52028faef50c7506ac5dfc7dd728ec665d411a2aa5d1e410cbdb234d02593",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -2648,9 +2648,9 @@
           "descriptorId": "gemma4-e2b-silver",
           "default": false,
           "file": "ant/gemma4-e2b-silver.antk",
-          "sha256": "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc",
-          "note": "Desert Ant Silver edition (3.75GB).",
-          "revision": "v0.2.1"
+          "sha256": "f0b1916e945c21365ef8416e3d17246cc5d6f1d00e442a79b131c3ef64278b40",
+          "note": "Desert Ant Silver edition (3.76GB).",
+          "revision": "v0.2.2"
         },
         {
           "id": "assistant-mtp",
@@ -2764,9 +2764,9 @@
           "descriptorId": "gemma4-e4b-silver",
           "default": false,
           "file": "ant/gemma4-e4b-silver.antk",
-          "sha256": "04a0c00201666955f39dcfdcab00432a28930ce87937e134a16c8fde987a1d80",
-          "note": "Desert Ant Silver edition (5.26GB).",
-          "revision": "v0.2.1"
+          "sha256": "35e4f9aa35a9114e1f3ccaade28c4f7233499d411ef0bb6eb2f15666ed1ada74",
+          "note": "Desert Ant Silver edition (5.59GB).",
+          "revision": "v0.2.2"
         },
         {
           "id": "assistant-mtp",
@@ -2799,8 +2799,9 @@
           "status": "live",
           "package": "LLM",
           "platforms": [
-            "apple",
-            "linux"
+            "macos",
+            "linux",
+            "windows"
           ]
         },
         "kotlin": {
@@ -2855,7 +2856,7 @@
           "by": "Thinking Machines Lab",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-          "note": "Converted from commit 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c into Standard 4-bit (NVFP4 and NL4) and Desert Ant Silver (2-bit and 3-bit routed MoE experts with embedded native DSpark MTP) .antk weights. No additional training or fine-tuning was performed."
+          "note": "Converted from commit 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c into Standard 4-bit (NVFP4 and NL4) and Desert Ant Silver (3-bit routed MoE experts with embedded native DSpark MTP) .antk weights. No additional training or fine-tuning was performed."
         }
       ],
       "runtime": [
@@ -2867,9 +2868,9 @@
           "descriptorId": "inkling-2-mini-silver",
           "default": false,
           "file": "ant/inkling-2-mini-silver.antk",
-          "sha256": "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b",
-          "note": "Desert Ant Silver edition (10.67GB).",
-          "revision": "v0.2.2"
+          "sha256": "99c2506ea8e389ca64d4c41ad6bbe629ba5dff963945c4d62c0d1a274f6597f1",
+          "note": "Desert Ant Silver edition (12.37GB).",
+          "revision": "v0.2.3"
         }
       ]
     },
@@ -2971,8 +2972,9 @@
           "descriptorId": "ministral3-3b-silver",
           "default": false,
           "file": "ant/ministral-3-3b-silver.antk",
-          "sha256": "8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894",
-          "note": "Desert Ant Silver edition (1.74GB)."
+          "sha256": "1f0fe700f7b7d595fe14a8f5db15119f49add105f944b8af039472e872383591",
+          "note": "Desert Ant Silver edition (1.84GB).",
+          "revision": "v0.2.2"
         },
         {
           "id": "eagle3",
@@ -2980,6 +2982,104 @@
           "file": "ant/ministral-3-3b-eagle3.antk",
           "sha256": "17fcb8e3fbe5a5d31b848718234486cf3cce2b914189c6985a7efce574767798",
           "note": "EAGLE-3 speculative draft sidecar (117MB)."
+        }
+      ]
+    },
+    {
+      "id": "muse-glimmer-15",
+      "name": "Muse Glimmer 1.5",
+      "tagline": "30B NVFP4 model with 1M context and DFlash-2 drafting.",
+      "summary": "Converted .antk weights for Meta's Muse Glimmer 1.5 30B, packaged for the Desert Ant SDK.",
+      "family": "museGlimmer",
+      "origin": "converted",
+      "lifecycle": "beta",
+      "visibility": "public",
+      "home": "desert-ant-core",
+      "sdks": {
+        "swift": {
+          "status": "live",
+          "package": "LLM",
+          "platforms": [
+            "macos",
+            "linux",
+            "windows"
+          ]
+        },
+        "kotlin": {
+          "status": "none"
+        },
+        "js": {
+          "status": "none"
+        }
+      },
+      "upstream": {
+        "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        "revision": "10be8b0abc62ea899ac715f7d9ad29517b203604",
+        "url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/muse-glimmer-1.5",
+        "url": "https://huggingface.co/desert-ant-labs/muse-glimmer-1.5",
+        "revision": "v0.1.0",
+        "file": "ant/muse-glimmer-1.5-nv4.antk",
+        "sha256": "835a7535310559d5e789657640e73a36bfd19e3943a0216ec0aae7511a5d1c88",
+        "license": "Apache-2.0"
+      },
+      "hub": {
+        "tags": [
+          "desert-ant",
+          "on-device",
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "muse-glimmer",
+          "nvfp4",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
+        ],
+        "pipelineTag": "text-generation",
+        "libraryName": "desert-ant"
+      },
+      "notices": [
+        {
+          "kind": "model",
+          "name": "Muse-Glimmer-1.5-30B-NVFP4",
+          "by": "Meta",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+          "note": "Repacked losslessly from commit 10be8b0abc62ea899ac715f7d9ad29517b203604 into .antk NVFP4 weights without re-quantization. Released under Apache-2.0 alongside Meta's Muse Glimmer Usage Policy. No additional training or fine-tuning was performed."
+        },
+        {
+          "kind": "model",
+          "name": "Muse-Glimmer-1.5-30B-NVFP4-assistant",
+          "by": "Meta",
+          "license": "Apache-2.0",
+          "source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+          "note": "Repacked from commit 29586efd3008f8df8f0c6fd573ec283e3cd85e43 into the baked-in DFlash-2 draft head inside ant/muse-glimmer-1.5-silver.antk. Released under Apache-2.0 alongside Meta's Muse Glimmer Usage Policy. No additional training or fine-tuning was performed."
+        }
+      ],
+      "runtime": [
+        "antkernels"
+      ],
+      "variants": [
+        {
+          "id": "silver",
+          "descriptorId": "muse-glimmer-15-silver",
+          "default": false,
+          "file": "ant/muse-glimmer-1.5-silver.antk",
+          "sha256": "9f7b6ddbeb465266e3f09a5a8c4c1f969d75d8e5f8f34b811988713fdbfa7676",
+          "note": "Desert Ant Silver edition with baked-in NVFP4 DFlash-2 draft head (17.44GB).",
+          "revision": "v0.1.0"
         }
       ]
     },
@@ -3071,9 +3171,9 @@
           "descriptorId": "qwen35-4b-silver",
           "default": false,
           "file": "ant/qwen35-4b-silver.antk",
-          "sha256": "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e",
-          "note": "Desert Ant Silver edition (2.16GB).",
-          "revision": "v0.2.0"
+          "sha256": "496a9e96ae188fe7a685705cf412ba3c8882544026493832ed76774fb4783112",
+          "note": "Desert Ant Silver edition (2.30GB).",
+          "revision": "v0.2.2"
         }
       ]
     },
@@ -3118,9 +3218,9 @@
         "source": "hub",
         "repo": "desert-ant-labs/qwen35-9b",
         "url": "https://huggingface.co/desert-ant-labs/qwen35-9b",
-        "revision": "v0.1.0",
+        "revision": "v0.2.2",
         "file": "ant/qwen35-9b-silver.antk",
-        "sha256": "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff",
+        "sha256": "aa3a0e1410efda7fbb618b90bbceac3ddea9bd19dd5dd60a546adc9b1d38065d",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -3186,8 +3286,9 @@
           "status": "live",
           "package": "LLM",
           "platforms": [
-            "apple",
-            "linux"
+            "macos",
+            "linux",
+            "windows"
           ]
         },
         "kotlin": {
@@ -3254,8 +3355,9 @@
           "descriptorId": "qwen4-35b-a3b-silver",
           "default": false,
           "file": "ant/qwen4-35b-a3b-silver.antk",
-          "sha256": "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd",
-          "note": "Desert Ant Silver edition (20.62GB)."
+          "sha256": "3cf56eeaf96cfc53ff36f4a0b2b5a45a2aeb14d918a85b10ceb172ca7f9d3d49",
+          "note": "Desert Ant Silver edition (24.24GB).",
+          "revision": "v0.2.3"
         },
         {
           "id": "m3",
