@@ -1,0 +1,13 @@
+Drop unused Foundation import from MuseGlimmerVulkanModel so Android does not pull Foundation alongside FoundationEssentials in LLM.
+Kernels does not have this fix yet. Drop this file once it does.
+
+--- a/Sources/AntKernelsLLM/MuseGlimmerVulkanModel.swift
++++ b/Sources/AntKernelsLLM/MuseGlimmerVulkanModel.swift
+@@ -2,7 +2,6 @@
+ import AntKernels
+ import CAntGPU
+ import CAntKernels
+-import Foundation
+ 
+ public final class MuseGlimmerVulkanModel: @unchecked Sendable {
+     public let weights: MuseGlimmerWeights

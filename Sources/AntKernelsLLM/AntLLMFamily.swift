@@ -9,6 +9,7 @@ public enum AntLLMFamily: UInt32, Sendable, CaseIterable, CustomStringConvertibl
     case dense = 0x8000_000A
     case gptoss = 0x8000_000B
     case diffusionGemma = 0x8000_000C
+    case museGlimmer = 0x8000_000D
 
     public var description: String {
         switch self {
@@ -19,6 +20,7 @@ public enum AntLLMFamily: UInt32, Sendable, CaseIterable, CustomStringConvertibl
         case .dense: "dense"
         case .gptoss: "gptoss"
         case .diffusionGemma: "diffusion_gemma"
+        case .museGlimmer: "muse_glimmer"
         }
     }
 
@@ -1369,4 +1371,143 @@ public final class DiffusionGemmaWeights: @unchecked Sendable {
     }
 
     deinit { ant_unmap(map, fileSize) }
+}
+
+public struct MuseGlimmerShape: Sendable, Equatable {
+    public let layers: Int
+    public let width: Int
+    public let vocab: Int
+    public let maxPositions: Int
+    public let heads: Int
+    public let kvHeads: Int
+    public let headDim: Int
+    public let ropeDims: Int
+    public let ff: Int
+    public let slideWindow: Int
+    public let eos: Int
+    public let pad: Int
+    public let flags: Int
+}
+
+public final class MuseGlimmerWeights: @unchecked Sendable {
+    public struct Layer: @unchecked Sendable {
+        public let isGlobal: Bool
+        package let inNorm: UnsafePointer<Float>
+        package let postAttNorm: UnsafePointer<Float>
+        package let preFFNorm: UnsafePointer<Float>
+        package let postFFNorm: UnsafePointer<Float>
+        public let qkv: AntLLMMatrix
+        public let o: AntLLMMatrix
+        public let gateUp: AntLLMMatrix
+        public let down: AntLLMMatrix
+    }
+
+    public let shape: MuseGlimmerShape
+    public let rmsEps: Float
+    public let postNormEps: Float
+    public let ropeTheta: Float
+    public let qkScaleFactor: Float
+    public let outputMultiplier: Float
+    public let softcap: Float
+    package let invFreq: UnsafePointer<Float>
+    package let finalNorm: UnsafePointer<Float>
+    public let embed: AntLLMMatrix
+    public let head: AntLLMMatrix
+    public let layers: [Layer]
+    public let dflash: DFlash2Weights?
+    package let entryOffsets: [Int]
+    package let fileBase: UnsafeRawPointer
+    package let fileSize: Int
+    private final class MappedBacking: @unchecked Sendable {
+        let ptr: UnsafeMutableRawPointer
+        let size: Int
+        init(ptr: UnsafeMutableRawPointer, size: Int) { self.ptr = ptr; self.size = size }
+        deinit { ant_unmap(ptr, size) }
+    }
+    private let backing: MappedBacking
+
+    public init(path: String) throws {
+        var size = 0
+        guard let m = ant_map(path, &size) else { throw AntKernelsError.open(path) }
+        var ok = false
+        defer { if !ok { ant_unmap(m, size) } }
+
+        let c = try Container(base: UnsafeRawPointer(m), size: size)
+        guard c.family == AntLLMFamily.museGlimmer.rawValue else {
+            throw AntKernelsError.format("expected MuseGlimmer family 0x8000000D, got 0x\(String(c.family, radix: 16))")
+        }
+        let sh = try c.shape(13)
+        let s = MuseGlimmerShape(
+            layers: sh[0], width: sh[1], vocab: sh[2], maxPositions: sh[3],
+            heads: sh[4], kvHeads: sh[5], headDim: sh[6], ropeDims: sh[7],
+            ff: sh[8], slideWindow: sh[9], eos: sh[10], pad: sh[11], flags: sh[12]
+        )
+        guard s.layers > 0, s.width > 0, s.width % 32 == 0,
+              s.vocab > 0, s.vocab % 4 == 0, s.maxPositions > 0,
+              s.heads > 0, s.kvHeads > 0, s.heads % s.kvHeads == 0,
+              s.headDim > 0, s.headDim <= 128, s.headDim % 2 == 0,
+              s.ropeDims > 0, s.ropeDims <= s.headDim, s.ropeDims % 2 == 0,
+              s.ff > 0, s.ff % 32 == 0, s.slideWindow > 0,
+              s.eos >= 0, s.eos < s.vocab, s.pad >= 0, s.pad < s.vocab else {
+            throw AntKernelsError.format("invalid MuseGlimmer shape \(s)")
+        }
+
+        let t = c.table
+        let sc = try t.floats("scalars", 6)
+        let ltPtr = try t.raw("layer_types", bytes: s.layers, alignment: 1).assumingMemoryBound(to: UInt8.self)
+        let invFreq = try t.floats("rope.inv_freq", s.ropeDims / 2)
+        let finalNorm = try t.floats("norm", s.width)
+        let embed = try t.llmMatrix("embed", rows: s.vocab, cols: s.width)
+        let head = try t.llmMatrix("head", rows: s.vocab, cols: s.width)
+
+        let qDim = s.heads * s.headDim
+        let kvDim = s.kvHeads * s.headDim
+        let qkvRows = 2 * qDim + 2 * kvDim
+        var layers: [Layer] = []
+        layers.reserveCapacity(s.layers)
+        for i in 0..<s.layers {
+            layers.append(Layer(
+                isGlobal: ltPtr[i] != 0,
+                inNorm: try t.floats("l\(i).in_norm", s.width),
+                postAttNorm: try t.floats("l\(i).post_att_norm", s.width),
+                preFFNorm: try t.floats("l\(i).pre_ff_norm", s.width),
+                postFFNorm: try t.floats("l\(i).post_ff_norm", s.width),
+                qkv: try t.llmMatrix("l\(i).qkv", rows: qkvRows, cols: s.width),
+                o: try t.llmMatrix("l\(i).o", rows: s.width, cols: qDim),
+                gateUp: try t.llmMatrix("l\(i).gate_up", rows: 2 * s.ff, cols: s.width),
+                down: try t.llmMatrix("l\(i).down", rows: s.width, cols: s.ff)
+            ))
+        }
+
+        let backing = MappedBacking(ptr: m, size: size)
+        ok = true  // MappedBacking now owns the unmap on any subsequent throw.
+        let df = try DFlash2Weights(bakedIn: t, fileBase: UnsafeRawPointer(m), fileSize: size, owner: backing)
+        if let df {
+            guard df.shape.hidden == s.width, df.shape.vocab <= s.vocab else {
+                throw AntKernelsError.format("baked dflash shape mismatch: hidden \(df.shape.hidden) vs \(s.width), vocab \(df.shape.vocab) vs \(s.vocab)")
+            }
+            for tid in df.taps {
+                guard tid >= 0 && tid < s.layers else {
+                    throw AntKernelsError.format("baked dflash tap layer \(tid) out of range 0..<\(s.layers)")
+                }
+            }
+        }
+        self.shape = s
+        self.rmsEps = sc[0]
+        self.postNormEps = sc[1]
+        self.ropeTheta = sc[2]
+        self.qkScaleFactor = sc[3]
+        self.outputMultiplier = sc[4]
+        self.softcap = sc[5]
+        self.invFreq = invFreq
+        self.finalNorm = finalNorm
+        self.embed = embed
+        self.head = head
+        self.layers = layers
+        self.dflash = df
+        self.entryOffsets = t.entryOffsets
+        self.fileBase = UnsafeRawPointer(m)
+        self.fileSize = size
+        self.backing = backing
+    }
 }

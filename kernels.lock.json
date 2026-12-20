@@ -1,91 +1,91 @@
 {
   "artifacts": {
     "AntKernels.xcframework.zip": {
-      "bytes": 24358973,
-      "sha256": "c7c700cb91f4db5dc1fd9e1bce45e7e1eed17d726b50332f7f847792df260930",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/AntKernels.xcframework.zip"
+      "bytes": 27259910,
+      "sha256": "4d65a8e3194b1294aaf788f7f8698a3f85e6ca33cce9534dbbb708f447d61d5d",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/AntKernels.xcframework.zip"
     },
     "antkernels-android-arm64-v8a.tar.gz": {
-      "bytes": 5919295,
-      "sha256": "806a5259ed08ede4889227616fb9d2e2d219d2bd1b2ea975e0454601000f31f0",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-android-arm64-v8a.tar.gz"
+      "bytes": 6010784,
+      "sha256": "79088cda763132f1e5cc23fb3cae1d850af8889224b998a7a85b012d050f3cef",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-android-arm64-v8a.tar.gz"
     },
     "antkernels-android-x86_64.tar.gz": {
-      "bytes": 6464211,
-      "sha256": "3c7c8c759bb4237935883193bdd1fa0fb89910741d2e3d176a597ebbf9ab744a",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-android-x86_64.tar.gz"
+      "bytes": 6550080,
+      "sha256": "a14d57ad07b41576e509820d46f24f3349e5a9bef827a425a8c557ce63dd3607",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-android-x86_64.tar.gz"
     },
     "antkernels-linux-arm64.tar.gz": {
-      "bytes": 5909046,
-      "sha256": "d82a8a66bdc599c978693daf9fd2e7884d0a6bddb94f2a0f4fda0eb1934946ce",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-linux-arm64.tar.gz"
+      "bytes": 5986518,
+      "sha256": "ef38eea90a14b744d2e0c32ccbd4961b9374353798c813cc4f2b956e93f11fed",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-linux-arm64.tar.gz"
     },
     "antkernels-linux-x86_64.tar.gz": {
-      "bytes": 6474124,
-      "sha256": "c23911963eac82770808324762e895dbd69d9359cf4cdc7d8b16eda29f92aa2d",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-linux-x86_64.tar.gz"
+      "bytes": 6560281,
+      "sha256": "b88a6695a0a51dc1f6a5b7ba7ee30be9ef48c20ccabf51e85032785308e071b4",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-linux-x86_64.tar.gz"
     },
-    "antkernels-metallib-iphoneos-v0.1.5.tar.gz": {
-      "bytes": 3728176,
-      "sha256": "d666e9ffcc2533dc6ca7449f58e4dc0f8f685fc11b62b901f26d679258cfcf9a",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-metallib-iphoneos-v0.1.5.tar.gz"
+    "antkernels-metallib-iphoneos-v0.1.7.tar.gz": {
+      "bytes": 4225999,
+      "sha256": "9e8a6c4c27ea3dd6bc920725aa39e732eccca3c201324c86a84623f1c7178555",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-metallib-iphoneos-v0.1.7.tar.gz"
     },
-    "antkernels-metallib-iphonesimulator-v0.1.5.tar.gz": {
-      "bytes": 2818053,
-      "sha256": "f00ab475d1f1cd015b46a531b3363a41641631e37302b71361b2144dd5b0e9d6",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-metallib-iphonesimulator-v0.1.5.tar.gz"
+    "antkernels-metallib-iphonesimulator-v0.1.7.tar.gz": {
+      "bytes": 3196683,
+      "sha256": "eb58ae7ef056f4c4390f3806af6fed36ae75393b88a559666e3bb14aa30e8c29",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-metallib-iphonesimulator-v0.1.7.tar.gz"
     },
-    "antkernels-metallib-macosx-v0.1.5.tar.gz": {
-      "bytes": 3726550,
-      "sha256": "eb76bbf0031607935132b5f5aecc94c31f73e661fc5e6bd7271410f61652e535",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-metallib-macosx-v0.1.5.tar.gz"
+    "antkernels-metallib-macosx-v0.1.7.tar.gz": {
+      "bytes": 4223806,
+      "sha256": "17bdec2a906af434e2bfb952b6121612142492c71425f9ffe5a7e509aee49371",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-metallib-macosx-v0.1.7.tar.gz"
     },
     "antkernels-wasm32.tar.gz": {
-      "bytes": 786647,
-      "sha256": "3e1c55efa69cf8c6458e501cc3815022f6c11cc0502be800f53666237d9dcda9",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-wasm32.tar.gz"
+      "bytes": 790821,
+      "sha256": "588daf1e61ebcb9b75e6df4d526a265f093b683732eed8fead005a7bd7c40b8c",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-wasm32.tar.gz"
     },
     "antkernels-windows-arm64.zip": {
-      "bytes": 6034240,
-      "sha256": "24c98c25046b04060d44efc727259bb39318ae8821d576b0e1aab39dfab43fa2",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-windows-arm64.zip"
+      "bytes": 6117286,
+      "sha256": "b2e98f2ed57e2afb59599608a02cce1ca2878af8f30fb84b98588fd002dc7614",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-windows-arm64.zip"
     },
     "antkernels-windows-x64.zip": {
-      "bytes": 6605570,
-      "sha256": "1b79af1e9c0868f081a8565064c46c849e6b2e6c5cf08faedfeb6aa629cc803d",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/antkernels-windows-x64.zip"
+      "bytes": 6694399,
+      "sha256": "9bed196094c9ea0faa1177061d688c18ccf291d590127f658f46c6b3e088e69b",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/antkernels-windows-x64.zip"
     },
     "libantcuda-linux-arm64.tar.xz": {
-      "bytes": 25689312,
-      "sha256": "618f5a07c19ff66a250fd16f0f04e54f9f20b9b4df31034a411faabd650d34e9",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/libantcuda-linux-arm64.tar.xz"
+      "bytes": 25689788,
+      "sha256": "e80aea93eb286ca3532789cfc135b75798bb6c1d9b228ce13b69efcd22c8f07a",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/libantcuda-linux-arm64.tar.xz"
     },
     "libantcuda-linux-x86_64.tar.xz": {
-      "bytes": 25794932,
-      "sha256": "bfbae35a50f081b5a8a1c6d1acb4f739a7a55342422d6d290db562eeb15e372a",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/libantcuda-linux-x86_64.tar.xz"
+      "bytes": 25795008,
+      "sha256": "f87e889e26cd57eb50421a04bc6580f99abcf104906015bad0e9d89dd94ccd21",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/libantcuda-linux-x86_64.tar.xz"
     },
     "libantcuda_llm-linux-arm64.tar.xz": {
-      "bytes": 38356692,
-      "sha256": "f2830b3e779e28c6d798c89ca32d83a777ca6639e54c3e33731b55b2b51d2c15",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/libantcuda_llm-linux-arm64.tar.xz"
+      "bytes": 40543368,
+      "sha256": "80dc9dce3eb8f56f74bade800a2ad3c8abbf7e4af9ff7b8ff2450264abb2a713",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/libantcuda_llm-linux-arm64.tar.xz"
     },
     "libantcuda_llm-linux-x86_64.tar.xz": {
-      "bytes": 38498092,
-      "sha256": "effb25f41d8d8e9740242befa9200d1a63290302a06d6b1eb596a068e8fccf4d",
-      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5/libantcuda_llm-linux-x86_64.tar.xz"
+      "bytes": 40711708,
+      "sha256": "5942366b541a9b04e63f441587cb9747a449d2544332d7098f11300a593df6bf",
+      "url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7/libantcuda_llm-linux-x86_64.tar.xz"
     }
   },
-  "base_url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.5",
-  "version": "0.1.5",
+  "base_url": "https://github.com/Desert-Ant-Labs/kernels/releases/download/v0.1.7",
+  "version": "0.1.7",
   "sources": {
-    "commit": "e54e50eba0e98737081b0572a58d5fd521301445",
+    "commit": "0e5b610875957b901222fbd2c454ce6189ef3c5d",
     "copied": [
       "Sources/AntKernels/LLM",
       "Sources/CAntKernels/include",
       "Sources/CAntGPU/include"
     ],
     "by": "Tools/sync-antkernels-llm.sh",
-    "digest": "649712844833c55b04fa1c0c82406007bb002c887b7d2a9c7dfd92dea10e44eb"
+    "digest": "39af4f8f871cb26cee7a510712e3e58abff8618c1e46b381510c43611d960be2"
   }
 }
