@@ -11,8 +11,6 @@ mise.local.toml
 # own scratch dir (dal_default_scratch), and `.build/` would not match a link.
 .build
 .build-wasm-pkg/
-.build-wasm-ant-relaxed/
-.build-wasm-ant-simd128/
 .build-wasm-cores/
 .build-wasi/
 .build-antpar/
