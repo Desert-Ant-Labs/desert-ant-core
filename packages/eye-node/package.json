@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/eye",
-  "version": "7.0.2",
+  "version": "7.0.3",
   "description": "On-device photo understanding for JavaScript in Node: scenes, quality, faces, people, pets, crops and sharpness, on a prebuilt native core.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -68,8 +68,8 @@
     "README.md"
   ],
   "dependencies": {
-    "@desert-ant-labs/ant-web": "^7.0.2",
-    "@desert-ant-labs/core": "^7.0.2"
+    "@desert-ant-labs/ant-web": "^7.0.3",
+    "@desert-ant-labs/core": "^7.0.3"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"
