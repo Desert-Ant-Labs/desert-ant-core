@@ -66,7 +66,7 @@ The weights for every model are on [Hugging Face](https://huggingface.co/desert-
 
 ### Open-weight LLMs and diffusion models
 
-Desert Ant runs seven open-weight autoregressive LLMs (Qwen4-35B-A3B, Inkling-2-Mini, Qwen3.5-9B, Qwen3.5-4B, Gemma 4 E4B, Gemma 4 E2B, Ministral 3 3B) and Google's block-diffusion model (`DiffusionGemma-26B-A4B-it`) through the `LLM` Swift product, the `ai.desertant:llm` Kotlin SDK on Android and the CUDA C ABI, with built-in tokenization, chat templates, and on-demand `ModelStore` downloads. See [docs/llm.md](docs/llm.md) and [docs/diffusion.md](docs/diffusion.md).
+Desert Ant runs eight open-weight autoregressive LLMs (Muse Glimmer 1.5, Qwen4-35B-A3B, Inkling-2-Mini, Qwen3.5-9B, Qwen3.5-4B, Gemma 4 E4B, Gemma 4 E2B, Ministral 3 3B) and Google's block-diffusion model (`DiffusionGemma-26B-A4B-it`) through the `LLM` Swift product, the `ai.desertant:llm` Kotlin SDK on Android and the CUDA C ABI, with built-in tokenization, chat templates, and on-demand `ModelStore` downloads. See [docs/llm.md](docs/llm.md) and [docs/diffusion.md](docs/diffusion.md).
 
 ## Swift
 
@@ -75,7 +75,7 @@ On Apple platforms, the Swift package requires iOS 18+, macOS 15+, tvOS 18+, vis
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
 ```
 
 Then add a product for each model you use, such as `Emo`. Your app includes only the models you add.
@@ -95,7 +95,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("ai.desertant:bom:7.0.2"))
+    implementation(platform("ai.desertant:bom:7.0.3"))
     implementation("ai.desertant:emo")
     implementation("ai.desertant:redact")
     implementation("ai.desertant:clear")
@@ -200,7 +200,7 @@ For [offline use](docs/notes/offline.md), put the weights and supporting files i
 Our Hugging Face repos use [Xet](https://huggingface.co/docs/hub/en/xet/index) storage, which splits each file into deduplicated chunks that download in parallel instead of as one stream. On Apple platforms, the Swift package can download through Xet when you turn on a package trait:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3",
         traits: ["Xet"])
 ```
 

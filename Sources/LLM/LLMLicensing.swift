@@ -61,8 +61,8 @@ extension LLM {
         ("gemma-4-e2b.antk", .gemma4E2BStandard),
     ]
 
-    private static func descriptorFamilyID(_ descriptor: LLMDescriptor) -> UInt32 {
-        descriptor.isDiffusion ? diffusionGemmaFamilyID : descriptor.family.rawValue
+    package static func descriptorFamilyID(_ descriptor: LLMDescriptor) -> UInt32 {
+        descriptor.familyID
     }
 
     private static func matchCurated(fileName: String, familyID: UInt32) -> LLMDescriptor? {

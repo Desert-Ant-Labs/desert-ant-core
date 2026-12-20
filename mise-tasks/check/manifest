@@ -27,7 +27,8 @@ const eq = (where, found, want, what) => {
 const LIFECYCLE = ["stable", "beta", "experimental", "closed-beta", "deprecated"];
 const VISIBILITY = ["public", "internal"];
 const STATUS = ["live", "planned", "none"];
-const PLATFORMS = ["apple", "android", "linux", "windows", "web", "node"];
+// `apple` is every Apple OS; `macos` alone is for a model too large for an iPhone, Apple TV or Vision Pro.
+const PLATFORMS = ["apple", "macos", "android", "linux", "windows", "web", "node"];
 const SOURCE = ["hub", "bundled", "none"];
 // Lowercase kebab-case, with a dot allowed inside a version, as in qwen3.5: the
 // tag the Hub already files that family under.
@@ -195,7 +196,7 @@ if (String(tongue.codes) !== String(derived))
   fail("tongue", `languages.codes disagree with tongue_meta.json (${derived.length} derived, ${tongue.codes.length} listed)`);
 
 // External and curated LLMs: manifest.llms must agree field by field with Sources/LLM/LLMCatalog.swift.
-const LLM_FAMILIES = ["gemma4", "qwen35", "hybrid", "inkling", "dense", "gptoss", "diffusionGemma"];
+const LLM_FAMILIES = ["gemma4", "qwen35", "hybrid", "inkling", "dense", "gptoss", "diffusionGemma", "museGlimmer"];
 const LLM_ORIGINS = ["converted", "desertAnt"];
 const llms = manifest.llms ?? [];
 if (!Array.isArray(llms)) fail("manifest.json", "llms must be an array");

@@ -357,7 +357,7 @@ public func llmAndroidInfo(_ env: HostEnv, _ cls: jclass?, _ handle: jlong) -> j
     guard let llm = model(handle) else { return nil }
     let info = llm.info
     var w = FFIWriter()
-    w.string(info.family.description)
+    w.string(info.familyName)
     w.u32(info.vocab)
     w.u32(info.layers)
     w.u32(info.width)
@@ -501,7 +501,7 @@ public func llmAndroidDescriptorInfo(_ env: HostEnv, _ cls: jclass?, _ descripto
     guard let d = descriptor(text(env, descriptorId)) else { return nil }
     var w = FFIWriter()
     w.string(d.displayName)
-    w.string(d.family.description)
+    w.string(d.familyName)
     w.f64(Double(d.approximateBytes))
     w.f64(Double(d.minimumMemoryBytes))
     w.u32(d.isDiffusion ? 1 : 0)

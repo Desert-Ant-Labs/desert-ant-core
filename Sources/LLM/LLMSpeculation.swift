@@ -23,6 +23,7 @@ extension LLMSpeculativeMethod {
         switch family {
         case AntLLMFamily.qwen35.rawValue, AntLLMFamily.hybrid.rawValue, AntLLMFamily.inkling.rawValue: self = .mtp
         case AntLLMFamily.dense.rawValue, AntLLMFamily.gptoss.rawValue: self = .eagle3
+        case museGlimmerFamilyID: self = .dflash
         default: return nil
         }
     }
@@ -174,6 +175,20 @@ extension GptOssMetalModel: LLMSpeculatingModel {
     var speculationCounts: LLMSpeculationCounts? { LLMSpeculationCounts(lastSpeculativeStats, method: .eagle3) }
     #endif
 }
+
+#if ANTKERNELS_HAS_MUSE_GLIMMER
+extension MuseGlimmerMetalModel: LLMSpeculatingModel {
+    func setSpeculating(_ on: Bool) { useDFlash = on }
+    #if ANTKERNELS_HAS_SPECULATION_CONTROL
+    var speculationCounts: LLMSpeculationCounts? { LLMSpeculationCounts(lastSpeculationStats, fallback: .dflash) }
+    #else
+    var speculationCounts: LLMSpeculationCounts? {
+        guard let st = lastSpeculationStats else { return nil }
+        return .ran(rounds: st.rounds, drafted: st.drafted, accepted: st.accepted, method: .dflash)
+    }
+    #endif
+}
+#endif
 #endif
 
 // Vulkan: with the switch, Gemma 4, dense, Inkling, Qwen3.5 and hybrid models route their own generate call to their
@@ -207,6 +222,13 @@ extension HybridVulkanModel: LLMSpeculatingModel {
     func setSpeculating(_ on: Bool) { speculative = on }
     var speculationCounts: LLMSpeculationCounts? { LLMSpeculationCounts(lastSpeculationStats, fallback: .mtp) }
 }
+
+#if ANTKERNELS_HAS_MUSE_GLIMMER
+extension MuseGlimmerVulkanModel: LLMSpeculatingModel {
+    func setSpeculating(_ on: Bool) { useDFlash = on }
+    var speculationCounts: LLMSpeculationCounts? { LLMSpeculationCounts(lastSpeculationStats, fallback: .dflash) }
+}
+#endif
 #elseif canImport(CAntGPU)
 extension Gemma4VulkanModel {
     /// What the last generateEagle3 or generateAssistant call did, by the draft it ran; read only right after one.

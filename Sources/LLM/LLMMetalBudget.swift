@@ -28,6 +28,8 @@ package struct LLMMetalBudget: Sendable, Equatable {
 
     /// The weights the Metal model keeps in GPU buffers.
     package let residentBytes: UInt64
+    /// Fixed scratch buffers allocated at open that do not scale with context (for example DFlash-2 drafter scratch).
+    package let scratchBytes: UInt64
     package let caches: [Cache]
     package let ropeBytesPerPosition: UInt64
     package let maxPositions: Int
@@ -44,6 +46,10 @@ package struct LLMMetalBudget: Sendable, Equatable {
     static let maxCaches = 4096
     /// The largest head count, head size, window or position count a shape may name.
     static let maxDimension = 1 << 24
+    /// Above this capacity, growing Metal caches step linearly by `linearGrowthStep` instead of doubling, matching
+    /// `AntLLMKVDefaults` in the kernels.
+    package static let linearGrowthThreshold = 65_536
+    package static let linearGrowthStep = 32_768
     /// The positions a growing Metal model's caches start with, the kernels' first KV capacity on this platform.
     #if os(iOS) || os(tvOS) || os(visionOS)
     package static let initialCapacity = 2048
@@ -51,9 +57,10 @@ package struct LLMMetalBudget: Sendable, Equatable {
     package static let initialCapacity = 4096
     #endif
 
-    package init(residentBytes: UInt64, caches: [Cache], ropeBytesPerPosition: UInt64 = 0, maxPositions: Int,
-                 growsFrom: Int? = LLMMetalBudget.initialCapacity) {
+    package init(residentBytes: UInt64, scratchBytes: UInt64 = 0, caches: [Cache], ropeBytesPerPosition: UInt64 = 0,
+                 maxPositions: Int, growsFrom: Int? = LLMMetalBudget.initialCapacity) {
         self.residentBytes = residentBytes
+        self.scratchBytes = scratchBytes
         self.caches = caches
         self.ropeBytesPerPosition = ropeBytesPerPosition
         self.maxPositions = maxPositions
@@ -71,13 +78,19 @@ package struct LLMMetalBudget: Sendable, Equatable {
         return sum
     }
 
-    /// The capacity the caches hold just before their last growth to `context`, which doubles from `growsFrom`; nil
-    /// when they never grow on the way there.
+    /// The capacity the caches hold just before their last growth to `context`, doubling from `growsFrom` up to
+    /// `linearGrowthThreshold` (65,536) and stepping by `linearGrowthStep` (32,768) above it; nil when they never
+    /// grow on the way there.
     package func capacityBeforeLastGrowth(_ context: Int) -> Int? {
         guard let start = growsFrom, start < context else { return nil }
         var cap = max(1, start)
-        while cap * 2 < context { cap *= 2 }
-        return cap
+        while cap < Self.linearGrowthThreshold {
+            let next = cap * 2
+            if next >= context { return cap }
+            cap = next
+        }
+        let steps = (context - 1 - cap) / Self.linearGrowthStep
+        return cap + steps * Self.linearGrowthStep
     }
 
     /// Everything the model needs from the working set at `context`, headroom included. A model whose caches grow
@@ -85,7 +98,7 @@ package struct LLMMetalBudget: Sendable, Equatable {
     package func neededBytes(context: Int) -> UInt64 {
         let caches: UInt64 = contextBytes(context)
         let replaced: UInt64 = capacityBeforeLastGrowth(context).map { contextBytes($0) } ?? 0
-        return residentBytes + caches + replaced + Self.headroom
+        return residentBytes + scratchBytes + caches + replaced + Self.headroom
     }
 
     package func fits(context: Int, workingSet: UInt64) -> Bool {
@@ -157,13 +170,27 @@ package struct LLMMetalBudget: Sendable, Equatable {
         guard shape.count == shapeBytes.count / 4 else { return nil }
         let mtp = AntContainer.entryBytes(atPath: path, name: "mtp.enorm") != nil
             || AntContainer.entryBytes(atPath: path, name: "mtp.shape") != nil
+        var dflashShape: [Int]? = nil
+        if family == museGlimmerFamilyID, let dfBytes = AntContainer.entryBytes(atPath: path, name: "dflash.shape") {
+            guard dfBytes.count >= 16 * 4, dfBytes.count % 4 == 0 else { return nil }
+            let words: [Int] = stride(from: 0, to: 16 * 4, by: 4).compactMap { (o: Int) -> Int? in
+                let b0: UInt32 = UInt32(dfBytes[o])
+                let b1: UInt32 = UInt32(dfBytes[o + 1]) << 8
+                let b2: UInt32 = UInt32(dfBytes[o + 2]) << 16
+                let b3: UInt32 = UInt32(dfBytes[o + 3]) << 24
+                return Int(exactly: b0 | b1 | b2 | b3)
+            }
+            guard words.count == 16 else { return nil }
+            dflashShape = words
+        }
         self.init(family: family, shape: shape, layerTypes: AntContainer.entryBytes(atPath: path, name: "layer_types") ?? [],
-                  hasMTP: mtp, residentBytes: residentBytes)
+                  hasMTP: mtp, dflashShape: dflashShape, residentBytes: residentBytes)
     }
 
     /// The budget of a model of container family `family` with these "shape" words and "layer_types" bytes, as its
     /// file holds them; nil for a family without a Metal model here or a shape that names no layers.
-    package init?(family: UInt32, shape sh: [Int], layerTypes types: [UInt8], hasMTP: Bool, residentBytes: UInt64) {
+    package init?(family: UInt32, shape sh: [Int], layerTypes types: [UInt8], hasMTP: Bool,
+                  dflashShape: [Int]? = nil, residentBytes: UInt64) {
         func word(_ i: Int) -> Int { i < sh.count ? sh[i] : 0 }
         let layers = word(0)
         // A corrupt shape gets no budget, so the model's own open reports it, rather than this building a cache list
@@ -182,6 +209,7 @@ package struct LLMMetalBudget: Sendable, Equatable {
 
         var caches: [Cache] = []
         var rope: UInt64 = 0
+        var scratchBytes: UInt64 = 0
         var maxPositions = word(3)
         var growsFrom: Int? = Self.initialCapacity
         if family == diffusionGemmaFamilyID {
@@ -198,6 +226,80 @@ package struct LLMMetalBudget: Sendable, Equatable {
                 }
             }
             rope = (dim(word(7)) + dim(word(8))) * 4
+        } else if family == museGlimmerFamilyID {
+            // shape: layers, width, vocab, maxPositions, heads, kvHeads, headDim, ropeDims, ff, slideWindow, eos, pad, flags.
+            // Sliding layers use fixed FP16 rings of `window + chunk + 64` (defaultPrefillChunk = 576); global NoPE
+            // layers grow lazily with Q8_0 (144 B/head = 9/8 B/val) when headDim == 128 && heads == 32 && kvHeads == 2,
+            // else FP16. RoPE uses a 256B invFreq buffer on the fly (no per-position table).
+            let heads = word(4), kvHeads = word(5), headDim = word(6), window = Int(dim(word(9)))
+            let mgChunk = max(Self.passRows, 576)
+            let useQ8Global = (headDim == 128 && heads == 32 && kvHeads == 2)
+            let globalRow: UInt64 = useQ8Global ? (dim(kvHeads) * 144 * 2) : row(kvHeads, headDim)
+            let fp16Row = row(kvHeads, headDim)
+            for i in 0..<layers {
+                if isFull(i) || window <= 0 {
+                    caches.append(Cache(bytesPerPosition: globalRow, ring: nil))
+                } else {
+                    caches.append(Cache(bytesPerPosition: fp16Row, ring: window + mgChunk + 64))
+                }
+            }
+            if let df = dflashShape {
+                // dflash.shape: layers, hidden, heads, kvHeads, headDim, ff, block, nTaps, maskToken, convKernel,
+                // convGroup, selRank, selTopK, window, vocab, flags.
+                guard df.count >= 16 else { return nil }
+                let dfLayers = df[0], dfHidden = dim(df[1]), dfHeads = dim(df[2])
+                let dfKVHeads = df[3], dfHeadDim = df[4], dfFF = dim(df[5])
+                let dfBlock = df[6], dfNTaps = df[7]
+                let dfConvK = df[9], dfConvG = df[10], dfSelRank = df[11], dfSelTopK = df[12]
+                let dfWindow = Int(dim(df[13])), dfFlags = df[15]
+                let isDF2 = (dfFlags & 1) != 0
+                guard dfLayers >= 1, dfLayers <= 8,
+                      dfBlock >= 2, dfBlock <= 64,
+                      dfNTaps >= 1, dfNTaps <= 64,
+                      dfKVHeads > 0, dfHeadDim > 0, dfHeadDim <= 128,
+                      (!isDF2 || (dfConvK >= 1 && dfConvK <= dfBlock && dfConvG >= 1 && dfSelRank >= 1 && dfSelTopK >= 1 && dfSelTopK <= 16))
+                else { return nil }
+                let dfRow = row(dfKVHeads, dfHeadDim)
+                let dfRing: Int? = dfWindow > 0 ? dfWindow + mgChunk + 64 : nil
+                for _ in 0..<dfLayers {
+                    caches.append(Cache(bytesPerPosition: dfRow, ring: dfRing))
+                }
+                // Match MuseGlimmerMetalModel DFlash-2 scratch buffers (invFreq, gAuxH, gDFCtx*, gDFX..gDFVerifyIn).
+                let scChunk = UInt64(max(max(32, dfBlock), min(mgChunk, max(1, maxPositions))))
+                let b = UInt64(dfBlock)
+                let convRows: UInt64 = isDF2 ? (2 * dim(dfConvK) * (dfHidden / max(1, dim(dfConvG)))) : 4
+                let dfKVDim = dim(dfKVHeads) * dim(dfHeadDim)
+                let dfQDim = dfHeads * dim(dfHeadDim)
+                let maxChunkB = max(scChunk, b)
+                var sc: UInt64 = 0
+                func addScratch(_ term: UInt64) {
+                    let (sum, overflow) = sc.addingReportingOverflow(term)
+                    if overflow { corrupt = true } else { sc = sum }
+                }
+                addScratch((dim(dfHeadDim) / 2) * 4)
+                addScratch(scChunk * UInt64(dfNTaps) * dfHidden * 2)  // gAuxH
+                addScratch(scChunk * dfHidden * 4)                    // gDFCtx
+                addScratch(scChunk * dfHidden * 2)                    // gDFCtxH
+                addScratch(b * dfHidden * 4)                          // gDFX
+                addScratch(b * dfHidden * 2)                          // gDFHN
+                addScratch(b * dfHidden * 2)                          // gDFConvTmpH
+                addScratch(b * convRows * 4)                          // gDFDelta
+                addScratch(b * dfQDim * 4)                            // gDFQ
+                addScratch(maxChunkB * dfKVDim * 4)                   // gDFK
+                addScratch(maxChunkB * dfKVDim * 4)                   // gDFV
+                addScratch(b * dfQDim * 2)                            // gDFAtt
+                addScratch(b * dfFF * 4)                              // gDFGate
+                addScratch(b * dfFF * 4)                              // gDFUp
+                addScratch(b * dfFF * 2)                              // gDFMLP
+                addScratch(b * dfHidden * 4)                          // gDFOut
+                addScratch(b * UInt64(max(1, dfSelTopK)) * 4)         // gDFCandIds
+                addScratch(b * UInt64(max(1, dfSelTopK)) * 4)         // gDFCandVals
+                addScratch(b * UInt64(max(1, dfSelRank)) * 4)         // gDFSelProj
+                addScratch(b * 4)                                     // gDFBlockTok
+                addScratch(b * 4)                                     // gDFVerifyIn
+                scratchBytes = sc
+            }
+            rope = 0
         } else {
             switch AntLLMFamily(rawValue: family) {
             case .qwen35:
@@ -255,9 +357,9 @@ package struct LLMMetalBudget: Sendable, Equatable {
         }
         // Past 4GiB of cache a position, a shape is corrupt; below it, the budget's sums at any context fit UInt64.
         let perPosition = caches.reduce(UInt64(0)) { $0 + $1.bytesPerPosition } + rope
-        guard maxPositions > 0, dim(maxPositions) > 0, !corrupt, perPosition <= 1 << 32 else { return nil }
-        self.init(residentBytes: residentBytes, caches: caches, ropeBytesPerPosition: rope, maxPositions: maxPositions,
-                  growsFrom: growsFrom)
+        guard maxPositions > 0, dim(maxPositions) > 0, !corrupt, perPosition <= 1 << 32, scratchBytes <= 1 << 36 else { return nil }
+        self.init(residentBytes: residentBytes, scratchBytes: scratchBytes, caches: caches, ropeBytesPerPosition: rope,
+                  maxPositions: maxPositions, growsFrom: growsFrom)
     }
 }
 #endif

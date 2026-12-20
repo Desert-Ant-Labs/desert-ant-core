@@ -136,6 +136,14 @@ public struct LLMModelInfo: Sendable, Equatable {
     public let isDiffusion: Bool
     public let canvasLength: Int?
 
+    /// Canonical container family name (`"muse_glimmer"`, `"diffusion_gemma"`, etc.), accurate even when the linked
+    /// `AntKernels` binary does not yet define a dedicated `AntLLMFamily` enum case.
+    public var familyName: String {
+        if familyID == museGlimmerFamilyID { return "muse_glimmer" }
+        if familyID == diffusionGemmaFamilyID { return "diffusion_gemma" }
+        return family.description
+    }
+
     public init(
         family: AntLLMFamily,
         vocab: Int,
@@ -646,7 +654,7 @@ public final class LLM: @unchecked Sendable {
     ) -> Int {
         let isSlidingWindow: Bool
         let isHybrid: Bool
-        if familyID == diffusionGemmaFamilyID {
+        if familyID == diffusionGemmaFamilyID || familyID == museGlimmerFamilyID {
             isSlidingWindow = true
             isHybrid = false
         } else if let family = AntLLMFamily(rawValue: familyID) {
@@ -656,6 +664,11 @@ public final class LLM: @unchecked Sendable {
                 isHybrid = false
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             case .diffusionGemma:
+                isSlidingWindow = true
+                isHybrid = false
+            #endif
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmer:
                 isSlidingWindow = true
                 isHybrid = false
             #endif
@@ -970,6 +983,29 @@ public final class LLM: @unchecked Sendable {
         }
     }
 
+    /// Resolves the backend for Muse Glimmer when Swift kernels (`ANTKERNELS_HAS_MUSE_GLIMMER`) are not linked and
+    /// only CUDA is available.
+    package static func resolveCUDAOnlyMuseGlimmerBackend(
+        preference: LLMBackendPreference,
+        hasCUDA: Bool
+    ) throws -> LLMBackend {
+        guard hasCUDA else {
+            throw LLMError.unsupportedFamily(
+                "Muse Glimmer requires Ant Kernels built with Muse Glimmer support, or CUDA"
+            )
+        }
+        switch preference {
+        case .auto, .gpu, .cuda:
+            return .cuda
+        case .cpu:
+            throw LLMError.unsupportedBackend("Muse Glimmer CPU backend is not linked in this build")
+        case .metal:
+            throw LLMError.unsupportedBackend("Muse Glimmer Metal backend is not linked in this build")
+        case .vulkan:
+            throw LLMError.unsupportedBackend("Muse Glimmer Vulkan backend is not linked in this build")
+        }
+    }
+
     public static func load(
         path: String,
         tokenizerPath: String? = nil,
@@ -1090,6 +1126,43 @@ public final class LLM: @unchecked Sendable {
             } catch {
                 throw LLMError.loadFailed("\(error)")
             }
+        } else if hdr.family == museGlimmerFamilyID {
+            do {
+                #if ANTKERNELS_HAS_MUSE_GLIMMER
+                let w = try MuseGlimmerWeights(path: path)
+                let s = w.shape
+                let fam: AntLLMFamily = .museGlimmer
+                let supportsMetal = hasMetalDevice && s.headDim > 0 && s.headDim <= 128 && s.headDim % 2 == 0
+                    && s.width % 32 == 0
+                let supportsVulkan = hasVulkanDevice
+                let resolved = try Self.resolveBackendForLoad(
+                    preference: backend,
+                    isDiffusion: false,
+                    supportsMetal: supportsMetal,
+                    supportsVulkan: supportsVulkan,
+                    autoUsesVulkan: autoUsesVulkan,
+                    hasCUDA: hasCUDA
+                )
+                #else
+                let resolved = try Self.resolveCUDAOnlyMuseGlimmerBackend(preference: backend, hasCUDA: hasCUDA)
+                let s = try MuseGlimmerContainerShape.read(atPath: path)
+                let fam: AntLLMFamily = .dense
+                #endif
+                info = LLMModelInfo(
+                    family: fam,
+                    vocab: s.vocab,
+                    layers: s.layers,
+                    width: s.width,
+                    maxPositions: s.maxPositions,
+                    eos: s.eos,
+                    backend: resolved,
+                    familyID: museGlimmerFamilyID
+                )
+            } catch let e as LLMError {
+                throw e
+            } catch {
+                throw LLMError.loadFailed("\(error)")
+            }
         } else {
             guard let family = AntLLMFamily(rawValue: hdr.family) else {
                 throw LLMError.unsupportedFamily("family 0x\(String(hdr.family, radix: 16)) (version \(hdr.version)) is not an LLM family")
@@ -1197,6 +1270,10 @@ public final class LLM: @unchecked Sendable {
                 #if ANTKERNELS_HAS_DIFFUSION_GEMMA
                 case .diffusionGemma:
                     throw LLMError.loadFailed("unreachable diffusionGemma dispatch")
+                #endif
+                #if ANTKERNELS_HAS_MUSE_GLIMMER
+                case .museGlimmer:
+                    throw LLMError.loadFailed("unreachable museGlimmer dispatch")
                 #endif
                 @unknown default:
                     throw LLMError.unsupportedFamily("unknown family \(family.rawValue)")
@@ -1515,6 +1592,9 @@ public final class LLMSession: @unchecked Sendable {
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case diffusionGemma(DiffusionGemmaModel)
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case museGlimmer(MuseGlimmerModel)
+        #endif
         #if canImport(Metal)
         case qwen35Metal(Qwen35MetalModel)
         case gemma4Metal(Gemma4MetalModel)
@@ -1524,6 +1604,9 @@ public final class LLMSession: @unchecked Sendable {
         case gptossMetal(GptOssMetalModel)
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case diffusionGemmaMetal(DiffusionGemmaMetalModel)
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case museGlimmerMetal(MuseGlimmerMetalModel)
         #endif
         #endif
         #if canImport(CAntGPU)
@@ -1535,6 +1618,9 @@ public final class LLMSession: @unchecked Sendable {
         case gptossVulkan(GptOssVulkanModel)
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case diffusionGemmaVulkan(DiffusionGemmaVulkanModel)
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case museGlimmerVulkan(MuseGlimmerVulkanModel)
         #endif
         #endif
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
@@ -1643,11 +1729,19 @@ public final class LLMSession: @unchecked Sendable {
         case .diffusionGemma:
             return .cpu
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer:
+            return .cpu
+        #endif
         #if canImport(Metal)
         case .qwen35Metal, .gemma4Metal, .hybridMetal, .inklingMetal, .denseMetal, .gptossMetal:
             return .metal
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaMetal:
+            return .metal
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerMetal:
             return .metal
         #endif
         #endif
@@ -1656,6 +1750,10 @@ public final class LLMSession: @unchecked Sendable {
             return .vulkan
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaVulkan:
+            return .vulkan
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerVulkan:
             return .vulkan
         #endif
         #endif
@@ -1709,7 +1807,7 @@ public final class LLMSession: @unchecked Sendable {
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate
         self.instructions = instructions
-        let opened = try Self.openEngine(path: path, family: family, isDiffusion: isDiffusion,
+        let opened = try Self.openEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion,
                                          context: context, threads: threads,
                                          backend: backend, allowCUDA: allowCUDA, checkHardware: checkHardware)
         self.engine = opened.engine
@@ -1771,7 +1869,7 @@ public final class LLMSession: @unchecked Sendable {
     }
 
     #if canImport(Metal)
-    private static func openMetalEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int,
+    private static func openMetalEngine(path: String, family: AntLLMFamily, familyID: UInt32, isDiffusion: Bool, context: Int,
                                         checkHardware: Bool) throws -> Engine {
         // The open would succeed and the first command buffer fail out of GPU memory, unless the caller turned the
         // hardware checks off.
@@ -1787,6 +1885,13 @@ public final class LLMSession: @unchecked Sendable {
             )
             #endif
         }
+        if familyID == museGlimmerFamilyID {
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            return .museGlimmerMetal(try MuseGlimmerMetalModel(path: path, context: context))
+            #else
+            throw LLMError.unsupportedBackend("Muse Glimmer Metal backend is not linked in this build")
+            #endif
+        }
         switch family {
         case .qwen35: return .qwen35Metal(try Qwen35MetalModel(path: path, context: context))
         case .gemma4: return .gemma4Metal(try Gemma4MetalModel(path: path, context: context))
@@ -1798,6 +1903,10 @@ public final class LLMSession: @unchecked Sendable {
         case .diffusionGemma:
             return .diffusionGemmaMetal(try DiffusionGemmaMetalModel(path: path, context: context))
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer:
+            return .museGlimmerMetal(try MuseGlimmerMetalModel(path: path, context: context))
+        #endif
         @unknown default:
             throw LLMError.unsupportedFamily("unknown family \(family.rawValue)")
         }
@@ -1805,7 +1914,7 @@ public final class LLMSession: @unchecked Sendable {
     #endif
 
     #if canImport(CAntGPU)
-    private static func openVulkanEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int, threads: Int,
+    private static func openVulkanEngine(path: String, family: AntLLMFamily, familyID: UInt32, isDiffusion: Bool, context: Int, threads: Int,
                                          checkHardware: Bool) throws -> Engine {
         if checkHardware, let why = LLMVulkanHealth.vulkanMemoryRefusal(path: path, context: context) {
             throw LLMError.incompatibleHardware(why)
@@ -1815,6 +1924,13 @@ public final class LLMSession: @unchecked Sendable {
             return .diffusionGemmaVulkan(try DiffusionGemmaVulkanModel(path: path, context: context, threads: threads))
             #else
             throw LLMError.unsupportedBackend("DiffusionGemma Vulkan backend is not linked in this build")
+            #endif
+        }
+        if familyID == museGlimmerFamilyID {
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            return .museGlimmerVulkan(try MuseGlimmerVulkanModel(path: path, context: context))
+            #else
+            throw LLMError.unsupportedBackend("Muse Glimmer Vulkan backend is not linked in this build")
             #endif
         }
         switch family {
@@ -1828,18 +1944,29 @@ public final class LLMSession: @unchecked Sendable {
         case .diffusionGemma:
             return .diffusionGemmaVulkan(try DiffusionGemmaVulkanModel(path: path, context: context, threads: threads))
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer:
+            return .museGlimmerVulkan(try MuseGlimmerVulkanModel(path: path, context: context))
+        #endif
         @unknown default:
             throw LLMError.unsupportedFamily("unknown family \(family.rawValue)")
         }
     }
     #endif
 
-    private static func openCPUEngine(path: String, family: AntLLMFamily, isDiffusion: Bool, context: Int, threads: Int) throws -> Engine {
+    private static func openCPUEngine(path: String, family: AntLLMFamily, familyID: UInt32, isDiffusion: Bool, context: Int, threads: Int) throws -> Engine {
         if isDiffusion {
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             return .diffusionGemma(try DiffusionGemmaModel(path: path, context: context, threads: threads))
             #else
             throw LLMError.unsupportedBackend("DiffusionGemma CPU backend is not linked in this build")
+            #endif
+        }
+        if familyID == museGlimmerFamilyID {
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            return .museGlimmer(try MuseGlimmerModel(path: path, context: context, threads: threads))
+            #else
+            throw LLMError.unsupportedBackend("Muse Glimmer CPU backend is not linked in this build")
             #endif
         }
         switch family {
@@ -1853,6 +1980,10 @@ public final class LLMSession: @unchecked Sendable {
         case .diffusionGemma:
             return .diffusionGemma(try DiffusionGemmaModel(path: path, context: context, threads: threads))
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer:
+            return .museGlimmer(try MuseGlimmerModel(path: path, context: context, threads: threads))
+        #endif
         @unknown default:
             throw LLMError.unsupportedFamily("unknown family \(family.rawValue)")
         }
@@ -1864,9 +1995,52 @@ public final class LLMSession: @unchecked Sendable {
         failures.isEmpty ? nil : "\(failures.joined(separator: "; ")); falling back to \(backend.displayName)"
     }
 
+    /// Whether this build only supports Muse Glimmer through CUDA (Swift Metal, Vulkan, and CPU kernels are not linked).
+    package static func isCUDAOnlyMuseGlimmer(familyID: UInt32) -> Bool {
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        return false
+        #else
+        return familyID == museGlimmerFamilyID
+        #endif
+    }
+
+    /// Error to surface when a CUDA-only Muse Glimmer open fails under `.auto` or `.gpu`, preserving CUDA failure notes.
+    package static func cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: [String], allowCUDA: Bool) -> LLMError {
+        if !allowCUDA {
+            return .unsupportedBackend(
+                "Muse Glimmer only has a CUDA backend in this build, and CUDA cannot sample with these settings; pass temperature 0, or a top-k of at most 1024"
+            )
+        }
+        if !fallbackNotes.isEmpty {
+            return .loadFailed(
+                "Muse Glimmer CUDA backend failed (\(fallbackNotes.joined(separator: "; "))); no other Muse Glimmer backend is linked in this build"
+            )
+        }
+        return .unsupportedBackend("Muse Glimmer requires Ant Kernels built with Muse Glimmer support, or CUDA")
+    }
+
+    /// Error to throw before releasing a live CUDA engine when sampling cannot fall back to another backend.
+    package static func cudaSamplingFallbackError(
+        preferredBackend: LLMBackendPreference,
+        isCUDAOnlyMuseGlimmer: Bool
+    ) -> LLMError? {
+        if preferredBackend == .cuda {
+            return .unsupportedBackend(
+                "CUDA backend requested, but this model cannot sample on CUDA with these settings; pass temperature 0, or a top-k of at most 1024"
+            )
+        }
+        if isCUDAOnlyMuseGlimmer {
+            return .unsupportedBackend(
+                "Muse Glimmer only has a CUDA backend in this build, and CUDA cannot sample with these settings; pass temperature 0, or a top-k of at most 1024"
+            )
+        }
+        return nil
+    }
+
     private static func openEngine(
         path: String,
         family: AntLLMFamily,
+        familyID: UInt32,
         isDiffusion: Bool,
         context: Int,
         threads: Int,
@@ -1875,18 +2049,22 @@ public final class LLMSession: @unchecked Sendable {
         checkHardware: Bool = true
     ) throws -> (engine: Engine, fallbackReason: String?) {
         let avail = availableBackendSummary(isDiffusion: isDiffusion)
+        let cudaOnlyMG = isCUDAOnlyMuseGlimmer(familyID: familyID)
         do {
             switch backend {
             case .cpu:
-                return (try openCPUEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads), nil)
+                return (try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads), nil)
 
             case .metal:
+                if cudaOnlyMG {
+                    throw LLMError.unsupportedBackend("Muse Glimmer Metal backend is not linked in this build")
+                }
                 #if canImport(Metal)
                 guard MTLCreateSystemDefaultDevice() != nil else {
                     throw LLMError.unsupportedBackend("Metal backend requested, but no Metal GPU is available on this device (available: \(avail))")
                 }
                 do {
-                    return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                    return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
                                                    checkHardware: checkHardware), nil)
                 } catch let e as LLMError {
                     throw e
@@ -1917,12 +2095,15 @@ public final class LLMSession: @unchecked Sendable {
                 #endif
 
             case .vulkan:
+                if cudaOnlyMG {
+                    throw LLMError.unsupportedBackend("Muse Glimmer Vulkan backend is not linked in this build")
+                }
                 #if canImport(CAntGPU)
                 if let why = LLMVulkanHealth.vulkanRequestRefusal(available: avail) {
                     throw LLMError.unsupportedBackend(why)
                 }
                 do {
-                    return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                    return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
                                                  checkHardware: checkHardware), nil)
                 } catch let e as LLMError {
                     throw e
@@ -1945,10 +2126,13 @@ public final class LLMSession: @unchecked Sendable {
                     }
                 }
                 #endif
+                if cudaOnlyMG {
+                    throw Self.cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: gpuFailures, allowCUDA: allowCUDA)
+                }
                 #if canImport(Metal)
                 if MTLCreateSystemDefaultDevice() != nil {
                     do {
-                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                        return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
                                                    checkHardware: checkHardware),
                                 fallbackReason(gpuFailures + hardwareRefusals, to: .metal))
                     } catch LLMError.incompatibleHardware(let why) {
@@ -1964,7 +2148,7 @@ public final class LLMSession: @unchecked Sendable {
                 #if canImport(CAntGPU)
                 if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                        return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
                                                      checkHardware: checkHardware),
                                 fallbackReason(gpuFailures + hardwareRefusals, to: .vulkan))
                     } catch LLMError.incompatibleHardware(let why) {
@@ -1997,12 +2181,15 @@ public final class LLMSession: @unchecked Sendable {
                     }
                 }
                 #endif
+                if cudaOnlyMG {
+                    throw Self.cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: fallbackNotes, allowCUDA: allowCUDA)
+                }
                 #if canImport(Metal)
                 if let refusal = LLM.metalContextRefusal(path: path, context: context) {
                     fallbackNotes.append(refusal)
                 } else if MTLCreateSystemDefaultDevice() != nil {
                     do {
-                        return (try openMetalEngine(path: path, family: family, isDiffusion: isDiffusion, context: context,
+                        return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
                                                    checkHardware: checkHardware),
                                 fallbackReason(fallbackNotes, to: .metal))
                     } catch {
@@ -2018,7 +2205,7 @@ public final class LLMSession: @unchecked Sendable {
                     fallbackNotes.append(why)
                 } else if LLMVulkanContext.isAvailable {
                     do {
-                        return (try openVulkanEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads,
+                        return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
                                                      checkHardware: checkHardware),
                                 fallbackReason(fallbackNotes, to: .vulkan))
                     } catch {
@@ -2026,7 +2213,7 @@ public final class LLMSession: @unchecked Sendable {
                     }
                 }
                 #endif
-                let cpuEngine = try openCPUEngine(path: path, family: family, isDiffusion: isDiffusion, context: context, threads: threads)
+                let cpuEngine = try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads)
                 return (cpuEngine, fallbackReason(fallbackNotes, to: .cpu))
             }
         } catch let e as LLMError {
@@ -2054,6 +2241,9 @@ public final class LLMSession: @unchecked Sendable {
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemma(let m): return m.position
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer(let m): return m.position
+        #endif
         #if canImport(Metal)
         case .qwen35Metal(let m): return m.position
         case .gemma4Metal(let m): return m.position
@@ -2063,6 +2253,9 @@ public final class LLMSession: @unchecked Sendable {
         case .gptossMetal(let m): return m.position
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaMetal(let m): return m.position
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerMetal(let m): return m.position
         #endif
         #endif
         #if canImport(CAntGPU)
@@ -2074,6 +2267,9 @@ public final class LLMSession: @unchecked Sendable {
         case .gptossVulkan(let m): return m.position
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaVulkan(let m): return m.position
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerVulkan(let m): return m.position
         #endif
         #endif
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
@@ -2103,6 +2299,9 @@ public final class LLMSession: @unchecked Sendable {
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemma(let m): m.reset()
         #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer(let m): m.reset()
+        #endif
         #if canImport(Metal)
         case .qwen35Metal(let m): m.reset()
         case .gemma4Metal(let m): m.reset()
@@ -2112,6 +2311,9 @@ public final class LLMSession: @unchecked Sendable {
         case .gptossMetal(let m): m.reset()
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaMetal(let m): m.reset()
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerMetal(let m): m.reset()
         #endif
         #endif
         #if canImport(CAntGPU)
@@ -2123,6 +2325,9 @@ public final class LLMSession: @unchecked Sendable {
         case .gptossVulkan(let m): m.reset()
         #if ANTKERNELS_HAS_DIFFUSION_GEMMA
         case .diffusionGemmaVulkan(let m): m.reset()
+        #endif
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerVulkan(let m): m.reset()
         #endif
         #endif
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
@@ -2154,16 +2359,7 @@ public final class LLMSession: @unchecked Sendable {
 
     public var supportsRewind: Bool {
         lock.lock(); defer { lock.unlock() }
-        switch engine {
-        case .dense, .gemma4, .gptoss: return true
-        #if canImport(Metal)
-        case .denseMetal, .gemma4Metal, .gptossMetal: return true
-        #endif
-        #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
-        case .cuda(let h): return !h.isDiffusion && acs_has_llm_rewind(h.lib) != 0
-        #endif
-        default: return false
-        }
+        return supportsRewindLocked()
     }
 
     public func rewind(to newPosition: Int) throws {
@@ -2174,8 +2370,14 @@ public final class LLMSession: @unchecked Sendable {
     private func supportsRewindLocked() -> Bool {
         switch engine {
         case .dense, .gemma4, .gptoss: return true
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmer: return true
+        #endif
         #if canImport(Metal)
         case .denseMetal, .gemma4Metal, .gptossMetal: return true
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        case .museGlimmerMetal: return true
+        #endif
         #endif
         #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
         case .cuda(let h): return !h.isDiffusion && acs_has_llm_rewind(h.lib) != 0
@@ -2191,10 +2393,16 @@ public final class LLMSession: @unchecked Sendable {
             case .dense(let m): try m.rewind(to: newPosition)
             case .gemma4(let m): try m.rewind(to: newPosition)
             case .gptoss(let m): try m.rewind(to: newPosition)
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmer(let m): try m.rewind(to: newPosition)
+            #endif
             #if canImport(Metal)
             case .denseMetal(let m): try m.rewind(to: newPosition)
             case .gemma4Metal(let m): try m.rewind(to: newPosition)
             case .gptossMetal(let m): try m.rewind(to: newPosition)
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmerMetal(let m): try m.rewind(to: newPosition)
+            #endif
             #endif
             #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
             case .cuda(let h): try h.rewind(to: newPosition)
@@ -2582,12 +2790,15 @@ public final class LLMSession: @unchecked Sendable {
             cudaNeedsSwitch = false
         }
         if cudaNeedsSwitch {
-            if preferredBackend == .cuda {
-                throw LLMError.unsupportedBackend("CUDA backend requested, but this model cannot sample on CUDA with these settings; pass temperature 0, or a top-k of at most 1024")
+            if let err = Self.cudaSamplingFallbackError(
+                preferredBackend: preferredBackend,
+                isCUDAOnlyMuseGlimmer: Self.isCUDAOnlyMuseGlimmer(familyID: familyID)
+            ) {
+                throw err
             }
             // Release the CUDA model before opening Vulkan/CPU so GPU VRAM is freed first.
             self.engine = nil
-            let opened = try Self.openEngine(path: path, family: family, isDiffusion: isDiffusion,
+            let opened = try Self.openEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion,
                                              context: maxContext, threads: threads,
                                              backend: preferredBackend, allowCUDA: false,
                                              checkHardware: checkHardware)
@@ -2609,7 +2820,7 @@ public final class LLMSession: @unchecked Sendable {
             // model is freed before the CPU one opens, and a device the size of a Pi never holds both.
             self.engine = nil
             cpuFallbackWillOpenForTesting?()
-            self.engine = try Self.openCPUEngine(path: path, family: family, isDiffusion: isDiffusion,
+            self.engine = try Self.openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion,
                                                  context: maxContext, threads: threads)
             self.engineHasRun = false
             self._backendFallbackReason = fallback.reason
@@ -2779,6 +2990,15 @@ public final class LLMSession: @unchecked Sendable {
                 nextUnalignedMTPPrefix = inputTokens + gen.tokens
                 clearPending = true
             #endif
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmer(let m):
+                m.useDFlash = options.speculative
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                if let st = m.lastSpeculationStats {
+                    speculation = .ran(rounds: st.rounds, drafted: st.drafted, accepted: st.accepted, method: .dflash)
+                }
+            #endif
             #if canImport(Metal)
             case .qwen35Metal(let m):
                 m.setSpeculating(options.speculative)
@@ -2832,6 +3052,14 @@ public final class LLMSession: @unchecked Sendable {
                 diffusionMetrics = Self.makeDiffusionMetrics(m.lastDiffusionStats)
                 nextUnalignedMTPPrefix = inputTokens + gen.tokens
                 clearPending = true
+            #endif
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmerMetal(let m):
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
             #endif
             #endif
             #if canImport(CAntGPU)
@@ -2922,6 +3150,23 @@ public final class LLMSession: @unchecked Sendable {
                 diffusionMetrics = Self.makeDiffusionMetrics(m.lastDiffusionStats)
                 nextUnalignedMTPPrefix = inputTokens + gen.tokens
                 clearPending = true
+            #endif
+            #if ANTKERNELS_HAS_MUSE_GLIMMER
+            case .museGlimmerVulkan(let m):
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                m.setSpeculating(options.speculative)
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #else
+                m.useDFlash = options.speculative
+                gen = try m.generate(prompt: inputTokens, maxTokens: options.maxTokens, sampling: options.sampling,
+                                     stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
+                if let st = m.lastSpeculationStats {
+                    speculation = .ran(rounds: st.rounds, drafted: st.drafted, accepted: st.accepted, method: .dflash)
+                }
+                #endif
             #endif
             #endif
             #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
