@@ -35,7 +35,6 @@ const CLAIM_FORBIDDEN = [
   [/\bml-core\b|0x8000[0-9a-f]{4}|(?:\w+)-private\b/i, "internal repo, private slug, or hex family ID"],
 ];
 const LLM_FORBIDDEN = [
-  [/\bAnt Kernels\b/i, "internal 'Ant Kernels' wording on public LLM card"],
   [/\b(B200|H200)\b/i, "datacenter B200/H200 claim on on-device LLM card"],
 ];
 const BLOCK_RULES = [

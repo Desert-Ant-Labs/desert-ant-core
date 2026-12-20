@@ -9,15 +9,15 @@ Converted .antk weights for Google DeepMind's Gemma 4 E2B-it, packaged for the D
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Upstream** | [google/gemma-4-E2B-it](https://huggingface.co/google/gemma-4-E2B-it) (Apache-2.0) |
-| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/gemma4-e2b/tree/v0.2.1) |
+| **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/gemma4-e2b/tree/v0.2.2) |
 | **Status** | Beta |
 <!-- model:end -->
 
 Run Gemma 4 E2B on device with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Gemma 4 E2B is an open-weight model from Google DeepMind, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
 
-Speeds and memory on each device: <https://desertant.com/kernels>
+With the Desert Ant SDK, Gemma 4 E2B generates 133 tokens/s on a Mac mini M4 and 937 tokens/s on an NVIDIA RTX 5090.
 
-Use Gemma 4 E2B for instant on-device replies, summarization, and lightweight chat on phones, laptops, and desktops with 6GB or more of memory. Per-layer embeddings stream from memory-mapped storage, keeping active GPU memory at 1.16GB for the Silver edition.
+Use Gemma 4 E2B for instant on-device replies, summarization, and lightweight chat on phones, laptops, and desktops with 6GB or more of memory.
 
 <!-- model-install:start -->
 ## Install
@@ -25,7 +25,7 @@ Use Gemma 4 E2B for instant on-device replies, summarization, and lightweight ch
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
 ```
 
 Then add the `LLM` product to your target.
@@ -33,8 +33,22 @@ Then add the `LLM` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.2"))
+implementation(platform("ai.desertant:bom:7.0.3"))
 implementation("ai.desertant:llm")
+```
+
+**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```shell
+irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 <!-- model-install:end -->
 
@@ -46,7 +60,7 @@ Run interactive chat or benchmark Gemma 4 E2B from the terminal with the Desert 
 
 ```bash
 da run gemma-4-e2b
-da bench gemma-4-e2b --compare --share
+da bench gemma-4-e2b --share
 ```
 
 ### Swift
@@ -76,37 +90,68 @@ For multi-turn sessions, thinking mode, and explicit backend selection, see the 
 
 This repository provides two quantized editions, two speculative draft heads, and the upstream tokenizer. `LLM.load(.gemma4E2B)` loads Desert Ant Silver; `.gemma4E2BStandard` loads Standard.
 
-- **Desert Ant Silver (sub-4-bit):** Mixed 3-bit and 4-bit quantization (3-bit FFN, 4-bit attention, 1.16GB GPU-active weights).
-- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across transformer layers with 8-bit per-layer embeddings.
+- **Desert Ant Silver (sub-4-bit):** Mixed 3-bit and 4-bit quantization (4-bit KV-owning layers 0-14 and final layer 34, 3-bit interior FFN layers 15-33, 4-bit attention, 8-bit PLE projections).
+- **Standard 4-bit (NL4):** 4-bit nonlinear quantization across transformer layers with 8-bit per-layer embeddings and PLE projections.
 
 | File | Edition | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| `ant/gemma4-e2b-silver.antk` | Desert Ant Silver (sub-4-bit: 3-bit FFN, 4-bit attention, 1.16GB GPU-active) | 3.75GB | `54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc` |
-| `ant/gemma4-e2b-nl4.antk` | Standard 4-bit (NL4 + 8-bit PLE) | 3.88GB | `fb2f17fda55eeefedb05c03ef93df689d876030d16e023c0db41d1b18412e1b2` |
+| `ant/gemma4-e2b-silver.antk` | Desert Ant Silver (sub-4-bit: 4-bit KV-owning layers, 3-bit interior FFN, 8-bit PLE projections) | 3.76GB | `f0b1916e945c21365ef8416e3d17246cc5d6f1d00e442a79b131c3ef64278b40` |
+| `ant/gemma4-e2b-nl4.antk` | Standard 4-bit (NL4 + 8-bit PLE and PLE projections) | 3.90GB | `cea52028faef50c7506ac5dfc7dd728ec665d411a2aa5d1e410cbdb234d02593` |
 | `ant/gemma4-e2b-assistant-mtp.antk` | Google Gemma 4 E2B-it Assistant MTP draft head | 50.2MB | `5759114b4388f288d01849bf3d6b6187b0116b1d18c41838efff8625ee81a59b` |
 | `ant/gemma4-e2b-eagle3.antk` | EAGLE-3 speculative draft head (4-bit NL4) | 48.9MB | `cfc066a3d36ffbd7cc0a5341c2c249951641fa50e7dbb8c1a55a6b367e8401e1` |
 | `tokenizer.json` | Upstream tokenizer | 32.2MB | `ab26b2add729e6f645bd869f228f14190a06615538f3be6f7786f33d13d78ad2` |
 
-## Quality evaluation
+## Speed
 
-Measured on NVIDIA CUDA with identical token IDs from the upstream tokenizer, identical stop tokens, greedy decoding (`temperature=0.0`), and the same grading harness across all four engines (`enable_thinking=False` on GSM8K). MMLU covers the first 10 test questions of all 57 subjects (5-shot, 570 questions), GSM8K covers the first 200 test problems, and HumanEval runs all 164 test problems in a sandboxed Python subprocess (`5s` timeout per problem).
+![Gemma 4 E2B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/gemma4-e2b/speed-sdk-7.0.1.png)
 
-| Engine | Precision / Size | MMLU (570, 5-shot) | GSM8K (200, greedy) | HumanEval (164, pass@1) |
-| --- | --- | ---: | ---: | ---: |
-| Upstream BF16 | BF16 (`google/gemma-4-E2B-it`) | 47.02% (268/570) | 81.50% (163/200) | 68.29% (112/164) |
-| `llama.cpp` Q4_K_M | 4-bit Q4_K_M (3.11GB) | 48.60% (277/570) | 78.00% (156/200) | 65.24% (107/164) |
-| Desert Ant Standard (NL4) | 4-bit NL4 (3.88GB) | 45.61% (260/570) | 75.00% (150/200) | 69.51% (114/164) |
-| Desert Ant Silver | Sub-4-bit: 3-bit NL3 FFN AWQ+GPTQ + 4-bit NL4 attention (3.75GB, 1.16GB GPU-active) | 46.84% (267/570) | 79.00% (158/200) | 64.02% (105/164) |
+| Device | Desert Ant | llama.cpp | MLX |
+| --- | ---: | ---: | ---: |
+| NVIDIA RTX 5090 (32GB) | 937 | 734 |  |
+| Mac mini M6 (32GB) | 206 |  | 93.6 |
+| Mac mini M4 (24GB) | 133 | 91.3 | 65.6 |
+| iPhone 18 Pro | 64.1 |  |  |
 
-The v0.2.1 Standard and Silver files add the EAGLE-3 and assistant draft heads. Their model weights are byte-identical to the v0.2.0 files these results were measured on.
+Decode speed in tokens/s, Desert Ant SDK 7.0.1.
+
+### How we measured
+
+Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 50-61 tokens each), greedy, with no stop token. Each figure is the median over 5 runs of the four prompts, except 9 for llama.cpp on the RTX 5090 and 3 on the Mac mini M6.
+
+Desert Ant ran with the SDK's default drafting. On the iPhone, the SDK's default decodes without drafting. llama.cpp v1.2.0 ran Q4_K_M GGUF files with Google's MTP assistant draft model. MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file, without a draft model. Desert Ant ran Silver files, below 4 bits; llama.cpp and MLX ran 4-bit files, in the versions publicly available at the moment of testing.
+
+To measure Desert Ant on your own machine, run `da bench gemma-4-e2b --gen-tokens 256 --runs 5`. `da bench` generates 256 tokens greedy with the SDK's default drafting after one short prompt and reports the mean of the runs, so expect figures close to the table rather than equal to it.
+
+## Memory
+
+| Engine | Active memory | Total memory, weights counted |
+| --- | ---: | ---: |
+| Desert Ant | 226MB | 3,805MB |
+| llama.cpp | 336MB | 3,298MB |
+| MLX | 3,632MB | 3,632MB |
+
+Peak memory while decoding on a Mac mini M4 (24GB), Desert Ant SDK 7.0.1.
+
+Active memory is the process's peak physical footprint, the memory macOS counts against the app. Desert Ant and llama.cpp map the weight file, so the weights don't count in it. MLX copies its weights into its own memory, so its active memory is its total. The total adds the pages of the weight file held in memory.
+
+## Benchmark on your machine
+
+With the Desert Ant CLI from [Install](#install), benchmark Gemma 4 E2B:
+
+```bash
+da bench gemma-4-e2b --gen-tokens 256 --runs 5
+```
+
+Speeds and memory on more devices: <https://desertant.com/kernels>
 
 ## Limitations
 
 - Quantized 4-bit and sub-4-bit Silver weights are lossy relative to the upstream BF16 checkpoint.
 - This repository contains text-only weights; multimodal encoders from the upstream Gemma 4 checkpoint are not included.
 - Capability boundaries, factual accuracy, and safety behavior follow the upstream `google/gemma-4-E2B-it` model.
-- Sustained decode speeds on phones are lower than cold-run burst speeds under thermal throttling, as shown in the table above.
+- Sustained decode speeds on phones are lower than cold-run burst speeds under thermal throttling.
 - On CUDA, autoregressive decoding samples with a top-k of at most 1024; a larger top-k runs on Vulkan or CPU.
+- The speed tables set Silver files, below 4 bits, against the 4-bit files llama.cpp and MLX ran, so they don't compare matched precision.
 
 ## Built on
 

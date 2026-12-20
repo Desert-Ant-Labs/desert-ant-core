@@ -23,7 +23,18 @@ export DAL_INCLUDE_INTERNAL_PRIVATE="${usage_include_internal_private:-false}"
 
 node --input-type=module <<'NODE'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { manifest, allEntries, entrySlug, ships, renderHubFiles, renderOrgCard, ORG_CARD } from "./Tools/manifest-docs.mjs";
+import {
+  manifest,
+  allEntries,
+  entrySlug,
+  ships,
+  pinnedRevision,
+  pinnedRevisions,
+  mainMatchesPinnedWeights,
+  renderHubFiles,
+  renderOrgCard,
+  ORG_CARD,
+} from "./Tools/manifest-docs.mjs";
 
 const dryRun = process.env.DAL_DRY_RUN === "true";
 const includeInternalPrivate = process.env.DAL_INCLUDE_INTERNAL_PRIVATE === "true";
@@ -60,11 +71,11 @@ async function weightsAt(repo, revision) {
   return files;
 }
 
-async function mainHasPinnedWeights(repo, tag) {
-  const [pinned, main] = await Promise.all([weightsAt(repo, tag), weightsAt(repo, "main")]);
-  if (!pinned || !main) return false;
-  const shared = [...pinned.keys()].filter((path) => main.has(path));
-  return shared.length > 0 && shared.every((path) => pinned.get(path) === main.get(path));
+async function mainHasPinnedWeights(repo, model) {
+  const revs = pinnedRevisions(model);
+  const [main, ...trees] = await Promise.all([weightsAt(repo, "main"), ...revs.map((r) => weightsAt(repo, r))]);
+  const treesByRevision = new Map(revs.map((r, i) => [r, trees[i]]));
+  return mainMatchesPinnedWeights(main, treesByRevision, model);
 }
 
 /// Whether main holds the weights of the tag this page pins. New weights keep
@@ -185,8 +196,8 @@ for (const model of entries) {
   // A card only goes up beside the weights it describes. When main holds other
   // weights (published ahead of a release) or the pinned tag isn't public yet, the
   // card waits: the weights scripts put the right one up in the weights commit.
-  if (!(await mainHasPinnedWeights(repo, model.weights.revision))) {
-    console.log(`  ${slug}: main doesn't hold the ${model.weights.revision} weights this page describes, so the card is left alone`);
+  if (!(await mainHasPinnedWeights(repo, model))) {
+    console.log(`  ${slug}: main doesn't hold the ${pinnedRevision(model)} weights this page describes, so the card is left alone`);
     skipped++;
     continue;
   }
