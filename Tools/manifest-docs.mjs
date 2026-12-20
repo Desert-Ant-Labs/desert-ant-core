@@ -229,7 +229,7 @@ function rewriteLinks(markdown, org) {
             if (/^(https?:|mailto:|#)/.test(url)) return full;
             const [path, anchor] = url.split("#");
             const resolved = posixJoin("docs/models", path);
-            const sibling = resolved.match(/^docs\/models\/([a-z0-9-]+)\.md$/);
+            const sibling = resolved.match(/^docs\/models\/([a-z0-9.-]+)\.md$/);
             const target = sibling
               ? `${org.site}/docs/${sibling[1]}/`
               : `${org.github}/desert-ant-core/blob/main/${resolved}`;
@@ -304,6 +304,7 @@ export const MODEL_FOOTER_MARKERS = { start: "<!-- model-footer:start -->", end:
 /// The page header has room to name the Apple OSes; a table cell does not.
 const PLATFORM_NAMES = {
   apple: { short: "Apple", long: "iOS, macOS, tvOS, visionOS" },
+  macos: { short: "macOS", long: "macOS" },
   android: { short: "Android", long: "Android" },
   linux: { short: "Linux", long: "Linux" },
   windows: { short: "Windows", long: "Windows" },
@@ -313,7 +314,7 @@ const PLATFORM_NAMES = {
 
 /// Rendered in this order rather than the order the SDKs happen to declare
 /// them, so every row reads the same way down the column.
-const PLATFORM_ORDER = ["apple", "android", "linux", "windows", "web", "node"];
+const PLATFORM_ORDER = ["apple", "macos", "android", "linux", "windows", "web", "node"];
 
 /// Every platform any live SDK claims, deduplicated and canonically ordered.
 function platformIDs(model) {
@@ -371,12 +372,87 @@ function install(model, version) {
       ""
     );
   }
+  // The CLI runs every open-weight LLM on macOS, Linux and Windows, whatever SDKs the manifest lists for it.
+  if (model.origin === "converted") {
+    out.push(
+      "**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))",
+      "",
+      "On macOS or Linux:",
+      "",
+      "```bash",
+      "curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh",
+      "```",
+      "",
+      "On Windows, from PowerShell:",
+      "",
+      "```shell",
+      "irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex",
+      "```",
+      ""
+    );
+  }
   return out;
+}
+
+function parseSemverTag(revision) {
+  const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(revision ?? "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/// Every revision this entry pins across its primary weights and its variants, deduplicated.
+export function pinnedRevisions(model) {
+  const seen = new Set();
+  const list = [];
+  for (const rev of [model.weights?.revision, ...(model.variants ?? []).map((v) => v.revision)]) {
+    if (rev && !seen.has(rev)) {
+      seen.add(rev);
+      list.push(rev);
+    }
+  }
+  return list;
+}
+
+/// The tag a model page links under Weights: the highest semver tag pinned across
+/// the primary weights and variants, so a newer Silver edition does not leave the
+/// page linking an older Standard tag.
+export function pinnedRevision(model) {
+  const revs = pinnedRevisions(model);
+  if (revs.length <= 1) return model.weights.revision;
+  const parsed = revs.map((rev) => ({ rev, ver: parseSemverTag(rev) }));
+  if (parsed.some((p) => !p.ver)) return model.weights.revision;
+  parsed.sort((a, b) => a.ver[0] - b.ver[0] || a.ver[1] - b.ver[1] || a.ver[2] - b.ver[2]);
+  return parsed[parsed.length - 1].rev;
+}
+
+/// Whether Hub main holds the pinned weights for `model`. Each shared file on the
+/// latest pinned tag must match main, and when editions pin separate tags (for
+/// example an unchanged Standard file beside a newer Silver file), every explicit
+/// file pin must match its own tag on main.
+export function mainMatchesPinnedWeights(mainFiles, treesByRevision, model) {
+  if (!mainFiles) return false;
+  const latestTag = pinnedRevision(model);
+  const latestTree = treesByRevision.get(latestTag);
+  if (!latestTree) return false;
+  const shared = [...latestTree.keys()].filter((path) => mainFiles.has(path));
+  if (shared.length === 0 || !shared.every((path) => latestTree.get(path) === mainFiles.get(path))) {
+    return false;
+  }
+  const explicitPins = [
+    model.weights?.file ? { file: model.weights.file, rev: model.weights.revision } : null,
+    ...(model.variants ?? [])
+      .filter((v) => v.file)
+      .map((v) => ({ file: v.file, rev: v.revision ?? model.weights.revision })),
+  ].filter(Boolean);
+  for (const { file, rev } of explicitPins) {
+    const tree = treesByRevision.get(rev);
+    if (!tree || !tree.has(file) || mainFiles.get(file) !== tree.get(file)) return false;
+  }
+  return true;
 }
 
 /// The weights at the revision the SDK pins: the exact files it downloads.
 function weightsTreeURL(model) {
-  return `${model.weights.url}/tree/${model.weights.revision}`;
+  return `${model.weights.url}/tree/${pinnedRevision(model)}`;
 }
 
 /// A model page's generated header: identity and facts. The opening that says
@@ -387,11 +463,12 @@ export function renderModelHeader(model, org) {
     facts.push(["Upstream", `[${model.upstream.model}](${model.upstream.url}) (${model.upstream.license})`]);
   }
   if (model.languages?.count) facts.push(["Languages", String(model.languages.count)]);
+  const rev = pinnedRevision(model);
   facts.push([
     "Weights",
     model.weights.source === "bundled"
-      ? `Bundled with the SDK ([${short(model.weights.revision)}](${weightsTreeURL(model)}))`
-      : `[${short(model.weights.revision)}](${weightsTreeURL(model)})`,
+      ? `Bundled with the SDK ([${short(rev)}](${weightsTreeURL(model)}))`
+      : `[${short(rev)}](${weightsTreeURL(model)})`,
   ]);
   if (model.demo?.page) facts.push(["Demo", model.demo.page]);
   // The one place a page states its lifecycle, so no sentence can be left

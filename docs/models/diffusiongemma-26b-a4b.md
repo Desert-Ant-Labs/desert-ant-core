@@ -7,15 +7,16 @@ Converted .antk weights for Google DeepMind's DiffusionGemma-26B-A4B-it, package
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
+| **Platforms** | macOS, Linux, Windows |
 | **Upstream** | [google/diffusiongemma-26B-A4B-it](https://huggingface.co/google/diffusiongemma-26B-A4B-it) (Apache-2.0) |
-| **Weights** | [v0.1.0](https://huggingface.co/desert-ant-labs/diffusiongemma-26b-a4b/tree/v0.1.0) |
+| **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/diffusiongemma-26b-a4b/tree/v0.2.1) |
 | **Status** | Beta |
 <!-- model:end -->
 
 Run DiffusionGemma 26B-A4B on device with the Desert Ant SDK: on Apple silicon Macs with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, and on the CPU. DiffusionGemma 26B-A4B is an open-weight model from Google DeepMind, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
 
-Speeds and memory on each device: <https://desertant.com/kernels>
+With the Desert Ant SDK, DiffusionGemma 26B-A4B generates 1,354 tokens/s on an NVIDIA RTX 5090 and 77.3 tokens/s on a Mac Studio M3 Ultra, averaged over four prompts.
+
 
 DiffusionGemma is a 26B Mixture-of-Experts model (4B active parameters per forward pass) that denoises blocks of tokens in parallel using bidirectional attention over a 256-token canvas. Use DiffusionGemma for code generation, structured rewrites, and longer reasoning answers on desktops and servers with 24GB or more of memory.
 
@@ -25,10 +26,24 @@ DiffusionGemma is a 26B Mixture-of-Experts model (4B active parameters per forwa
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
 ```
 
 Then add the `LLM` product to your target.
+
+**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```shell
+irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
+```
 <!-- model-install:end -->
 
 ## Quickstart
@@ -39,7 +54,7 @@ Run interactive generation or benchmark DiffusionGemma 26B-A4B from the terminal
 
 ```bash
 da run diffusion-gemma-26b
-da bench diffusion-gemma-26b --compare --share
+da bench diffusion-gemma-26b --share
 ```
 
 ### Swift
@@ -69,6 +84,32 @@ This repository provides two quantized editions plus the upstream tokenizer. `LL
 | `tokenizer.json` | Upstream tokenizer | 32.2MB | `cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f` |
 
 `ant/diffusiongemma-26b-a4b-nl4.antk` pins v0.1.0, the tag it was first published under, since its bytes did not change. The Silver file pins v0.2.1.
+
+## Speed
+
+| Device | Desert Ant Silver | Standard 4-bit |
+| --- | ---: | ---: |
+| NVIDIA RTX 5090 (32GB) | 1,354 | 1,328 |
+| Mac Studio M3 Ultra (96GB) | 77.3 | 145 |
+| Mac mini M6 (32GB) | 62.5 | 103 |
+
+Decode speed in tokens/s, Desert Ant SDK 7.0.1.
+
+### How we measured
+
+Each run generated 256 tokens after each of four prompts (code, math, JSON and prose) with the library's default diffusion options and seed 42. Each figure is the mean of the four prompts' medians over 5 runs, and every run of a prompt gave the same tokens. DiffusionGemma writes a block of tokens at a time, so it has no drafting setting. We didn't measure llama.cpp or MLX on it.
+
+To measure DiffusionGemma on your own machine, run `da bench diffusion-gemma-26b --gen-tokens 256 --runs 5`. `da bench` times one short prompt and reports the mean of the runs, so expect figures close to the table rather than equal to it.
+
+## Benchmark on your machine
+
+With the Desert Ant CLI from [Install](#install), benchmark DiffusionGemma 26B-A4B:
+
+```bash
+da bench diffusion-gemma-26b --gen-tokens 256 --runs 5
+```
+
+Speeds and memory on more devices: <https://desertant.com/kernels>
 
 ## Limitations
 
