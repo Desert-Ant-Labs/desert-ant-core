@@ -22,7 +22,7 @@ Shapes also recognizes six marks: a check, a cross, a plus, a bracket, a zigzag 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.2")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
 ```
 
 Then add the `Shapes` product to your target.
@@ -30,7 +30,7 @@ Then add the `Shapes` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.2"))
+implementation(platform("ai.desertant:bom:7.0.3"))
 implementation("ai.desertant:shapes")
 ```
 
