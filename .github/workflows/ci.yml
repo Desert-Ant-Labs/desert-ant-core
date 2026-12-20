@@ -406,16 +406,16 @@ jobs:
             ~/.config/swiftpm/swift-sdks
           key: swift-wasm-sdk-6.4.1
 
-      # The wasm builds this job runs from scratch otherwise: the wasm test
-      # build (test:wasi) and the wasm release builds (build:wasm) share the
-      # default .build - which also holds the swift-syntax macro host build
-      # JavaScriptKit's BridgeJS plugin needs, minutes on its own. The source
-      # hash keys an exact hit; restore-keys accept a stale cache SwiftPM then
-      # patches incrementally.
+      # The wasm release builds (build:wasm) this job runs from scratch
+      # otherwise, with the swift-syntax macro host build JavaScriptKit's
+      # BridgeJS plugin needs, minutes on its own. The path is build:wasm's
+      # scratch, not .build: that is a symlink to it (dal_default_scratch),
+      # and the cache stores a symlink as a symlink. restore-keys accept a
+      # stale cache SwiftPM then patches incrementally.
       - name: Cache the Swift wasm build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .build
+          path: .build-wasm-pkg
           # Per-commit key, same reasoning as the Apple scratch cache: file
           # hashes exact-hit a stale snapshot and never re-save.
           key: js-wasm-build-${{ runner.os }}-${{ github.sha }}
@@ -452,7 +452,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .build
+          path: .build-wasm-pkg
           key: js-wasm-build-${{ runner.os }}-${{ github.sha }}
 
       # check:types runs in the checks job too, but only this job has a built

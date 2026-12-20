@@ -36,7 +36,19 @@ sdk=$(dal_wasm_sdk)
 
 # Own scratch behind the default path: test:wasi shares .build otherwise and
 # the two invocations rebuild each other's graph (see dal_default_scratch).
+#
+# One scratch and one graph for every core. The shared modules take about
+# three minutes to compile, and DAL_WASM_SIMD's value only picks the kernel
+# archive a core links (the -L in Package.swift), so the second instruction set
+# costs a relink, not a second compile. A core off the Ant Kernels (Tongue's)
+# builds with DAL_WASM_SIMD set too: none of its modules reads DAL_WASM_ANT and
+# it links no kernels, so its code and data are the same as in a graph without
+# them.
 dal_default_scratch .build-wasm-pkg
+# The per-instruction-set scratches this task had before, gigabytes each on a
+# runner that keeps its checkout.
+rm -rf .build-wasm-ant-relaxed .build-wasm-ant-simd128
+graph=$(set -- $(dal_wasm_ant_builds); echo "$1")
 
 # One hash over everything a wasm core is built from. Even a fully warm, no-op
 # plugin invocation costs ~10 s (SwiftPM startup, plugin planning, BridgeJS
@@ -76,8 +88,7 @@ ant_hash=$(
 #
 # Three phases rather than one loop: the Swift builds must run serially (the js
 # plugin needs the one default scratch path), but the wasm-opt passes are
-# independent single-threaded jobs of about a minute each, so they run in
-# parallel once every binary exists.
+# independent jobs, so they run in parallel once every binary exists.
 #
 # No whole-package prebuild: the js plugin adds
 # its own global flags to every build it drives (-static-stdlib, the reactor
@@ -95,10 +106,7 @@ for model in $(dal_select "${usage_model:-all}"); do
     [ -d "Sources/$product/Web" ] || { echo "== $product has no wasm entry, skipping =="; continue; }
 
     # A core on the Ant Kernels (dal_web_ant) is built once per instruction set,
-    # each with DAL_WASM_SIMD set and in its own scratch: the define changes the
-    # shared modules' flags, and in the one scratch it would rebuild the graph
-    # for this core and back for the next. The other cores keep the graph
-    # without the kernels, so their size and their imports don't change.
+    # each with DAL_WASM_SIMD naming it.
     # The outputs go to .build-wasm-cores/<Product>Web-<build>, and the end of
     # this task stages them into packages/ant-web/builds (scripts/builds.mjs).
     if dal_web_ant "$product"; then
@@ -115,13 +123,11 @@ for model in $(dal_select "${usage_model:-all}"); do
                 continue
             fi
             echo "== ${product}Web ($b, on the Ant Kernels) =="
-            dal_default_scratch ".build-wasm-ant-$b"
             rm -rf "$out"
             DAL_WASM_SIMD=$b swift package -Xswiftc -Osize --swift-sdk "$sdk" --allow-writing-to-package-directory \
                 js --product "${product}Web" -c release --no-optimize --output "$out"
             ant_built="$ant_built $out/${product}Web.wasm:$b"
         done
-        dal_default_scratch .build-wasm-pkg
         continue
     fi
     out=.build/wasm-package/$product
@@ -145,7 +151,7 @@ for model in $(dal_select "${usage_model:-all}"); do
     # --no-optimize: the plugin would run its own wasm-opt pass per model,
     # serially; the parallel pass below covers every binary with a fuller flag
     # set, so the plugin's is wasted work.
-    swift package -Xswiftc -Osize --swift-sdk "$sdk" --allow-writing-to-package-directory \
+    DAL_WASM_SIMD=$graph swift package -Xswiftc -Osize --swift-sdk "$sdk" --allow-writing-to-package-directory \
         js --product "${product}Web" -c release --no-optimize --output "$out"
     built="$built $model"
 done
@@ -164,13 +170,14 @@ elif command -v wasm-opt > /dev/null; then
         {} -o {}
     # The Ant Kernels' cores for speed rather than size, with the instruction
     # set each was compiled for.
-    for core in $ant_built; do
-        f=${core%:*}
+    for b in $(dal_wasm_ant_builds); do
         features=(--enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
             --enable-reference-types --enable-mutable-globals)
-        [ "${core##*:}" = relaxed ] && features+=(--enable-relaxed-simd)
-        echo "$f"
-        wasm-opt -O3 "${features[@]}" --strip-debug --strip-producers "$f" -o "$f"
+        [ "$b" = relaxed ] && features+=(--enable-relaxed-simd)
+        for core in $ant_built; do
+            if [ "${core##*:}" = "$b" ]; then echo "${core%:*}"; fi
+        done | xargs -P "${DAL_WASM_OPT_JOBS:-2}" -I{} \
+            wasm-opt -O3 "${features[@]}" --strip-debug --strip-producers {} -o {}
     done
 else
     echo "warning: wasm-opt not found; shipping unoptimized wasm (~3x larger)" >&2
