@@ -252,6 +252,7 @@ class LLMDescriptor private constructor(
         @JvmField val inkling2MiniSilver = LLMDescriptor("inkling-2-mini-silver")
         @JvmField val diffusionGemma26BSilver = LLMDescriptor("diffusion-gemma-26b-silver")
         @JvmField val qwen4_35B_A3BSilver = LLMDescriptor("qwen4-35b-a3b-silver")
+        @JvmField val museGlimmer15Silver = LLMDescriptor("muse-glimmer-15-silver")
 
         @JvmField val gemma4E2BStandard = LLMDescriptor("gemma4-e2b-nl4")
         @JvmField val gemma4E4BStandard = LLMDescriptor("gemma4-e4b-nl4")
@@ -261,6 +262,7 @@ class LLMDescriptor private constructor(
         @JvmField val inkling2MiniStandard = LLMDescriptor("inkling-2-mini")
         @JvmField val diffusionGemma26BStandard = LLMDescriptor("diffusion-gemma-26b-nl4")
         @JvmField val qwen4_35B_A3BStandard = LLMDescriptor("qwen4-35b-a3b-nl4")
+        @JvmField val museGlimmer15Standard = LLMDescriptor("muse-glimmer-15")
 
         // The names without an edition load Silver, as in the Swift SDK.
         @JvmField val gemma4E2B = gemma4E2BSilver
@@ -271,17 +273,18 @@ class LLMDescriptor private constructor(
         @JvmField val inkling2Mini = inkling2MiniSilver
         @JvmField val diffusionGemma26B = diffusionGemma26BSilver
         @JvmField val qwen4_35B_A3B = qwen4_35B_A3BSilver
+        @JvmField val museGlimmer15 = museGlimmer15Silver
 
         /** The Silver edition of each model, in the order of [standard]. */
         @JvmField val silver: List<LLMDescriptor> = listOf(
             gemma4E2BSilver, gemma4E4BSilver, ministral3_3BSilver, qwen35_4BSilver, qwen35_9BSilver,
-            inkling2MiniSilver, diffusionGemma26BSilver, qwen4_35B_A3BSilver,
+            inkling2MiniSilver, diffusionGemma26BSilver, qwen4_35B_A3BSilver, museGlimmer15Silver,
         )
 
         /** The Standard edition of each model, in the order of [silver]. */
         @JvmField val standard: List<LLMDescriptor> = listOf(
             gemma4E2BStandard, gemma4E4BStandard, ministral3_3BStandard, qwen35_4BStandard, qwen35_9BStandard,
-            inkling2MiniStandard, diffusionGemma26BStandard, qwen4_35B_A3BStandard,
+            inkling2MiniStandard, diffusionGemma26BStandard, qwen4_35B_A3BStandard, museGlimmer15Standard,
         )
 
         /** The default edition of each curated model, Silver. */

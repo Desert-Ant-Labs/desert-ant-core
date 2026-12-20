@@ -263,7 +263,8 @@ public struct LLMDeviceCapabilities: Sendable, Equatable {
             if parent.path == probe.path { break }
             probe = parent
         }
-        #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS)
+        // Not on macOS: this key waits forever in a process with no login session, such as a LaunchDaemon.
+        #if os(iOS) || os(tvOS) || os(visionOS)
         if let vals = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
            let cap = vals.volumeAvailableCapacityForImportantUsage, cap >= 0 {
             return UInt64(cap)
@@ -298,10 +299,48 @@ public enum LLMCompatibility: Sendable, Equatable {
 }
 
 extension LLMDescriptor {
+    /// Whether this descriptor is a Muse Glimmer model, across both default builds (before `AntLLMFamily.museGlimmer`
+    /// is pinned in `AntKernels`) and flag-enabled builds.
+    package var isMuseGlimmer: Bool {
+        #if ANTKERNELS_HAS_MUSE_GLIMMER
+        if family == .museGlimmer { return true }
+        #endif
+        return chatFormat == .museGlimmer
+    }
+
+    /// Canonical container family name, accurate even before `AntLLMFamily` exposes a dedicated enum case.
+    package var familyName: String {
+        if isMuseGlimmer { return "muse_glimmer" }
+        if isDiffusion { return "diffusion_gemma" }
+        return family.description
+    }
+
+    /// Container family ID for this descriptor, accurate even before `AntLLMFamily` exposes a dedicated enum case.
+    package var familyID: UInt32 {
+        if isMuseGlimmer { return museGlimmerFamilyID }
+        if isDiffusion { return diffusionGemmaFamilyID }
+        return family.rawValue
+    }
+
+    /// Computes `ceil(n * num / den)` without intermediate overflow, saturating at `UInt64.max`.
+    private static func scaledCeil(_ n: UInt64, num: UInt64, den: UInt64) -> UInt64 {
+        let q = n / den
+        let r = n % den
+        let (hi, o1) = q.multipliedReportingOverflow(by: num)
+        if o1 { return .max }
+        let lo = (r * num + (den - 1)) / den
+        let (total, o2) = hi.addingReportingOverflow(lo)
+        return o2 ? .max : total
+    }
+
     /// Bytes each K or V value takes in `backend`'s KV caches for this model. CUDA and Metal keep FP16 caches for
-    /// every model; Vulkan keeps FP16 for Qwen4 (`.hybrid`), Inkling and DiffusionGemma and FP32 for the rest; the CPU
-    /// keeps FP32.
+    /// most models; Muse Glimmer uses Q8_0 for its growing global NoPE layers (144 B/head = 9/8 B/val on Metal, CUDA,
+    /// and CPU; 136 B/head = 17/16 B/val on Vulkan, computed in `kvBytesPerToken`); Vulkan keeps FP16 for Qwen4
+    /// (`.hybrid`), Inkling and DiffusionGemma and FP32 for the rest; the CPU keeps FP32.
     package func kvBytesPerValue(on backend: LLMBackend) -> UInt64 {
+        if isMuseGlimmer {
+            return 1
+        }
         switch backend {
         case .cuda: return 2
         case .vulkan: return family == .hybrid || family == .inkling || isDiffusion ? 2 : 4
@@ -310,9 +349,25 @@ extension LLMDescriptor {
         }
     }
 
+    /// Bytes of growing KV cache per context position on `backend`. Sliding-window FP16 rings are fixed-size and not
+    /// counted in `kvValuesPerToken`; Muse Glimmer global NoPE layers use Q8_0: 144 B/head (9/8 B/val) on Metal,
+    /// CUDA, and CPU (headDim == 128), and 136 B/head (17/16 B/val) on Vulkan.
+    package func kvBytesPerToken(on backend: LLMBackend) -> UInt64 {
+        if isMuseGlimmer {
+            switch backend {
+            case .metal, .cuda, .cpu:
+                return Self.scaledCeil(kvValuesPerToken, num: 9, den: 8)
+            case .vulkan:
+                return Self.scaledCeil(kvValuesPerToken, num: 17, den: 16)
+            }
+        }
+        let (perToken, o1) = kvValuesPerToken.multipliedReportingOverflow(by: kvBytesPerValue(on: backend))
+        return o1 ? .max : perToken
+    }
+
     /// The context a load with none set runs at on `capabilities`.
     package func defaultContext(on capabilities: LLMDeviceCapabilities) -> Int {
-        LLM.recommendedDefaultContext(forFamilyID: family.rawValue, maxPositions: maxPositions > 0 ? maxPositions : Int.max,
+        LLM.recommendedDefaultContext(forFamilyID: familyID, maxPositions: maxPositions > 0 ? maxPositions : Int.max,
                                       capabilities: capabilities)
     }
 
@@ -321,10 +376,10 @@ extension LLMDescriptor {
     /// A figure past UInt64 saturates. The context is weighed as given, also past the file's maximum, which no load runs.
     public func estimatedMemoryBytes(on backend: LLMBackend, context: Int) -> UInt64 {
         let positions = UInt64(max(0, context))
-        let (perToken, o1) = kvValuesPerToken.multipliedReportingOverflow(by: kvBytesPerValue(on: backend))
+        let perToken = kvBytesPerToken(on: backend)
         let (caches, o2) = perToken.multipliedReportingOverflow(by: positions)
         let (total, o3) = baseMemoryBytes(on: backend).addingReportingOverflow(caches)
-        return o1 || o2 || o3 ? .max : total
+        return (perToken == .max && positions > 0) || o2 || o3 ? .max : total
     }
 
     /// What the model takes on `backend` besides its KV caches.
@@ -398,17 +453,16 @@ extension LLMDescriptor {
     /// What this model's Vulkan engine allocates at a 4096-token context on a GPU that shares system memory: `whole`
     /// with everything on the GPU, `floor` with every expert layer and the head in host memory. Measured on a Radeon
     /// 780M with the kernels' own count (AG_VERBOSE's gpu_alloc; for DiffusionGemma, the GTT and VRAM the process took),
-    /// `floor` under ANT_VK_GPU_BUDGET_MB=1024. Qwen4 and Inkling leave large tables of the file in host memory
-    /// whatever the budget, so `whole` is well under the file: Qwen4 Silver's 20.6GB file takes 13.98GB. A nil `whole`
-    /// wasn't measured, since the 780M can't hold that file whole, and is weighed as `estimatedMemoryBytes`;
-    /// DiffusionGemma Silver, which wasn't measured, takes its Standard file's `floor`. Nil for a file this catalog
-    /// doesn't publish, which has to fit whole.
+    /// `floor` under ANT_VK_GPU_BUDGET_MB=1024. A nil `whole` wasn't measured for the current weights (either because
+    /// the 780M can't hold the file whole or the weights grew since the last 780M pass) and is weighed as
+    /// `estimatedMemoryBytes`; DiffusionGemma Silver, which wasn't measured, takes its Standard file's `floor`. Nil
+    /// for a file this catalog doesn't publish, which has to fit whole.
     package var vulkanSharedFootprint: (whole: UInt64?, floor: UInt64)? {
         let mib: UInt64 = 1_048_576
         switch id {
-        case "qwen4-35b-a3b-silver": return (13_328 * mib + mib / 2, 1_355 * mib)
+        case "qwen4-35b-a3b-silver": return (nil, 1_355 * mib)
         case "qwen4-35b-a3b-nl4": return (nil, 1_393 * mib)
-        case "inkling-2-mini-silver": return (10_589 * mib, 726 * mib)
+        case "inkling-2-mini-silver": return (nil, 726 * mib)
         case "inkling-2-mini": return (nil, 726 * mib)
         case "diffusion-gemma-26b-nl4": return (14_118 * mib, 1_362 * mib)
         case "diffusion-gemma-26b-silver": return (nil, 1_362 * mib)
@@ -421,7 +475,7 @@ extension LLMDescriptor {
     package func vulkanSharedBytes(context: Int) -> (whole: UInt64, floor: UInt64)? {
         guard let footprint = vulkanSharedFootprint else { return nil }
         let cap = maxPositions > 0 ? maxPositions : Int.max
-        let perToken = kvValuesPerToken * kvBytesPerValue(on: .vulkan)
+        let perToken = kvBytesPerToken(on: .vulkan)
         let base = perToken * UInt64(min(Self.minimumGPUContext, cap))
         let (kv, o1) = perToken.multipliedReportingOverflow(by: UInt64(max(1, min(context, cap))))
         func at(_ measured: UInt64) -> UInt64 {
@@ -473,7 +527,7 @@ extension LLMDescriptor {
               let budget = capabilities.gpuMemoryBytes, budget > 0 else { return nil }
         let c = max(1, maxPositions > 0 ? min(context, maxPositions) : context)
         guard let (whole, floor) = vulkanSharedBytes(context: c) else { return nil }
-        let (kv, o1) = (kvValuesPerToken * kvBytesPerValue(on: .vulkan)).multipliedReportingOverflow(by: UInt64(c))
+        let (kv, o1) = kvBytesPerToken(on: .vulkan).multipliedReportingOverflow(by: UInt64(c))
         let (system, o2) = (fileBytes ?? approximateBytes).addingReportingOverflow(kv)
         let (systemNeed, o3) = system.addingReportingOverflow(Self.sharedSystemHeadroom)
         let total = capabilities.totalMemoryBytes
@@ -508,7 +562,7 @@ extension LLMDescriptor {
     /// The largest context, in steps of 256 tokens, whose caches fit a discrete GPU with `vram` bytes beside the model
     /// on `backend`; nil when not even 256 do.
     package func largestGPUContext(on backend: LLMBackend, vram: UInt64) -> Int? {
-        let perToken = kvValuesPerToken * kvBytesPerValue(on: backend), base = baseMemoryBytes(on: backend)
+        let perToken = kvBytesPerToken(on: backend), base = baseMemoryBytes(on: backend)
         guard vram > base else { return nil }
         let cap = maxPositions > 0 ? maxPositions : Int.max
         guard perToken > 0 else { return cap }
@@ -767,14 +821,16 @@ extension LLMDescriptor {
         return "Model file is \(formatMemory(fileBytes)) and with its smallest context of 4096 tokens needs \(need), more than this GPU's \(formatMemory(workingSet)) Metal working set"
     }
 
-    /// The KV cache and RoPE table bytes this model's Metal model holds at 4096 tokens, the smallest context
-    /// load(path:) runs on the GPU when the caller sets none: LLMMetalBudget's count for the published file. Zero for a
-    /// model this catalog doesn't publish, which load(path:) checks from its file.
+    /// The KV cache, RoPE table, and fixed drafter scratch bytes this model's Metal model holds at 4096 tokens, the
+    /// smallest context load(path:) runs on the GPU when the caller sets none: LLMMetalBudget's count for the
+    /// published file. Zero for a model this catalog doesn't publish, which load(path:) checks from its file.
     package var metalMinimumContextBytes: UInt64 {
         switch id {
         case "diffusion-gemma-26b-nl4", "diffusion-gemma-26b-silver": return 358_612_992
         case "inkling-2-mini", "inkling-2-mini-silver": return 822_083_584
         case "ministral3-3b-nl4", "ministral3-3b-silver": return 438_304_768
+        case "muse-glimmer-15": return 138_018_816
+        case "muse-glimmer-15-silver": return 264_120_704
         case "qwen35-4b-nl4", "qwen35-4b-silver", "qwen35-9b-nl4", "qwen35-9b-silver": return 152_043_520
         case "qwen4-35b-a3b-nl4", "qwen4-35b-a3b-silver": return 93_323_264
         // Gemma 4 keeps its per-layer embedding tables on the CPU side, so the file size doesn't count against Metal.

@@ -114,10 +114,10 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "google/gemma-4-E2B-it",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/gemma4-e2b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/gemma4-e2b-nl4.antk",
-        sha256: "fb2f17fda55eeefedb05c03ef93df689d876030d16e023c0db41d1b18412e1b2",
-        approximateBytes: 3_882_287_104,
+        sha256: "cea52028faef50c7506ac5dfc7dd728ec665d411a2aa5d1e410cbdb234d02593",
+        approximateBytes: 3_896_049_696,
         estimatedMemoryBytes: 1_900_000_000,
         estimatedDirtyMemoryBytes: 250 * 1_048_576,
         minimumMemoryBytes: 6 * 1_073_741_824,
@@ -175,11 +175,11 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-9B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-9b",
-        revision: "v0.1.0",
+        revision: "v0.2.2",
         file: "ant/qwen35-9b-silver.antk",
-        sha256: "296e1b54c7d10984c314dc3622fbd7a62fa3f6515ad04f5c5f62a4666c7329ff",
-        approximateBytes: 4_785_012_736,
-        estimatedMemoryBytes: 5_400_000_000,
+        sha256: "aa3a0e1410efda7fbb618b90bbceac3ddea9bd19dd5dd60a546adc9b1d38065d",
+        approximateBytes: 4_885_676_032,
+        estimatedMemoryBytes: 5_500_000_000,
         estimatedDirtyMemoryBytes: 512 * 1_048_576,
         minimumMemoryBytes: 8 * 1_073_741_824,
         maxPositions: 262144,
@@ -247,6 +247,28 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         maxPositions: 1048576,
         // 8 full-attention layer visits (4 layers, 2 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
         kvValuesPerToken: 22528
+    )
+
+    public static let museGlimmer15Standard = LLMDescriptor(
+        id: "muse-glimmer-15",
+        displayName: "Muse Glimmer 1.5",
+        family: .museGlimmer,
+        origin: .converted,
+        upstreamModel: "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        upstreamLicense: "Apache-2.0",
+        repo: "desert-ant-labs/muse-glimmer-1.5",
+        revision: "v0.1.0",
+        file: "ant/muse-glimmer-1.5-nv4.antk",
+        sha256: "835a7535310559d5e789657640e73a36bfd19e3943a0216ec0aae7511a5d1c88",
+        chatFormat: .museGlimmer,
+        approximateBytes: 15_677_947_936,
+        // Native NVFP4 weights plus the 39 fixed FP16 sliding-window rings and runtime scratch.
+        estimatedMemoryBytes: 16_500_000_000,
+        estimatedDirtyMemoryBytes: 1_024 * 1_048_576,
+        minimumMemoryBytes: 24 * 1_073_741_824,
+        maxPositions: 1048576,
+        // 13 global NoPE layers (Q8_0 on Metal/CUDA/CPU), 2 KV heads of 128, K and V.
+        kvValuesPerToken: 6656
     )
 
     public static let ministral3_3BStandard = LLMDescriptor(
@@ -339,10 +361,10 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "google/gemma-4-E2B-it",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/gemma4-e2b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/gemma4-e2b-silver.antk",
-        sha256: "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc",
-        approximateBytes: 3_752_525_824,
+        sha256: "f0b1916e945c21365ef8416e3d17246cc5d6f1d00e442a79b131c3ef64278b40",
+        approximateBytes: 3_761_569_824,
         estimatedMemoryBytes: 1_700_000_000,
         estimatedDirtyMemoryBytes: 250 * 1_048_576,
         minimumMemoryBytes: 4 * 1_073_741_824,
@@ -359,11 +381,11 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "google/gemma-4-E4B-it",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/gemma4-e4b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/gemma4-e4b-silver.antk",
-        sha256: "04a0c00201666955f39dcfdcab00432a28930ce87937e134a16c8fde987a1d80",
-        approximateBytes: 5_261_443_072,
-        estimatedMemoryBytes: 2_800_000_000,
+        sha256: "35e4f9aa35a9114e1f3ccaade28c4f7233499d411ef0bb6eb2f15666ed1ada74",
+        approximateBytes: 5_587_451_936,
+        estimatedMemoryBytes: 3_100_000_000,
         estimatedDirtyMemoryBytes: 350 * 1_048_576,
         minimumMemoryBytes: 6 * 1_073_741_824,
         maxPositions: 131072,
@@ -379,12 +401,12 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "mistralai/Ministral-3-3B-Instruct-2512-BF16",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/ministral3-3b",
-        revision: "v0.2.1",
+        revision: "v0.2.2",
         file: "ant/ministral-3-3b-silver.antk",
-        sha256: "8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894",
+        sha256: "1f0fe700f7b7d595fe14a8f5db15119f49add105f944b8af039472e872383591",
         chatFormat: .mistral,
-        approximateBytes: 1_743_749_120,
-        estimatedMemoryBytes: 2_000_000_000,
+        approximateBytes: 1_843_625_984,
+        estimatedMemoryBytes: 2_100_000_000,
         estimatedDirtyMemoryBytes: 450 * 1_048_576,
         minimumMemoryBytes: 3 * 1_073_741_824,
         maxPositions: 262144,
@@ -400,11 +422,11 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-4B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-4b",
-        revision: "v0.2.0",
+        revision: "v0.2.2",
         file: "ant/qwen35-4b-silver.antk",
-        sha256: "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e",
-        approximateBytes: 2_161_426_432,
-        estimatedMemoryBytes: 2_600_000_000,
+        sha256: "496a9e96ae188fe7a685705cf412ba3c8882544026493832ed76774fb4783112",
+        approximateBytes: 2_302_984_192,
+        estimatedMemoryBytes: 2_750_000_000,
         estimatedDirtyMemoryBytes: 400 * 1_048_576,
         minimumMemoryBytes: 4 * 1_073_741_824,
         maxPositions: 262144,
@@ -420,12 +442,12 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "thinkingmachines/Inkling-2-Mini",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/inkling-2-mini",
-        revision: "v0.2.2",
+        revision: "v0.2.3",
         file: "ant/inkling-2-mini-silver.antk",
-        sha256: "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b",
-        approximateBytes: 10_674_176_032,
+        sha256: "99c2506ea8e389ca64d4c41ad6bbe629ba5dff963945c4d62c0d1a274f6597f1",
+        approximateBytes: 12_372_869_120,
         // Includes the 40 fixed sliding-window rings; only the 8 full-attention visits and MTP grow with context.
-        estimatedMemoryBytes: 12_200_000_000,
+        estimatedMemoryBytes: 13_900_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 16 * 1_073_741_824,
         maxPositions: 1048576,
@@ -441,17 +463,39 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen4-35B-A3B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen4-35b-a3b",
-        revision: "v0.2.2",
+        revision: "v0.2.3",
         file: "ant/qwen4-35b-a3b-silver.antk",
-        sha256: "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd",
-        approximateBytes: 20_616_085_504,
+        sha256: "3cf56eeaf96cfc53ff36f4a0b2b5a45a2aeb14d918a85b10ceb172ca7f9d3d49",
+        approximateBytes: 24_239_964_160,
         // The file and 0.76GB of CUDA buffers, measured at a 32768-token context.
-        estimatedMemoryBytes: 21_374_000_000,
+        estimatedMemoryBytes: 25_000_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 32 * 1_073_741_824,
         maxPositions: 1048576,
         // 10 full-attention layers, 2 KV heads of 256, K and V (the MTP head uses a fixed 4096-slot ring).
         kvValuesPerToken: 10240
+    )
+
+    public static let museGlimmer15Silver = LLMDescriptor(
+        id: "muse-glimmer-15-silver",
+        displayName: "Muse Glimmer 1.5 Silver",
+        family: .museGlimmer,
+        origin: .converted,
+        upstreamModel: "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        upstreamLicense: "Apache-2.0",
+        repo: "desert-ant-labs/muse-glimmer-1.5",
+        revision: "v0.1.0",
+        file: "ant/muse-glimmer-1.5-silver.antk",
+        sha256: "9f7b6ddbeb465266e3f09a5a8c4c1f969d75d8e5f8f34b811988713fdbfa7676",
+        chatFormat: .museGlimmer,
+        approximateBytes: 17_444_536_320,
+        // Native NVFP4 weights with baked-in NVFP4 DFlash-2 draft head plus sliding-window rings and scratch.
+        estimatedMemoryBytes: 18_500_000_000,
+        estimatedDirtyMemoryBytes: 1_280 * 1_048_576,
+        minimumMemoryBytes: 24 * 1_073_741_824,
+        maxPositions: 1048576,
+        // 13 global NoPE layers (Q8_0 on Metal/CUDA/CPU), 2 KV heads of 128, K and V.
+        kvValuesPerToken: 6656
     )
 
     // The presets apps name without an edition load the Silver one. `.<model>Standard` loads the Standard (NL4) file,
@@ -464,17 +508,18 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
     public static let inkling2Mini = inkling2MiniSilver
     public static let diffusionGemma26B = diffusionGemma26BSilver
     public static let qwen4_35B_A3B = qwen4_35B_A3BSilver
+    public static let museGlimmer15 = museGlimmer15Silver
 
     /// The Standard edition of each model, in the order of `silver`.
     public static let standard: [LLMDescriptor] = [
         gemma4E2BStandard, gemma4E4BStandard, ministral3_3BStandard, qwen35_4BStandard, qwen35_9BStandard,
-        inkling2MiniStandard, diffusionGemma26BStandard, qwen4_35B_A3BStandard
+        inkling2MiniStandard, diffusionGemma26BStandard, qwen4_35B_A3BStandard, museGlimmer15Standard
     ]
 
     /// The Silver edition of each model, in the order of `standard`.
     public static let silver: [LLMDescriptor] = [
         gemma4E2BSilver, gemma4E4BSilver, ministral3_3BSilver, qwen35_4BSilver, qwen35_9BSilver, inkling2MiniSilver,
-        diffusionGemma26BSilver, qwen4_35B_A3BSilver
+        diffusionGemma26BSilver, qwen4_35B_A3BSilver, museGlimmer15Silver
     ]
 
     // A curated download replaces the previous revision only once both files are installed.

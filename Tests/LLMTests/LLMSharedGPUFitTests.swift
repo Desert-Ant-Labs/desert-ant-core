@@ -55,11 +55,12 @@ struct LLMSharedGPUFitTests {
             "diffusion-gemma-26b-nl4 vulkan 4096", "diffusion-gemma-26b-silver vulkan 65536",
             "gemma4-e2b-nl4 vulkan 65536", "gemma4-e2b-silver vulkan 65536",
             "gemma4-e4b-nl4 vulkan 65536", "gemma4-e4b-silver vulkan 65536",
-            "inkling-2-mini vulkan 32768 partly", "inkling-2-mini-silver vulkan 32768",
+            "inkling-2-mini vulkan 32768 partly", "inkling-2-mini-silver vulkan 16384",
             "ministral3-3b-nl4 vulkan 16384", "ministral3-3b-silver vulkan 16384",
+            "muse-glimmer-15 vulkan 65536", "muse-glimmer-15-silver cpu 65536",
             "qwen35-4b-nl4 vulkan 32768", "qwen35-4b-silver vulkan 32768",
             "qwen35-9b-nl4 vulkan 32768", "qwen35-9b-silver vulkan 32768",
-            "qwen4-35b-a3b-nl4 cpu 32768", "qwen4-35b-a3b-silver vulkan 32768",
+            "qwen4-35b-a3b-nl4 cpu 32768", "qwen4-35b-a3b-silver vulkan 32768 partly",
         ], "\(picks)")
         // The explicit GPU choices agree, and no reason for the CPU is left.
         for d in [LLMDescriptor.qwen4_35B_A3BSilver, .inkling2MiniSilver] {
@@ -67,11 +68,15 @@ struct LLMSharedGPUFitTests {
             #expect(d.checkCompatibility(on: caps, preferredBackend: .gpu, alreadyDownloaded: true).backend == .vulkan)
             #expect(d.autoCPUReason(on: caps, context: nil) == nil)
         }
-        // Qwen4 Silver holds its default 32768 tokens whole with FP16 KV; at 65536 some experts stay in host memory.
+        // Qwen4 Silver runs its default 32768 tokens on Vulkan with some experts in host memory; at 65536 it exceeds
+        // the 32GB machine's system memory beside the 6GiB headroom and falls back to the CPU.
         let qwen4 = LLMDescriptor.qwen4_35B_A3BSilver
         #expect(qwen4.loadContextAndNote(on: caps, backend: .vulkan) == (nil, nil))
-        #expect(qwen4.checkCompatibility(on: caps, context: 65536).backend == .vulkan)
-        #expect((qwen4.hostMemoryBytes(on: caps, backend: .vulkan, context: 65536) ?? 0) > 0)
+        #expect((qwen4.hostMemoryBytes(on: caps, backend: .vulkan, context: 32768) ?? 0) > 0)
+        #expect(qwen4.checkCompatibility(on: caps, context: 65536).backend == .cpu)
+        let inklingFitted = LLMDescriptor.inkling2MiniSilver.loadContextAndNote(on: caps, backend: .vulkan)
+        #expect(inklingFitted.0 == 16384)
+        #expect(inklingFitted.1?.hasPrefix("Context is 16384 tokens, not the default 32768:") == true)
         #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: caps, preferredBackend: .vulkan).reason?
             .hasPrefix("Qwen4 35B-A3B needs 33.93GB of system memory, which this Vulkan GPU shares") == true)
         #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: caps, preferredBackend: .gpu).reason?
@@ -235,9 +240,18 @@ struct LLMSharedGPUFitTests {
             systemMemoryBytes: 32 * Self.gib,
             osAllowsSharedSpill: true
         )
-        let fitted = LLMVulkanHealth.sharedGPUContext(path: url.path, defaultContext: 65536, probe: radv32Full)
-        #expect(fitted?.0 == 32768)
-        #expect(fitted?.1.hasPrefix("Context is 32768 tokens, not the default 65536:") == true)
+        #expect(LLMVulkanHealth.sharedGPUContext(path: url.path, defaultContext: 65536, probe: radv32Full) == nil)
+
+        let inklingUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("inkling-sparse-\(UUID().uuidString).antk")
+        FileManager.default.createFile(atPath: inklingUrl.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: inklingUrl) }
+        let inklingFh = try FileHandle(forWritingTo: inklingUrl)
+        try inklingFh.truncate(atOffset: LLMDescriptor.inkling2MiniSilver.approximateBytes)
+        try inklingFh.close()
+        let fitted = LLMVulkanHealth.sharedGPUContext(path: inklingUrl.path, defaultContext: 32768, probe: radv32)
+        #expect(fitted?.0 == 16384)
+        #expect(fitted?.1.hasPrefix("Context is 16384 tokens, not the default 32768:") == true)
 
         let radv22 = LLMVulkanHealth.DeviceProbe(
             deviceName: "AMD Radeon 780M Graphics (RADV PHOENIX)",

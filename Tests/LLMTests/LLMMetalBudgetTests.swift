@@ -32,21 +32,42 @@ import Testing
     /// The budget as a Mac's kernels grow it, from 4096 positions, whatever platform runs the test: the fixtures model
     /// Macs, and on iOS the caches start at 2048.
     static func onAMac(_ b: LLMMetalBudget) -> LLMMetalBudget {
-        LLMMetalBudget(residentBytes: b.residentBytes, caches: b.caches, ropeBytesPerPosition: b.ropeBytesPerPosition,
-                       maxPositions: b.maxPositions, growsFrom: b.growsFrom == nil ? nil : 4096)
+        LLMMetalBudget(residentBytes: b.residentBytes, scratchBytes: b.scratchBytes, caches: b.caches,
+                       ropeBytesPerPosition: b.ropeBytesPerPosition, maxPositions: b.maxPositions,
+                       growsFrom: b.growsFrom == nil ? nil : 4096)
     }
 
-    /// inkling-2-mini-silver.antk: 24 layers, layers 6-17 run three passes, so 48 visits with a cache each, and MTP.
+    /// inkling-2-mini-silver.antk (v0.2.3): 24 layers, layers 6-17 run three passes, so 48 visits with a cache each, and MTP.
+    static let inklingShape = [24, 2304, 201024, 200058, 32768, 24, 8, 128, 16, 1024, 1024, 4, 6, 128, 8, 1152, 6, 18, 3, 64, 200006, 199999]
+    static let inklingTypes: [UInt8] = (0..<24).map { $0 % 6 == 5 ? 0 : 1 }
     static let inklingSilver = onAMac(LLMMetalBudget(
         family: AntLLMFamily.inkling.rawValue,
-        shape: [24, 2304, 201024, 200058, 32768, 24, 8, 128, 16, 1024, 1024, 4, 6, 128, 8, 1152, 6, 18, 3, 64, 200006, 199999],
-        layerTypes: (0..<24).map { $0 % 6 == 5 ? 0 : 1 }, hasMTP: true, residentBytes: 10_674_192_384)!)
+        shape: inklingShape,
+        layerTypes: inklingTypes, hasMTP: true, residentBytes: LLMDescriptor.inkling2MiniSilver.approximateBytes)!)
+    /// Historical 10.67GB (v0.2.1/v0.2.2) file size used to test the 4096-to-7424 cache-growth boundary on a 16GB M1.
+    static let inklingSilverV022 = onAMac(LLMMetalBudget(
+        family: AntLLMFamily.inkling.rawValue,
+        shape: inklingShape,
+        layerTypes: inklingTypes, hasMTP: true, residentBytes: 10_674_192_384)!)
     static let qwen4Shape = [40, 2048, 248320, 1_048_576, 3, 4, 256, 16, 2, 256, 64, 16, 32, 128, 128, 4, 256, 8, 512, 512, 4,
                              128, 2048, 4, 1, 3, 16, 128, 160003584, 4, 248044]
     static let qwen4Silver = onAMac(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: qwen4Shape,
-                                                   layerTypes: qwen4Types, hasMTP: true, residentBytes: 20_616_085_504)!)
+                                                   layerTypes: qwen4Types, hasMTP: true,
+                                                   residentBytes: LLMDescriptor.qwen4_35B_A3BSilver.approximateBytes)!)
     static let qwen4Standard = onAMac(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: qwen4Shape,
-                                                     layerTypes: qwen4Types, hasMTP: true, residentBytes: 27_401_076_736)!)
+                                                     layerTypes: qwen4Types, hasMTP: true,
+                                                     residentBytes: LLMDescriptor.qwen4_35B_A3BStandard.approximateBytes)!)
+    static let museGlimmerShape = [52, 6656, 202048, 1_048_576, 32, 2, 128, 128, 19968, 2048, 200001, 200001, 0]
+    static let museGlimmerTypes: [UInt8] = (0..<52).map { $0 % 4 == 3 ? 1 : 0 }
+    // Matches meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant (29586efd): 5 sliding layers, conv_kernel=2,
+    // conv_group=16, selector_rank=256, selector_top_k=16, window=2048, flags=dflash2 | 5 sliding bits.
+    static let museGlimmerDFlashShape = [5, 6656, 32, 8, 128, 19968, 16, 5, 201818, 2, 16, 256, 16, 2048, 202048, 0x001F_0001]
+    static let museGlimmerStandard = onAMac(LLMMetalBudget(
+        family: museGlimmerFamilyID, shape: museGlimmerShape, layerTypes: museGlimmerTypes, hasMTP: false,
+        residentBytes: LLMDescriptor.museGlimmer15Standard.approximateBytes)!)
+    static let museGlimmerSilver = onAMac(LLMMetalBudget(
+        family: museGlimmerFamilyID, shape: museGlimmerShape, layerTypes: museGlimmerTypes, hasMTP: false,
+        dflashShape: museGlimmerDFlashShape, residentBytes: LLMDescriptor.museGlimmer15Silver.approximateBytes)!)
 
     /// Measured on a 16GB M1: DiffusionGemma Silver runs on Metal at 1024, 4096, 8192 and 16384 tokens, and runs out of
     /// GPU memory on its first generate at 32768 and at the default of 65536. Its Metal model allocates its whole
@@ -80,13 +101,17 @@ import Testing
         #expect(b.refusal(context: 4096, workingSet: Self.m1, contextWasSet: false).contains("smallest context of 4096"))
     }
 
-    /// Inkling's Metal model grows every visit's cache to the whole context as a conversation grows, so 32768 tokens
-    /// need 6.1GiB of KV caches beside a 9.9GiB file. Measured on a 16GB M1: 7.0.0 at 32768 ran out of GPU memory at
-    /// position 3586, growing its caches from 4096 to 8192 while it still held the old ones. It starts at 4096 there,
-    /// where its caches never grow, and a context that would grow past 4096 doesn't fit.
+    /// Inkling's Metal model grows every visit's cache to the whole context as a conversation grows. The 12.37GB v0.2.3
+    /// Silver file (with 822MB minimum caches and 512MiB headroom = 13.73GB) exceeds a 16GB M1's 12.71GB working set,
+    /// so it falls back to CPU on a 16GB Mac and runs at 32768 tokens on a 32GB M4. With the earlier 10.67GB file size,
+    /// 4096 fit while growing from 4096 to 7424 held both cache sets and exceeded the 16GB M1 working set.
     @Test func inklingSilverOnA16GBM1StartsAt4096() {
-        let b = Self.inklingSilver
-        #expect(b.caches.count == 49)
+        let v023 = Self.inklingSilver
+        #expect(v023.caches.count == 49)
+        #expect(v023.context(requested: nil, defaultContext: 32768, workingSet: Self.m1) == nil)
+        #expect(v023.context(requested: nil, defaultContext: 32768, workingSet: Self.m4) == 32768)
+
+        let b = Self.inklingSilverV022
         #expect(b.context(requested: nil, defaultContext: 32768, workingSet: Self.m1) == 4096)
         #expect(b.context(requested: 32768, defaultContext: 32768, workingSet: Self.m1) == nil)
         #expect(b.capacityBeforeLastGrowth(4096) == nil)
@@ -103,6 +128,37 @@ import Testing
                                       growsFrom: 2048)
         #expect(fromHalf.capacityBeforeLastGrowth(4096) == 2048)
         #expect(fromHalf.capacityBeforeLastGrowth(2048) == nil)
+    }
+
+    /// Growing caches double up to 65,536 and step linearly by +32,768 above it, matching AntLLMKVDefaults.
+    @Test func growthScheduleSwitchesToLinearPast65536() {
+        let mac = LLMMetalBudget(
+            residentBytes: 1_000_000,
+            caches: [LLMMetalBudget.Cache(bytesPerPosition: 1024, ring: nil)],
+            maxPositions: 1_048_576,
+            growsFrom: 4096
+        )
+        #expect(mac.capacityBeforeLastGrowth(4096) == nil)
+        #expect(mac.capacityBeforeLastGrowth(8192) == 4096)
+        #expect(mac.capacityBeforeLastGrowth(32_768) == 16_384)
+        #expect(mac.capacityBeforeLastGrowth(65_536) == 32_768)
+        #expect(mac.capacityBeforeLastGrowth(65_537) == 65_536)
+        #expect(mac.capacityBeforeLastGrowth(98_304) == 65_536)
+        #expect(mac.capacityBeforeLastGrowth(98_305) == 98_304)
+        #expect(mac.capacityBeforeLastGrowth(131_072) == 98_304)
+        #expect(mac.capacityBeforeLastGrowth(1_048_576) == 1_015_808)
+
+        let ios = LLMMetalBudget(
+            residentBytes: 1_000_000,
+            caches: [LLMMetalBudget.Cache(bytesPerPosition: 1024, ring: nil)],
+            maxPositions: 1_048_576,
+            growsFrom: 2048
+        )
+        #expect(ios.capacityBeforeLastGrowth(2048) == nil)
+        #expect(ios.capacityBeforeLastGrowth(4096) == 2048)
+        #expect(ios.capacityBeforeLastGrowth(65_536) == 32_768)
+        #expect(ios.capacityBeforeLastGrowth(131_072) == 98_304)
+        #expect(ios.capacityBeforeLastGrowth(1_048_576) == 1_015_808)
     }
 
     /// DiffusionGemma allocates its whole context at open, so nothing grows and the context's caches are all it needs.
@@ -134,6 +190,10 @@ import Testing
         #expect(id("inkling-2-mini-silver") == Self.inklingSilver.contextBytes(4096))
         // The v0.2.1 Standard file carries the same head as Silver, so its caches at 4096 match.
         #expect(id("inkling-2-mini") == Self.inklingSilver.contextBytes(4096))
+        #expect(LLMDescriptor.museGlimmer15Standard.metalMinimumContextBytes
+            == Self.museGlimmerStandard.contextBytes(4096) + Self.museGlimmerStandard.scratchBytes)
+        #expect(LLMDescriptor.museGlimmer15Silver.metalMinimumContextBytes
+            == Self.museGlimmerSilver.contextBytes(4096) + Self.museGlimmerSilver.scratchBytes)
         #expect(id("qwen4-35b-a3b-nl4") == Self.qwen4Standard.contextBytes(4096))
         #expect(id("qwen4-35b-a3b-silver") == Self.qwen4Silver.contextBytes(4096))
         #expect(id("someone-elses-model") == 0)
@@ -168,7 +228,7 @@ import Testing
         #expect(LLMDescriptor.formatDeviceMemory(16 << 30) == "16GB")
         #expect(LLMDescriptor.formatDeviceMemory(8_240_000_000) == "8GB")
         #expect(LLMDescriptor.diffusionGemma26BSilver.formattedDownloadSize == "11.37GB")
-        let why = Self.inklingSilver.refusal(context: 7424, workingSet: Self.m1, contextWasSet: true)
+        let why = Self.inklingSilverV022.refusal(context: 7424, workingSet: Self.m1, contextWasSet: true)
         #expect(why == "Model file is 10.67GB and with a context of 7424 tokens needs 13.52GB, more than this GPU's 12.71GB "
                 + "Metal working set; the largest context that fits is 4096 tokens", "\(why)")
         #expect(LLMDescriptor.metalWorkingSetRefusal(fileBytes: 11_370_856_448, workingSet: 11_500_000_000)
