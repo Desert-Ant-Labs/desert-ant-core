@@ -16,6 +16,7 @@ extern "C" {
 #define AKC_LLM_FAMILY_DENSE           0x8000000Au
 #define AKC_LLM_FAMILY_GPTOSS          0x8000000Bu
 #define AKC_LLM_FAMILY_DIFFUSION_GEMMA 0x8000000Cu
+#define AKC_LLM_FAMILY_MUSE_GLIMMER    0x8000000Du
 
 typedef struct akc_llm akc_llm;
 

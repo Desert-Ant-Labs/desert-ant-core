@@ -51,7 +51,9 @@ void *ant_alloc(size_t bytes);
 void ant_free(void *p);
 /// The calling thread's 64-byte aligned buffer `slot` (below ANT_SCRATCH_SLOTS), grown to at least `bytes` and kept
 /// for its next calls; freed when the thread exits. The process stops when memory runs out.
-#define ANT_SCRATCH_SLOTS 6
+#define ANT_SCRATCH_SLOTS 7
+// Minimum token count where SME2 16-row tiles beat 8-token SMMLA tiles (> 2 SMMLA tiles).
+#define ANT_SME_MIN_TOKENS 17
 void *ant_scratch(int slot, size_t bytes);
 /// p, or the process stops when the allocation that returned it failed: a kernel has no way to report one.
 void *ant_checked(void *p);
@@ -105,14 +107,15 @@ typedef enum ant_isa {
     ANT_ISA_AVX2,
     ANT_ISA_AVXVNNI,
     ANT_ISA_AVX512,
-    /// SME2 with 256-bit or 512-bit streaming vectors: SMOPA for the per-row product, the SMMLA set's for the rest. Runs
-    /// only where ANT_ISA names it.
+    /// SME2 with 256-bit or 512-bit streaming vectors: SMOPA for the per-row products (and FMOPA for ViT GEMMs),
+    /// dotprod on Apple Silicon or SMMLA elsewhere for the rest. Default on Apple Silicon; on other SoCs runs only
+    /// where ANT_ISA names it.
     ANT_ISA_SME2,
     ANT_ISA_COUNT
 } ant_isa;
 
-/// The best instruction set this CPU and its OS run, detected once, SME2 aside; ANT_ISA (a name ant_isa_name gives)
-/// picks another one this CPU runs for the whole process.
+/// The best instruction set this CPU and its OS run, detected once (SME2 on Apple Silicon, non-SME2 elsewhere);
+/// ANT_ISA (a name ant_isa_name gives) picks another one this CPU runs for the whole process.
 ant_isa ant_cpu_isa(void);
 /// The kernel set's name ("scalar", "neon", "dotprod", "i8mm", "avx2", "avxvnni", "avx512", "sme2"), and the set a name
 /// names (-1 for none).

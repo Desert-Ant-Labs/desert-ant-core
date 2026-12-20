@@ -14,3 +14,4 @@
 #include "antllm_hybrid_vk.h"
 #include "antllm_inkling_vk.h"
 #include "antllm_diffusion_gemma_vk.h"
+#include "antllm_muse_glimmer_vk.h"

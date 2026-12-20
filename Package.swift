@@ -271,9 +271,9 @@ let tongueProducts: [Product] = [
 + (noJavaScriptKit ? [] : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
 // v0.1.2 keeps v0.1.1's xcframework packaging: its platforms, minimum OS versions and versioned macOS bundle.
-let antKernelsVersion = "v0.1.5"
+let antKernelsVersion = "v0.1.7"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "c7c700cb91f4db5dc1fd9e1bce45e7e1eed17d726b50332f7f847792df260930"
+let antKernelsXCFrameworkChecksum = "4d65a8e3194b1294aaf788f7f8698a3f85e6ca33cce9534dbbb708f447d61d5d"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
@@ -294,6 +294,7 @@ let localAntKernelsXCFramework = ProcessInfo.processInfo.environment["DAL_ANTKER
 }
 
 let antKernelsHasDiffusionGemma = true
+let antKernelsHasMuseGlimmer = true
 // The speculation APIs the Ant Kernels have, each its own compile condition, so core builds against kernels that
 // ship some and not others; a model or backend whose API is missing decodes plainly and reports no speculation.
 // Kernels v0.1.2 has control and vulkan, so a build turns those on. DAL_ANTKERNELS_SPECULATION names another set,
@@ -327,6 +328,7 @@ let llmProducts: [Product] = [
 ]
 
 let llmSwiftSettings: [SwiftSetting] = (antKernelsHasDiffusionGemma ? [.define("ANTKERNELS_HAS_DIFFUSION_GEMMA")] : [])
+    + (antKernelsHasMuseGlimmer ? [.define("ANTKERNELS_HAS_MUSE_GLIMMER")] : [])
     + antKernelsSpeculationAPIs.sorted().compactMap { antKernelsSpeculationDefines[$0].map { .define($0) } }
 
 let llmTargets: [Target] = [
