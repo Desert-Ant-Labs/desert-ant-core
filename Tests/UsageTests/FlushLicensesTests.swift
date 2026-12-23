@@ -143,13 +143,14 @@ private actor Gate {
         defer { close(fd) }
         let client = LicenseClient(
             storage: SharedStorage(),
+            post: LicenseClient.transport(timeout: 1),
             schedule: { _, _ in },
             endpoint: { "http://127.0.0.1:\(port)/api/v1" },
             identity: { LicenseIdentity(appId: "com.acme.app", apiKey: nil, platform: "ios") })
         let clock = ContinuousClock()
         let started = clock.now
         await client.modelLoaded(model: "emo", modelVersion: "v0.7.0")
-        // The client gives up at licenseTimeoutSeconds (10 s); the slack above it absorbs
+        // The transport gives up at the 1 s passed here; the slack above it absorbs
         // suite parallelism on a loaded CI runner. The bound only needs to stay well under
         // Foundation's 60 s default to prove the timeout was passed at all.
         #expect(clock.now - started < .seconds(30), "flushLicenses() would wait out the platform default timeout")

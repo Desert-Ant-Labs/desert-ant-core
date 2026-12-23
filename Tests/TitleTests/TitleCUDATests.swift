@@ -219,12 +219,12 @@ import TestSupport
                                        let lib = try Self.fake(Int32(ACS_FAKE_DECODER_SLOW))
                                        // Far past the deadline: a loaded CI machine fired the 100ms deadline only after a
                                        // 300ms reply, and selection then took the GPU's reply as on time.
-                                       acs_fake_set_decoder_slow(3000)
+                                       acs_fake_set_decoder_slow(1500)
                                        return lib
                                    }, selection: selection)
         #expect(gpu == nil)
-        // the fake's reply takes 3s: well past it, the abandoned self-test has had its GPU reply
-        Thread.sleep(forTimeInterval: 3.5)
+        // the fake's reply takes 1.5s: well past it, the abandoned self-test has had its GPU reply
+        Thread.sleep(forTimeInterval: 2)
         #expect(calls.lock.withLock { calls.n } == 0, "the abandoned self-test ran the CPU reference after selection returned")
         acs_fake_set(Int32(ACS_FAKE_OK))
     }
