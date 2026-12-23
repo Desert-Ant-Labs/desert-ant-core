@@ -99,6 +99,7 @@ jobs:
       # The README promises a minimum Swift; this builds on exactly that.
       - run: mise run check:swift-floor
       - run: mise run test:js
+      - run: mise run test:cleanup
 
   apple:
     name: Apple (macOS)

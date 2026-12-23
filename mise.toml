@@ -8,6 +8,7 @@
 #   mise run test:wasi           the suite on wasm32-unknown-wasi under Node
 #   mise run test:android        the on-device suites (needs an emulator/device)
 #   mise run test:js             the @desert-ant-labs/core unit tests
+#   mise run test:cleanup        the repo cleanup tool's unit tests
 #   mise run test:node           each model's npm package against its native core
 #   mise run test:node-old-glibc the linux-x64 tarballs on Ubuntu 20.04 (docker)
 #   mise run test:browser        each model's browser path in headless Chromium
@@ -24,6 +25,8 @@
 #   mise run build:node-native   the server-side native core, for this host
 #   mise run build:node-native-linux  the Linux cores in the release's image (docker)
 #   mise run build:android       ai.desertant:core plus every model AAR
+#
+#   mise run cleanup [-n]        delete git-ignored build output interactively (-n: dry run)
 #
 # Model arguments accept a model name or `all` (the default). The Android tasks
 # build arm64-v8a only unless told otherwise, since that is every Mac and device
@@ -106,6 +109,7 @@ depends = [
     "test:swift",
     "test:wasi",
     "test:js",
+    "test:cleanup",
     "test:node",
     "test:browser",
     "test:bundles",

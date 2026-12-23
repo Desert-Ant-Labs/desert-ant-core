@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run the repo cleanup tool's unit tests"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+
+python3 -m unittest discover -s Tools/cleanup -p 'test_*.py'

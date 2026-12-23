@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Interactively delete git-ignored build output to reclaim disk space"
+#MISE dir="{{config_root}}"
+#MISE raw=true
+#USAGE flag "-n --dry-run" help="Show what would be deleted without deleting anything"
+set -euo pipefail
+
+args=()
+[ -z "${usage_dry_run:-}" ] || args+=(--dry-run)
+python3 Tools/cleanup/repo_cleanup.py ${args[@]+"${args[@]}"}
