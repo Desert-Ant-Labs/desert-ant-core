@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { Redact } from "../node.js";
 // From redact.js, not node.js: pure data, so these assert without a native core.
 import { DEFAULT_LABELS, ALL_LABELS } from "../redact.js";
+import { encodeOptions } from "../codec.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const directory = path.join(here, ".model-cache");
@@ -40,6 +41,18 @@ test("addresses, VAT, IMEI redacted", modelOpts, async () => {
   for (const l of ["BUILDING_NUMBER", "STREET_NAME", "SECONDARY_ADDRESS", "TAX_ID", "IMEI"]) {
     assert.ok(got.has(l), `expected ${l}`);
   }
+});
+
+test("an empty labels list redacts nothing", modelOpts, async () => {
+  const text = "Email anna@example.hu.";
+  const r = await redact.redaction(text, { labels: [] });
+  assert.equal(r.redactedText, text);
+  assert.deepEqual(r.items, []);
+});
+
+test("encodeOptions requires labels", () => {
+  assert.throws(() => encodeOptions({ minimumConfidence: 0.6 }), TypeError);
+  assert.doesNotThrow(() => encodeOptions({ minimumConfidence: 0.6, labels: [] }));
 });
 
 test("restore round-trips exactly", modelOpts, async () => {

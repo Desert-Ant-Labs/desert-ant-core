@@ -19,9 +19,10 @@ export function encodeInput(text) {
 }
 
 /** Options payload: `f64 minimumConfidence`, then a `u32` label count and that
- *  many length-prefixed names (an empty list means every label). */
+ *  many length-prefixed names. A zero count disables all labels. */
 export function encodeOptions({ minimumConfidence, labels }) {
-  return new FfiWriter().f64(minimumConfidence).strings(labels ?? []).done();
+  if (labels == null) throw new TypeError("labels is required; pass an empty array to redact nothing");
+  return new FfiWriter().f64(minimumConfidence).strings(labels).done();
 }
 
 /** Result payload: the redacted text, then a `u32` count and per item
