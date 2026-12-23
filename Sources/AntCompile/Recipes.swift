@@ -51,10 +51,9 @@ public enum AntRecipes {
             "clear-studio.mlmodelc": AntRecipe("ant/clear-studio.antk") { try EnhanceFamily.lower($0) },
         ],
         "clips": [
-            "clips.mlmodelc": AntRecipe("ant/clips.antk") { a in
+            // Fused attention with a mask fails to load on the M5's Neural Engine. The variant rebuilds cached fused programs.
+            "clips.mlmodelc": AntRecipe("ant/clips.antk", cacheVariant: "separate-attention") { a in
                 var io = TextInterface(); io.batch = 16; io.weights = .perRow
-                // Fused attention speeds up the longer window. The A15 can fail to load it at the selector's width.
-                io.fusedAttention = ["score"]
                 return try TextFamily.lower(a, interface: io)
             },
         ],
