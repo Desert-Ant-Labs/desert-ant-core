@@ -50,8 +50,15 @@ if [ "$(dal_host_os)" = darwin ]; then
     # launches the empty XCTest harness per
     # test target, printing an "Executed 0 tests" block ~28 times and paying
     # ~0.14 s each. This drops that harness; Swift Testing is unaffected.
-    xcrun swift test --scratch-path .build-host -c release --disable-xctest \
-        ${filter[@]+"${filter[@]}"}
+    swift_test=(xcrun swift test --scratch-path .build-host -c release --disable-xctest)
+    if [ "${#filter[@]}" -eq 0 ]; then
+        # Xcode 26 runs all targets in one process. Model tests can starve
+        # timed tasks and inflate the image decoder's process memory reading.
+        isolated_targets='^(InferenceTests|ModelStoreTests|PlatformSupportTests|UsageTests)\.'
+        "${swift_test[@]}" --filter "$isolated_targets"
+        filter=(--skip-build --skip "$isolated_targets")
+    fi
+    "${swift_test[@]}" "${filter[@]}"
     dal_require_tree_unchanged "$tree_before"
     dal_require_home_selection_untouched "$selection_marker"
 elif [ "$(dal_host_os)" = windows ]; then
