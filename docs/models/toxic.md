@@ -22,7 +22,7 @@ Toxic flags hateful, abusive and threatening text on device, in 35 languages, so
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 Then add the `Toxic` product to your target.
@@ -30,7 +30,7 @@ Then add the `Toxic` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.1.0"))
+implementation(platform("ai.desertant:bom:7.1.1"))
 implementation("ai.desertant:toxic")
 ```
 

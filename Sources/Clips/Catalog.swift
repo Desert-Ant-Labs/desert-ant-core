@@ -15,7 +15,7 @@ public enum ClipModel: ModelDeclaration {
     /// The two functions share a Core ML program on iOS 18 and later.
     public static let osFloor = OSFloor.multifunction
 
-    public static let sdkVersion = "7.1.0"
+    public static let sdkVersion = "7.1.1"
     public static let summary = "Short clips and highlights from talking video and audio: podcasts, interviews, meetings. On-device."
 
     /// Both functions share the encoder weights. The selector reads 128 tokens and the scorer reads 256.

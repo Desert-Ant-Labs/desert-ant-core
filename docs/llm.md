@@ -9,7 +9,7 @@ The `LLM` product runs on the same Desert Ant runtime as our specialized models.
 Add `desert-ant-core` with Swift Package Manager and depend on the `LLM` product:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 ```swift
@@ -21,7 +21,7 @@ On Apple platforms, `desert-ant-core` requires iOS 18+, macOS 15+, tvOS 18+, vis
 On Android, add `ai.desertant:llm` with the BOM, as for the specialized models ([requirements](../README.md#android)):
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.1.0"))
+implementation(platform("ai.desertant:bom:7.1.1"))
 implementation("ai.desertant:llm")
 ```
 

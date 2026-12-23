@@ -40,7 +40,7 @@ irm https://desertant.com/install.ps1 | iex
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -48,7 +48,7 @@ Then add the `LLM` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.1.0"))
+implementation(platform("ai.desertant:bom:7.1.1"))
 implementation("ai.desertant:llm")
 ```
 <!-- model-install:end -->
