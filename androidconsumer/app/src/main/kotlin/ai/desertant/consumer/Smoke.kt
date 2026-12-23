@@ -2,6 +2,7 @@ package ai.desertant.consumer
 
 import ai.desertant.align.Align
 import ai.desertant.clear.Clear
+import ai.desertant.clips.Clips
 import ai.desertant.ear.Ear
 import ai.desertant.emo.Emo
 import ai.desertant.eye.Eye
@@ -50,6 +51,7 @@ fun smoke(context: Context): SmokeReport {
     }
     create("align", { Align(context) }, Align::isDownloaded)
     create("clear", { Clear(context) }, Clear::isDownloaded)
+    create("clips", { Clips(context) }, Clips::isDownloaded)
     create("ear", { Ear(context) }, Ear::isDownloaded)
     create("emo", { Emo(context) }, Emo::isDownloaded)
     create("eye", { Eye(context) }, Eye::isDownloaded)

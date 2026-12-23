@@ -23,7 +23,7 @@ class ComputeUnitsBridgesTest {
 
     @Test fun everyModelPackageHasABridge() {
         // The packages that bind a native model; Tongue is pure Kotlin.
-        val expected = setOf("align", "clear", "ear", "emo", "eye", "face", "gist", "groove", "moderator", "redact", "shapes",
+        val expected = setOf("align", "clear", "clips", "ear", "emo", "eye", "face", "gist", "groove", "moderator", "redact", "shapes",
             "title", "toxic", "uhm", "voz", "who")
         assertEquals(expected, bridges().map { it.first }.toSet())
     }

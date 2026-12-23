@@ -15,12 +15,7 @@ public enum ClipModel: ModelDeclaration {
     /// The two functions share a Core ML program on iOS 18 and later.
     public static let osFloor = OSFloor.multifunction
 
-    /// No published npm/Maven package (see `docs/development.md`: a model with an
-    /// npm package must run real inference in headless Chromium, and this one
-    /// needs two sessions, which the wasm host cannot give it). Nothing
-    /// cross-checks this the way `ModelCatalogTests` checks emo and redact; keep
-    /// it in step with `packages/clips-*` if they land.
-    public static let sdkVersion = "7.0.3"
+    public static let sdkVersion = "7.1.0"
     public static let summary = "Short clips and highlights from talking video and audio: podcasts, interviews, meetings. On-device."
 
     /// Both functions share the encoder weights. The selector reads 128 tokens and the scorer reads 256.

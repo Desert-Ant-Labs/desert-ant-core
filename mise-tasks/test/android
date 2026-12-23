@@ -174,13 +174,17 @@ fi
 ./gradlew --no-daemon "${core[@]}"
 
 [ -n "${usage_core_only:-}" ] && exit 0
-# The core AAR's own JVM tests (HostBridge, LoadedModel) run on the host, not
-# the device, and nothing else runs them.
 tasks=(":core:testDebugUnitTest")
-for model in $(dal_select "${usage_model:-all}" kotlin); do
-    tasks+=(":$model:connectedDebugAndroidTest")
+models=$(dal_select "${usage_model:-all}" kotlin)
+while IFS= read -r task; do
+    tasks+=("$task")
+done < <(dal_kotlin_unit_test_tasks $models)
+for model in $models; do
+    if [ -f "packages/$model-kotlin/src/main/AndroidManifest.xml" ]; then
+        tasks+=(":$model:connectedDebugAndroidTest")
+    fi
 done
-for name in HF_TOKEN DAL_HF_REPO_SUFFIX DAL_LICENSE_ENDPOINT ALIGN_BAR ALIGN_BAR_DIR ALIGN_MODEL_DIR EYE_BENCH EYE_BENCH_N FACE_BENCH FACE_BENCH_N UHM_BENCH UHM_BENCH_N DAL_WHO_PARITY; do
+for name in HF_TOKEN DAL_HF_REPO_SUFFIX DAL_LICENSE_ENDPOINT ALIGN_BAR ALIGN_BAR_DIR ALIGN_MODEL_DIR CLIPS_MODEL_DIR EYE_BENCH EYE_BENCH_N FACE_BENCH FACE_BENCH_N UHM_BENCH UHM_BENCH_N DAL_WHO_PARITY; do
     if [ -n "${!name:-}" ]; then tasks+=("-Pandroid.testInstrumentationRunnerArguments.$name=${!name}"); fi
 done
 [ ${#tasks[@]} -eq 0 ] || ./gradlew --no-daemon "${tasks[@]}"
