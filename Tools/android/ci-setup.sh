@@ -26,13 +26,18 @@ case "${1:-}" in
     echo "JAVA_HOME=$java_home" >> "$GITHUB_ENV"
     echo "$java_home/bin" >> "$GITHUB_PATH"
     ;;
+  maven-mirror)
+    init_dir=${GRADLE_USER_HOME:-$HOME/.gradle}/init.d
+    mkdir -p "$init_dir"
+    cp Tools/android/maven-mirror.init.gradle.kts "$init_dir/"
+    ;;
   kvm)
     echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
     sudo udevadm control --reload-rules
     sudo udevadm trigger --name-match=kvm
     ;;
   *)
-    echo "Usage: $0 {free-disk|java|kvm}" >&2
+    echo "Usage: $0 {free-disk|java|maven-mirror|kvm}" >&2
     exit 2
     ;;
 esac

@@ -173,6 +173,9 @@ jobs:
           path: ${{ steps.ndk.outputs.dir }}
           key: ${{ steps.ndk.outputs.key }}
 
+      - name: Use Google's Maven Central mirror
+        run: bash Tools/android/ci-setup.sh maven-mirror
+
       # Its own step: Gradle's Exec task swallows the underlying mise stderr,
       # which makes a failure in the cross-compile undiagnosable.
       - run: mise run build:android-natives
