@@ -40,7 +40,7 @@ irm https://desertant.com/install.ps1 | iex
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -48,7 +48,7 @@ Then add the `LLM` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.1.0"))
+implementation(platform("ai.desertant:bom:7.1.1"))
 implementation("ai.desertant:llm")
 ```
 <!-- model-install:end -->
@@ -106,7 +106,7 @@ Silver pins v0.2.2; Standard pins v0.2.1.
 
 ## Speed
 
-![Gemma 4 E4B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/gemma4-e4b/speed-sdk-7.0.3.png)
+![Gemma 4 E4B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/gemma4-e4b/speed-sdk-7.1.0.png)
 
 | Device | Desert Ant | llama.cpp | MLX |
 | --- | ---: | ---: | ---: |
@@ -118,11 +118,11 @@ Silver pins v0.2.2; Standard pins v0.2.1.
 | AMD Radeon 780M (30GB, Vulkan) | 63.7 | 61.7 |  |
 | Mac mini M1 (16GB) | 40.9 |  |  |
 
-Decode speed in tokens/s, Desert Ant SDK 7.0.3.
+Decode speed in tokens/s, Desert Ant SDK 7.1.0.
 
 ### How we measured
 
-Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 50-61 tokens each), greedy, with no stop token. Each figure is the mean of the four prompts' medians over 5 alternating runs (3 runs on Vulkan and for MLX on the Mac mini M6; 9 for llama.cpp on RTX 5090).
+Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 50-61 tokens each), greedy, with no stop token. Each figure is the mean of the four prompts' medians over 5 alternating runs (3 runs on Vulkan and for MLX on the Mac mini M6; 9 for llama.cpp on RTX 5090). Weights and decode kernels carried over unchanged from SDK 7.0.3, where these rows were originally measured.
 
 Desert Ant ran Silver (`v0.2.2`, sub-4-bit mixed NL3/NL4) with the SDK's default drafting. Without drafting, Desert Ant decoded at 360 tokens/s on RTX 5090 (against llama.cpp Q4_K_M plain 271 and UD-Q3_K_XL plain 282), 56.7 tokens/s on Mac mini M6 (against llama.cpp UD-Q3_K_XL plain 48.3 and MLX plain 50.0), and 27.7 tokens/s on AMD Radeon 780M (against llama.cpp plain 24.7). On RTX 5090 with drafting enabled, llama.cpp v1.2.0 using Google's MTP assistant draft model reached 626 tokens/s on Q4_K_M (and b13528 reached 624 tokens/s on UD-Q3_K_XL in 3,434MiB VRAM) against Desert Ant's 539 tokens/s (EAGLE-3). llama.cpp ran Q4_K_M GGUF files on CUDA (v1.2.0) and Vulkan (b13531), and UD-Q3_K_XL (4.59GB) with MTP drafting on Mac mini M6 (b13531). MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file, without a draft model.
 

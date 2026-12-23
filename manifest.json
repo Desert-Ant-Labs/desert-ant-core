@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sdkVersion": "7.1.0",
+  "sdkVersion": "7.1.1",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -311,7 +311,7 @@
           "android"
         ],
         "pipelineTag": "audio-to-audio",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
@@ -847,7 +847,7 @@
           "core-ml"
         ],
         "pipelineTag": "image-feature-extraction",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "demo": {
@@ -1179,6 +1179,8 @@
       "hub": {
         "tags": [
           "pii",
+          "pii-detection",
+          "privacy",
           "redaction",
           "token-classification",
           "on-device",
@@ -1794,7 +1796,6 @@
           "browser",
           "offline",
           "core-ml",
-          "onnx",
           "multilingual"
         ],
         "pipelineTag": "text-classification",
@@ -2173,11 +2174,10 @@
           "filler-detection",
           "disfluency",
           "on-device",
-          "core-ml",
-          "onnx"
+          "core-ml"
         ],
         "pipelineTag": "audio-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 5,
@@ -2272,6 +2272,8 @@
         "tags": [
           "speech",
           "speech-recognition",
+          "speech-to-text",
+          "asr",
           "transcription",
           "word-timestamps",
           "on-device",
@@ -2391,11 +2393,10 @@
           "diarization",
           "speech",
           "on-device",
-          "core-ml",
-          "onnx"
+          "core-ml"
         ],
         "pipelineTag": "voice-activity-detection",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
