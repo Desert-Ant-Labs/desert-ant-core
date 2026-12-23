@@ -64,7 +64,7 @@ data class Options(
     /** Minimum confidence for neural detections. Structured recognizers always
      * apply. Default `0.6`. */
     val minimumConfidence: Double = 0.6,
-    /** If set, only these categories are redacted; null means [Labels.DEFAULT]. */
+    /** The categories to redact. An empty set disables all categories. Null uses [Labels.DEFAULT]. */
     val labels: Set<String>? = null,
 )
 
@@ -118,14 +118,14 @@ class Redact @JvmOverloads constructor(
      */
     suspend fun redaction(text: String, options: Options = Options()): Redaction {
         // Input payload: the text. Options payload: f64 minimumConfidence, then a
-        // label count and that many names (empty means every label). Result
+        // label count and that many names. A zero count disables all labels. Result
         // payload: the redacted text, an item count, then per item its strings,
         // confidence, and UTF-16 offsets. All three must match
         // Sources/Redact/Binding.swift.
         val input = FfiWriter().string(text).done()
         val payload = FfiWriter()
             .double(options.minimumConfidence)
-            .strings((options.labels ?: Labels.DEFAULT).toList())
+            .strings(options.labels ?: Labels.DEFAULT)
             .done()
         return model.run(input, payload, failureMessage = "redaction failed") { r ->
             val redactedText = r.string()

@@ -46,7 +46,7 @@ public struct Options: Sendable {
     /// Minimum confidence for neural detections. Structured recognizers
     /// (email, cards, IBANs, …) always apply. Default `0.6`.
     public var minimumConfidence: Double
-    /// If set, only these categories are redacted. `nil` means
+    /// The categories to redact. An empty set redacts nothing. `nil` means
     /// ``Label/defaultEnabled``: every category except ``Label/org``.
     public var labels: Set<Label>?
 

@@ -52,7 +52,7 @@ export interface Redaction {
 export interface Options extends CallOptions {
   /** Neural confidence threshold, `0..1`. Default `0.6`. Deterministic recognizers always apply. */
   minimumConfidence?: number;
-  /** Restrict redaction to these labels. Omit for {@link DEFAULT_LABELS}. */
+  /** The categories to redact. An empty iterable disables all categories. Omit for {@link DEFAULT_LABELS}. */
   labels?: Iterable<RedactLabel | string>;
 }
 

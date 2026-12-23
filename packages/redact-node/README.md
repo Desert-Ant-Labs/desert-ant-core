@@ -48,7 +48,7 @@ later runs, so nothing model-sized ships in the npm tarball. In the browser, the
 
 - `minimumConfidence`: minimum score for neural detections (default `0.6`).
   Structured recognizers (email, cards, IBANs, …) always apply.
-- `labels`: restrict redaction to these categories. Omit for `DEFAULT_LABELS`.
+- `labels`: the categories to redact. An empty list redacts nothing. Omit for `DEFAULT_LABELS`.
 
 `ORG` (company / organisation name) is detected but **not redacted by default**,
 because a company is not a natural person. It exists so that names like

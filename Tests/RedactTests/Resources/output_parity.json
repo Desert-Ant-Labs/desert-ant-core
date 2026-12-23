@@ -1,5 +1,12 @@
 [
   {
+    "name": "empty-labels-disable-redaction",
+    "neural": false,
+    "text": "😀 Cafe\u0301: email alice@example.com.",
+    "redactedText": "😀 Cafe\u0301: email alice@example.com.",
+    "items": []
+  },
+  {
     "name": "email-numbering",
     "neural": false,
     "text": "😀 Cafe\u0301: email alice@example.com, then bob@example.com.",
