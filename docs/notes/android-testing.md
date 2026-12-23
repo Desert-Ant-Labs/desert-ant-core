@@ -67,6 +67,8 @@ Run the regular suite with a connected emulator or device:
 mise run test:android
 ```
 
+For a direct Clips run, set `CLIPS_MODEL_DIR` to a device folder readable by the test app that contains the pinned `clip_tokenizer.bin` and `ant/clips.antk`.
+
 That task also runs the core's plain JVM and Robolectric tests. The focused
 runtime checks run in the Android compatibility workflow
 (`.github/workflows/android-compatibility.yml`). Full CI runs use those runtime

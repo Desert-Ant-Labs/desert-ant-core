@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 from sdk import sdk_root
+import clips_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / '.build/android-compat'
@@ -76,6 +77,9 @@ def run_suite(adb, name, apk, package, arguments, report_dir):
     started = time.monotonic()
     subprocess.run(adb + ['install', '-r', '-t', str(apk)], check=True, timeout=INSTALL_TIMEOUT)
     try:
+        if name == 'clips':
+            directory = clips_fixture.prepare(ROOT, BASE)
+            arguments = dict(arguments, CLIPS_MODEL_DIR=clips_fixture.stage(adb, package, directory))
         # Never print the command: instrumentation arguments can contain a Hub token.
         try:
             result = subprocess.run(adb + ['shell', instrument_command(package, arguments)],

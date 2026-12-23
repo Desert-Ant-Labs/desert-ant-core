@@ -80,7 +80,7 @@ enum Pipeline {
                      limit: Int?) -> [Clip] {
         let spans = candidates.enumerated().map { (i, span) in (span.first!, span.last!, scores[i]) }
         let chosen = dedupe(
-            selectNonOverlapping(spans, budget: budget(for: transcript, limit: limit)),
+            selectNonOverlapping(spans, budget: min(budget(for: transcript, limit: limit), transcript.count / minSentences)),
             transcript: transcript)
         let ranked = chosen.sorted { $0.2 > $1.2 }
         return ranked.enumerated().map { (i, span) in

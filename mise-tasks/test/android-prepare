@@ -17,11 +17,9 @@ DAL_ANDROID_ABIS=$(dal_android_abis "$sdk_abi")
 export DAL_ANDROID_ABIS
 mise run build:android --abi "$sdk_abi"
 tasks=(:core:testDebugUnitTest)
-for model in $(dal_models_with kotlin); do
-    if [ ! -f "packages/$model-kotlin/src/main/AndroidManifest.xml" ]; then
-        tasks+=(":$model:test")
-    fi
-done
+while IFS= read -r task; do
+    tasks+=("$task")
+done < <(dal_kotlin_unit_test_tasks $(dal_models_with kotlin))
 if [ -n "${usage_host_only:-}" ]; then
     ./gradlew lint "${tasks[@]}"
     mise run check:android-consumer --abi "$sdk_abi"

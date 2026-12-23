@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.ByteOrder
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.PublicKey
@@ -664,11 +665,27 @@ class FfiReader(bytes: ByteArray) {
         return out
     }
 
+    /**
+     * Read a length-prefixed UTF-8 string.
+     *
+     * @throws BufferUnderflowException if the length prefix or string bytes are truncated.
+     * @throws NegativeArraySizeException if the byte length is negative.
+     */
     fun string(): String {
-        val b = ByteArray(buf.int)
+        if (buf.remaining() < Int.SIZE_BYTES) {
+            throw StringUnderflow("FFI string length needs ${Int.SIZE_BYTES} bytes, but only ${buf.remaining()} remain.")
+        }
+        val size = buf.int
+        if (size < 0) throw NegativeArraySizeException("FFI string byte length is negative: $size.")
+        if (size > buf.remaining()) {
+            throw StringUnderflow("FFI string declares $size bytes, but only ${buf.remaining()} remain.")
+        }
+        val b = ByteArray(size)
         buf.get(b)
         return String(b, Charsets.UTF_8)
     }
+
+    private class StringUnderflow(override val message: String) : BufferUnderflowException()
 }
 
 /**

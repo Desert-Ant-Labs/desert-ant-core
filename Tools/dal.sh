@@ -174,6 +174,19 @@ dal_models_with() {
     return 0
 }
 
+dal_kotlin_unit_test_tasks() {
+    local model package
+    for model in "$@"; do
+        package="packages/$model-kotlin"
+        [ -d "$package/src/test" ] || continue
+        if [ -f "$package/src/main/AndroidManifest.xml" ]; then
+            echo ":$model:testDebugUnitTest"
+        else
+            echo ":$model:test"
+        fi
+    done
+}
+
 # A pure model needs no inference runtime: its npm package declares
 # `"desertant": {"pure": true}` (tongue is the first), builds itself with its
 # own script, and has no native core. Its wasm core holds the model on the base

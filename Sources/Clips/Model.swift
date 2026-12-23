@@ -81,6 +81,7 @@ final class Model: @unchecked Sendable {
         guard !candidates.isEmpty else { return [] }
         let texts = candidates.map { span in span.map { transcript[$0] }.joined(separator: " ") }
         let scores = try await scoreSpans(texts, on: h)
+        try Task.checkCancellation()
         return Pipeline.rank(candidates: candidates, scores: scores, transcript: transcript,
                              limit: limit)
     }
@@ -93,6 +94,7 @@ final class Model: @unchecked Sendable {
         saliency.reserveCapacity(sentences.count)
         let n = sentences.count
         for start in stride(from: 0, to: n, by: Self.batch) {
+            try Task.checkCancellation()
             let slice = sentences[start..<min(start + Self.batch, n)]
             var ids = [Int32](repeating: 0, count: Self.batch * selectWidth)
             var mask = [Int32](repeating: 0, count: Self.batch * selectWidth)
@@ -127,6 +129,7 @@ final class Model: @unchecked Sendable {
         var scores: [Double] = []
         scores.reserveCapacity(texts.count)
         for start in stride(from: 0, to: texts.count, by: Self.batch) {
+            try Task.checkCancellation()
             let slice = texts[start..<min(start + Self.batch, texts.count)]
             var ids = [Int32](repeating: 0, count: Self.batch * scoreWidth)
             var mask = [Int32](repeating: 0, count: Self.batch * scoreWidth)
