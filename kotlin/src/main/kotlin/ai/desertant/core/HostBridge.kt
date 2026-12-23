@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.icu.lang.UCharacter
 import android.media.MediaCodec
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.ByteArrayOutputStream
@@ -463,43 +464,35 @@ object HostBridge {
     /**
      * Decode an audio file (any container/codec MediaCodec supports) to mono
      * `Float` PCM at [sampleRate], the counterpart of Swift AudioIO's decode on
-     * Android. Pass the file path as [pathUtf8], or the file bytes as [data]
-     * (staged to a temp file, since MediaExtractor reads a path/fd). Returns the
-     * length-prefixed FFI buffer AudioIO expects: big-endian u32 body length,
-     * then u32 sample rate, then a float32 array (u32 count, then big-endian
-     * floats). Empty result on failure ("leave it to the caller").
+     * Android. Pass the file path as [pathUtf8], or the file bytes as [data].
+     * Returns the length-prefixed FFI buffer AudioIO expects. The big-endian
+     * fields are the u32 body length, u32 sample rate, u32 sample count and
+     * float32 samples. Returns an empty buffer on failure.
      */
     @JvmStatic
     fun audioDecode(pathUtf8: ByteArray?, data: ByteArray?, sampleRate: Double): ByteArray {
-        var temp: File? = null
         return try {
-            val path = when {
-                pathUtf8 != null -> pathUtf8.toString(Charsets.UTF_8)
-                data != null -> {
-                    val f = File.createTempFile("dal-audio", ".bin")
-                    f.writeBytes(data)
-                    temp = f
-                    f.absolutePath
+            val (pcm, srcRate, channels) = when {
+                pathUtf8 != null -> decodePcmMono16 { setDataSource(pathUtf8.toString(Charsets.UTF_8)) }
+                data != null -> AudioDataSource(data).use { source ->
+                    decodePcmMono16 { setDataSource(source) }
                 }
                 else -> return ByteArray(0)
             }
-            val (pcm, srcRate, channels) = decodePcmMono16(path)
             val mono = if (channels > 1) mixdownMono(pcm, channels) else pcm
             val resampled = resampleLinear(mono, srcRate.toDouble(), sampleRate)
             encodeAudioBuffer(sampleRate.toInt(), resampled)
         } catch (e: Exception) {
             ByteArray(0)
-        } finally {
-            temp?.delete()
         }
     }
 
     // Decode via MediaExtractor + MediaCodec to interleaved 16-bit PCM ->
     // Float in [-1, 1]. Synchronous (dequeue) loop; the model SDKs decode whole
     // files, not streams.
-    private fun decodePcmMono16(path: String): Triple<FloatArray, Int, Int> {
+    private fun decodePcmMono16(setSource: MediaExtractor.() -> Unit): Triple<FloatArray, Int, Int> {
         val extractor = MediaExtractor()
-        extractor.setDataSource(path)
+        extractor.setSource()
         var track = -1
         var format: MediaFormat? = null
         for (i in 0 until extractor.trackCount) {
@@ -738,4 +731,18 @@ class FfiWriter {
         data.flush()
         return out.toByteArray()
     }
+}
+
+internal class AudioDataSource(private val data: ByteArray) : MediaDataSource() {
+    override fun getSize() = data.size.toLong()
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (position >= data.size) return -1
+        val start = position.toInt()
+        val count = minOf(size, data.size - start)
+        data.copyInto(buffer, offset, start, start + count)
+        return count
+    }
+
+    override fun close() = Unit
 }
