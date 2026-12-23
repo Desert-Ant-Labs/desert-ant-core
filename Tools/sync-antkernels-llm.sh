@@ -67,7 +67,7 @@ COMMIT="$(git -C "$KERNELS" rev-parse HEAD)"
 
 # Files that are Metal through and through, besides the *Metal*.swift runners: Apple only, and some hold shader
 # source, which never ships in core. Files that mix (SpeculativeSampling.swift) keep their portable part.
-METAL_ONLY=(Eagle3VerifyKernels.swift)
+METAL_ONLY=(Eagle3VerifyKernels.swift HybridPagedKVStore.swift HybridSessionCache.swift)
 
 DEST="$ROOT"
 if [ "$CHECK" = 1 ]; then
