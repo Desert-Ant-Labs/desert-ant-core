@@ -6,7 +6,7 @@ public enum WhoModel: ModelDeclaration {
     public static let id = "who"
     public static let product = "Who"
     public static let revision = "v0.3.5"
-    public static let sdkVersion = "7.0.3"
+    public static let sdkVersion = "7.1.0"
     public static let summary = "On-device speaker labeling: per-person turns with timestamps."
 
     public static let variant = ModelVariant.default

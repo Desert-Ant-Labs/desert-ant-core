@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/moderator",
-  "version": "7.0.3",
+  "version": "7.1.0",
   "description": "On-device NSFW image detection for JavaScript. Runs in the browser on the Ant Kernels (WebAssembly SIMD in a Web Worker) and server-side in Node on the native core.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -63,8 +63,8 @@
     "README.md"
   ],
   "dependencies": {
-    "@desert-ant-labs/ant-web": "^7.0.3",
-    "@desert-ant-labs/core": "^7.0.3"
+    "@desert-ant-labs/ant-web": "^7.1.0",
+    "@desert-ant-labs/core": "^7.1.0"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"
