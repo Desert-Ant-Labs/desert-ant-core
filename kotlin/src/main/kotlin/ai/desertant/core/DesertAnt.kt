@@ -111,6 +111,8 @@ object DesertAnt {
      * Returns any SDK setup issues found and logs them as warnings regardless of [logLevel].
      * Checks the shared native library for the app's ABI, the API key, and the INTERNET
      * permission. An unreadable APK makes the native library check inconclusive.
+     * On an x86_64 emulator it also checks that the virtual CPU has AVX2, which the
+     * models need.
      * Call off the main thread because this reads APKs.
      */
     @JvmStatic
