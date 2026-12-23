@@ -141,6 +141,9 @@ jobs:
           path: ${{ steps.ndk.outputs.dir }}
           key: ${{ steps.ndk.outputs.key }}
 
+      - name: Resolve Maven Central through its mirror
+        run: bash Tools/android/ci-setup.sh maven-mirror
+
       # The wrapper, dependencies, the local build cache and the configuration
       # cache survive runs, saved from main and restored everywhere. Since v6
       # this caching is Gradle's proprietary gradle-actions-caching component,
