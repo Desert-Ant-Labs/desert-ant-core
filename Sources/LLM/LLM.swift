@@ -44,6 +44,37 @@ public enum LLMError: Error, LocalizedError, Equatable, CustomStringConvertible 
     public var errorDescription: String? { description }
 }
 
+/// Controls how `LLM.load` and `LLMSession.open` size the KV-cache context window.
+public enum LLMContextPolicy: Sendable, Equatable {
+    /// Target the model's full context window on 16GB+ desktop Macs (using SSD paging on supported
+    /// hybrid models when full context exceeds GPU memory), or the static device default elsewhere.
+    case auto
+    /// Use the largest context window that fits in memory without SSD paging on desktop Mac Metal
+    /// and on CUDA or Vulkan for curated descriptors (staying wholly in GPU memory on shared-memory
+    /// Vulkan when at least 4K fits whole, or staying at the static default with host expert spill
+    /// when it does not); uses the static device table on mobile platforms, CPU, and local
+    /// `load(path:)` on non-Metal GPUs.
+    case inMemoryMax
+    /// Cap the context window at `tokens` (clamped to `info.maxPositions`), sizing against GPU
+    /// memory on desktop Mac Metal and on CUDA or Vulkan for curated descriptors (stepping down
+    /// cleanly instead of throwing if the cap does not fit, without SSD paging). On mobile
+    /// platforms, CPU, and local `load(path:)` on non-Metal GPUs, clamps the static device default
+    /// to `tokens`.
+    case upTo(Int)
+    /// Require an exact context window of `tokens`, using SSD paging on supported hybrid models
+    /// when needed. Throws `LLMError.incompatibleHardware` when an explicit GPU backend cannot hold
+    /// it, or falls back to the CPU under `backend: .auto`.
+    case exact(Int)
+
+    /// Whether this policy permits sparse-indexed SSD-paged KV when in-RAM GPU memory is exceeded.
+    public var allowsPagedKV: Bool {
+        switch self {
+        case .auto, .exact: return true
+        case .inMemoryMax, .upTo: return false
+        }
+    }
+}
+
 public struct LLMDownloadProgress: Sendable, Equatable {
     public let completedBytes: Int64
     public let totalBytes: Int64
@@ -72,12 +103,17 @@ public struct LLMOptions: Sendable, Equatable {
     public var stopTokens: Set<Int>?
     public var diffusion: LLMDiffusionOptions?
     public var thinking: Bool?
+    /// Whether channel-routed decoders (such as Muse Glimmer) pass native tool-call blocks through to visible output.
+    public var allowToolCalls: Bool
     /// Whether a model with a draft (its own MTP head, an EAGLE-3 draft or a Gemma 4 assistant) drafts tokens ahead
     /// and checks them in one pass. With a Standard file, drafting never changes a reply. With a Silver file, drafting
     /// is chosen for speed and checked for quality: a drafted reply can differ from plain decoding with the same seed,
     /// and the same seed, device and settings always give the same reply. Turn it off for a call with `false`;
     /// `LLMGenerationStats.usedSpeculation` says whether it ran.
     public var speculative: Bool
+    /// Optional per-image pixel ceiling for multimodal inputs (for example `4_194_304` for high-resolution OCR on
+    /// large contexts). When `nil`, `LLMSession` caps each image to a safe default that fits the session's context.
+    public var maxImagePixels: Int?
 
     public static let `default` = LLMOptions()
 
@@ -90,7 +126,9 @@ public struct LLMOptions: Sendable, Equatable {
         stopTokens: Set<Int>? = nil,
         diffusion: LLMDiffusionOptions? = nil,
         thinking: Bool? = nil,
-        speculative: Bool = true
+        allowToolCalls: Bool = false,
+        speculative: Bool = true,
+        maxImagePixels: Int? = nil
     ) {
         self.maxTokens = maxTokens ?? 256
         self.maxTokensIsSet = maxTokens != nil
@@ -98,7 +136,9 @@ public struct LLMOptions: Sendable, Equatable {
         self.stopTokens = stopTokens
         self.diffusion = diffusion
         self.thinking = thinking
+        self.allowToolCalls = allowToolCalls
         self.speculative = speculative
+        self.maxImagePixels = maxImagePixels
     }
 
     public init(
@@ -110,7 +150,9 @@ public struct LLMOptions: Sendable, Equatable {
         stopTokens: Set<Int>? = nil,
         diffusion: LLMDiffusionOptions? = nil,
         thinking: Bool? = nil,
-        speculative: Bool = true
+        allowToolCalls: Bool = false,
+        speculative: Bool = true,
+        maxImagePixels: Int? = nil
     ) {
         self.maxTokens = maxTokens ?? 256
         self.maxTokensIsSet = maxTokens != nil
@@ -120,7 +162,9 @@ public struct LLMOptions: Sendable, Equatable {
         self.stopTokens = stopTokens
         self.diffusion = diffusion
         self.thinking = thinking
+        self.allowToolCalls = allowToolCalls
         self.speculative = speculative
+        self.maxImagePixels = maxImagePixels
     }
 }
 
@@ -135,6 +179,7 @@ public struct LLMModelInfo: Sendable, Equatable {
     public let backend: LLMBackend
     public let isDiffusion: Bool
     public let canvasLength: Int?
+    public let supportsVision: Bool
 
     /// Canonical container family name (`"muse_glimmer"`, `"diffusion_gemma"`, etc.), accurate even when the linked
     /// `AntKernels` binary does not yet define a dedicated `AntLLMFamily` enum case.
@@ -154,7 +199,8 @@ public struct LLMModelInfo: Sendable, Equatable {
         backend: LLMBackend,
         familyID: UInt32? = nil,
         isDiffusion: Bool = false,
-        canvasLength: Int? = nil
+        canvasLength: Int? = nil,
+        supportsVision: Bool = false
     ) {
         self.family = family
         self.familyID = familyID ?? family.rawValue
@@ -166,6 +212,7 @@ public struct LLMModelInfo: Sendable, Equatable {
         self.backend = backend
         self.isDiffusion = isDiffusion
         self.canvasLength = canvasLength
+        self.supportsVision = supportsVision
     }
 }
 
@@ -323,16 +370,65 @@ final class CUDALLMHandle: @unchecked Sendable {
     /// The draft to name when the library reports rounds, since it doesn't say which draft ran them.
     var defaultSpeculationMethod: LLMSpeculativeMethod? { LLMSpeculativeMethod(cudaFamily: info.family) }
 
-    func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>?, resetCache: Bool,
-                  speculative: Bool = true, onToken: ((Int) -> Bool)?) throws -> Generation {
+    private final class CallbackBox {
+        let fn: (Int) -> Bool
+        init(_ fn: @escaping (Int) -> Bool) { self.fn = fn }
+    }
+
+    private func prepareSpeculation(resetCache: Bool, speculative: Bool) throws {
         if resetCache { reset() }
         lastSpeculationCounts = nil
         lastSpeculationReadOK = false
         if canSwitchSpeculation {
-            var err = [CChar](repeating: 0, count: 256)
-            guard acs_llm_set_speculative(lib, model, speculative ? 1 : 0, &err, Int32(err.count)) == AKC_OK.rawValue
-            else { throw LLMError.invalidInput(cStringFrom(err)) }
+            var specErr = [CChar](repeating: 0, count: 256)
+            guard acs_llm_set_speculative(lib, model, speculative ? 1 : 0, &specErr, Int32(specErr.count)) == AKC_OK.rawValue
+            else { throw LLMError.invalidInput(cStringFrom(specErr)) }
         }
+    }
+
+    private func finishGeneration(
+        status: Int32,
+        err: [CChar],
+        promptCount: Int,
+        outTokens: [Int32],
+        count: Int32,
+        stopped: Int32,
+        elapsed: Double
+    ) throws -> Generation {
+        guard status == AKC_OK.rawValue else {
+            throw LLMError.invalidInput(cStringFrom(err))
+        }
+        let produced = Int(count)
+        position += promptCount + (stopped != 0 ? produced : max(0, produced - 1))
+        if canSwitchSpeculation {
+            var spec = akc_llm_spec_stats()
+            var specErr = [CChar](repeating: 0, count: 256)
+            if acs_llm_last_spec_stats(lib, model, &spec, &specErr, Int32(specErr.count)) == AKC_OK.rawValue {
+                lastSpeculationReadOK = true
+                lastSpeculationCounts = .ran(rounds: Int(spec.rounds), drafted: Int(spec.drafted),
+                                             accepted: Int(spec.accepted),
+                                             method: defaultSpeculationMethod)
+            }
+        }
+        return Generation(tokens: outTokens.prefix(produced).map { Int($0) }, stopped: stopped != 0,
+                          promptTokens: promptCount, prefillSeconds: 0, decodeSeconds: elapsed)
+    }
+
+    private static func makeCallbackBox(_ onToken: ((Int) -> Bool)?) -> (CallbackBox?, UnsafeMutableRawPointer?, akc_llm_token_cb?) {
+        guard let onToken else { return (nil, nil, nil) }
+        let b = CallbackBox(onToken)
+        let ptr = Unmanaged.passUnretained(b).toOpaque()
+        let cb: akc_llm_token_cb = { tok, ctx in
+            guard let ctx else { return 1 }
+            let b = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+            return b.fn(Int(tok)) ? 1 : 0
+        }
+        return (b, ptr, cb)
+    }
+
+    func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>?, resetCache: Bool,
+                  speculative: Bool = true, onToken: ((Int) -> Bool)?) throws -> Generation {
+        try prepareSpeculation(resetCache: resetCache, speculative: speculative)
         let cSampling = Self.cSampling(sampling)
         let cPrompt = prompt.map { Int32($0) }
         let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
@@ -340,24 +436,7 @@ final class CUDALLMHandle: @unchecked Sendable {
         var count: Int32 = 0
         var stopped: Int32 = 0
         var err = [CChar](repeating: 0, count: 512)
-
-        final class CallbackBox {
-            let fn: (Int) -> Bool
-            init(_ fn: @escaping (Int) -> Bool) { self.fn = fn }
-        }
-        var box: CallbackBox?
-        var boxPtr: UnsafeMutableRawPointer?
-        var cCallback: akc_llm_token_cb?
-        if let onToken {
-            let b = CallbackBox(onToken)
-            box = b
-            boxPtr = Unmanaged.passUnretained(b).toOpaque()
-            cCallback = { tok, ctx in
-                guard let ctx else { return 1 }
-                let b = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
-                return b.fn(Int(tok)) ? 1 : 0
-            }
-        }
+        let (box, boxPtr, cCallback) = Self.makeCallbackBox(onToken)
         let t0 = Date().timeIntervalSinceReferenceDate
         let status: Int32 = withExtendedLifetime(box) {
             cPrompt.withUnsafeBufferPointer { pp in
@@ -383,24 +462,132 @@ final class CUDALLMHandle: @unchecked Sendable {
                 }
             }
         }
-        let elapsed = Date().timeIntervalSinceReferenceDate - t0
-        guard status == AKC_OK.rawValue else {
-            throw LLMError.invalidInput(cStringFrom(err))
+        return try finishGeneration(
+            status: status, err: err, promptCount: prompt.count,
+            outTokens: outTokens, count: count, stopped: stopped,
+            elapsed: Date().timeIntervalSinceReferenceDate - t0
+        )
+    }
+
+    var hasVision: Bool {
+        acs_llm_has_vision(lib, model) != 0
+    }
+
+    func encodeVision(patches: [Float], totalPatches: Int, gridTHW: [(t: Int, h: Int, w: Int)], outFloats: Int) throws -> [Float] {
+        var flatGrid: [Int32] = []
+        flatGrid.reserveCapacity(gridTHW.count * 3)
+        for g in gridTHW {
+            flatGrid.append(Int32(g.t)); flatGrid.append(Int32(g.h)); flatGrid.append(Int32(g.w))
         }
-        let produced = Int(count)
-        position += prompt.count + (stopped != 0 ? produced : max(0, produced - 1))
-        if canSwitchSpeculation {
-            var spec = akc_llm_spec_stats()
-            var err = [CChar](repeating: 0, count: 256)
-            if acs_llm_last_spec_stats(lib, model, &spec, &err, Int32(err.count)) == AKC_OK.rawValue {
-                lastSpeculationReadOK = true
-                lastSpeculationCounts = .ran(rounds: Int(spec.rounds), drafted: Int(spec.drafted),
-                                             accepted: Int(spec.accepted),
-                                             method: defaultSpeculationMethod)
+        var out = [Float](repeating: 0, count: outFloats)
+        var err = [CChar](repeating: 0, count: 512)
+        let st: Int32 = patches.withUnsafeBufferPointer { pp in
+            flatGrid.withUnsafeBufferPointer { gp in
+                out.withUnsafeMutableBufferPointer { op in
+                    acs_llm_encode_vision(
+                        lib, model, pp.baseAddress, Int32(totalPatches),
+                        gp.baseAddress, Int32(gridTHW.count),
+                        op.baseAddress, Int32(outFloats), &err, Int32(err.count)
+                    )
+                }
             }
         }
-        return Generation(tokens: outTokens.prefix(produced).map { Int($0) }, stopped: stopped != 0,
-                          promptTokens: prompt.count, prefillSeconds: 0, decodeSeconds: elapsed)
+        guard st == AKC_OK.rawValue else {
+            throw LLMError.invalidInput(cStringFrom(err))
+        }
+        return out
+    }
+
+    func generateMultimodal(
+        prompt: [Int],
+        spans: [(offset: Int, count: Int, embeddings: [Float], bidirectional: Bool)],
+        mropePositionIDs: [Int32]?,
+        mropePositionDelta: Int,
+        maxTokens: Int,
+        sampling: Sampling = .greedy,
+        stop: Set<Int>?,
+        resetCache: Bool,
+        speculative: Bool = true,
+        onToken: ((Int) -> Bool)?
+    ) throws -> Generation {
+        try prepareSpeculation(resetCache: resetCache, speculative: speculative)
+        let cSampling = Self.cSampling(sampling)
+        let cPrompt = prompt.map { Int32($0) }
+        let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
+        var outTokens = [Int32](repeating: 0, count: max(1, maxTokens))
+        var count: Int32 = 0
+        var stopped: Int32 = 0
+        var err = [CChar](repeating: 0, count: 512)
+        let (box, boxPtr, cCallback) = Self.makeCallbackBox(onToken)
+
+        // Pin all span embedding buffers across the C call.
+        var cSpans: [akc_llm_mm_span] = []
+        cSpans.reserveCapacity(spans.count)
+        let totalEmbFloats = spans.reduce(0) { $0 + $1.embeddings.count }
+        var flatEmbeddings = [Float]()
+        flatEmbeddings.reserveCapacity(totalEmbFloats)
+        var spanFloatOffsets: [Int] = []
+        for sp in spans {
+            spanFloatOffsets.append(flatEmbeddings.count)
+            flatEmbeddings.append(contentsOf: sp.embeddings)
+        }
+
+        let t0 = Date().timeIntervalSinceReferenceDate
+        let status: Int32 = withExtendedLifetime(box) {
+            flatEmbeddings.withUnsafeBufferPointer { embBuf in
+                for (i, sp) in spans.enumerated() {
+                    cSpans.append(akc_llm_mm_span(
+                        token_offset: Int32(sp.offset),
+                        token_count: Int32(sp.count),
+                        embeddings: embBuf.baseAddress.map { $0 + spanFloatOffsets[i] },
+                        bidirectional: sp.bidirectional ? 1 : 0
+                    ))
+                }
+                return cPrompt.withUnsafeBufferPointer { pp in
+                    cSpans.withUnsafeBufferPointer { spPtr in
+                        stops.withUnsafeBufferPointer { stPtr in
+                            outTokens.withUnsafeMutableBufferPointer { op in
+                                let outBase = op.baseAddress
+                                func callWithMRoPE(_ mrPtr: UnsafePointer<Int32>?) -> Int32 {
+                                    var mm = akc_llm_mm_input(
+                                        struct_size: Int32(MemoryLayout<akc_llm_mm_input>.size),
+                                        prompt: pp.baseAddress,
+                                        prompt_len: Int32(cPrompt.count),
+                                        spans: spPtr.baseAddress,
+                                        nspans: Int32(cSpans.count),
+                                        mrope_pos: mrPtr,
+                                        mrope_delta: Int32(mropePositionDelta)
+                                    )
+                                    if var s = cSampling {
+                                        return acs_llm_generate_multimodal(
+                                            self.lib, self.model, &mm, Int32(maxTokens),
+                                            stPtr.baseAddress, Int32(stops.count), &s,
+                                            outBase, &count, &stopped,
+                                            cCallback, boxPtr, 0, &err, Int32(err.count)
+                                        )
+                                    }
+                                    return acs_llm_generate_multimodal(
+                                        self.lib, self.model, &mm, Int32(maxTokens),
+                                        stPtr.baseAddress, Int32(stops.count), nil,
+                                        outBase, &count, &stopped,
+                                        cCallback, boxPtr, 0, &err, Int32(err.count)
+                                    )
+                                }
+                                if let mropePositionIDs {
+                                    return mropePositionIDs.withUnsafeBufferPointer { mp in callWithMRoPE(mp.baseAddress) }
+                                }
+                                return callWithMRoPE(nil)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return try finishGeneration(
+            status: status, err: err, promptCount: prompt.count,
+            outTokens: outTokens, count: count, stopped: stopped,
+            elapsed: Date().timeIntervalSinceReferenceDate - t0
+        )
     }
 
     var isDiffusion: Bool { info.family == AKC_LLM_FAMILY_DIFFUSION_GEMMA }
@@ -437,15 +624,25 @@ final class CUDALLMHandle: @unchecked Sendable {
         final class DiffusionCallbackBox {
             let onToken: ((Int) -> Bool)?
             let onStep: ((LLMDiffusionEvent) -> Bool)?
-            let tokenizer: LLMTokenizer?
-            init(onToken: ((Int) -> Bool)?, onStep: ((LLMDiffusionEvent) -> Bool)?, tokenizer: LLMTokenizer?) {
+            let canvasFilter: LLMDiffusionCanvasFilter
+            init(
+                onToken: ((Int) -> Bool)?,
+                onStep: ((LLMDiffusionEvent) -> Bool)?,
+                tokenizer: LLMTokenizer?,
+                promptTokens: [Int]
+            ) {
                 self.onToken = onToken
                 self.onStep = onStep
-                self.tokenizer = tokenizer
+                self.canvasFilter = LLMDiffusionCanvasFilter(tokenizer: tokenizer, promptTokens: promptTokens)
             }
         }
 
-        let box = DiffusionCallbackBox(onToken: onToken, onStep: onDiffusionStep, tokenizer: tokenizer)
+        let box = DiffusionCallbackBox(
+            onToken: onToken,
+            onStep: onDiffusionStep,
+            tokenizer: tokenizer,
+            promptTokens: prompt
+        )
         let boxPtr = Unmanaged.passUnretained(box).toOpaque()
         let cTokenCB: akc_llm_token_cb? = onToken == nil ? nil : { tok, ctx in
             guard let ctx else { return 1 }
@@ -465,18 +662,26 @@ final class CUDALLMHandle: @unchecked Sendable {
                 ? (0..<cLen).map { Int(ev.draft_tokens![$0]) } : []
             let mask: [Bool] = (ev.accepted_mask != nil && cLen > 0)
                 ? (0..<cLen).map { ev.accepted_mask![$0] != 0 } : []
+            let canvasIndex = Int(ev.canvas_index)
+            let isFinal = ev.is_final_step != 0
+            let (committedText, draftText) = b.canvasFilter.decode(
+                committedTokens: committed,
+                draftTokens: draft,
+                canvasIndex: canvasIndex,
+                isFinalStep: isFinal
+            )
             let event = LLMDiffusionEvent(
-                canvasIndex: Int(ev.canvas_index),
+                canvasIndex: canvasIndex,
                 step: Int(ev.step),
                 maxSteps: Int(ev.max_steps),
                 committedTokens: committed,
-                committedText: b.tokenizer?.decode(committed) ?? "",
+                committedText: committedText,
                 draftTokens: draft,
-                draftText: b.tokenizer?.decode(draft) ?? "",
+                draftText: draftText,
                 acceptedMask: mask,
                 meanEntropy: ev.mean_entropy,
                 tokensAcceptedThisStep: Int(ev.tokens_accepted_this_step),
-                isFinalStep: ev.is_final_step != 0
+                isFinalStep: isFinal
             )
             return onStep(event) ? 1 : 0
         }
@@ -557,6 +762,14 @@ public final class LLM: @unchecked Sendable {
     public let chatFormat: LLMChatFormat
     public let chatTemplate: LLMChatTemplate?
     public let defaultContext: Int
+    /// Default context for non-Metal sessions (e.g. explicit `.cpu` or `.auto` fallback after GPU fails),
+    /// kept at `recommendedDefaultContext` so CPU FP32 KV caches never inherit a GPU-sized ceiling.
+    package let nonMetalDefaultContext: Int
+    /// Pure-GPU Metal fitting context saved when `defaultContext` relied on SSD-paged KV, so a later
+    /// `session()` with no explicit context can still open on Metal if free disk space drops.
+    private let metalInMemoryDefaultContext: Int?
+    /// Whether sessions opened from this model may use sparse-indexed SSD-paged KV on Metal.
+    package let allowPagedKV: Bool
     public let threads: Int
     /// The load's `checkHardware`, which every session's open honors too.
     private let checkHardware: Bool
@@ -571,7 +784,7 @@ public final class LLM: @unchecked Sendable {
         return LLMModelInfo(family: baseInfo.family, vocab: baseInfo.vocab, layers: baseInfo.layers,
                             width: baseInfo.width, maxPositions: baseInfo.maxPositions, eos: baseInfo.eos,
                             backend: backend, familyID: baseInfo.familyID, isDiffusion: baseInfo.isDiffusion,
-                            canvasLength: baseInfo.canvasLength)
+                            canvasLength: baseInfo.canvasLength, supportsVision: baseInfo.supportsVision)
     }
 
     /// Reason why the most recent session fell back from a GPU backend to CPU under `.auto`, or `nil` when no fallback occurred.
@@ -610,7 +823,9 @@ public final class LLM: @unchecked Sendable {
 
     private init(path: String, info: LLMModelInfo, preferredBackend: LLMBackendPreference,
                  tokenizer: LLMTokenizer?, chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate?,
-                 defaultContext: Int, defaultContextNote: String? = nil, threads: Int, checkHardware: Bool,
+                 defaultContext: Int, nonMetalDefaultContext: Int? = nil,
+                 metalInMemoryDefaultContext: Int? = nil, allowPagedKV: Bool = true,
+                 defaultContextNote: String? = nil, threads: Int, checkHardware: Bool,
                  licenseSDK: SDKInfo) {
         self.path = path
         self.checkHardware = checkHardware
@@ -621,9 +836,30 @@ public final class LLM: @unchecked Sendable {
         self.chatFormat = chatFormat
         self.chatTemplate = chatTemplate
         self.defaultContext = defaultContext
+        self.nonMetalDefaultContext = nonMetalDefaultContext ?? defaultContext
+        self.metalInMemoryDefaultContext = metalInMemoryDefaultContext
+        self.allowPagedKV = allowPagedKV
         self._defaultContextNote = defaultContextNote
         self.threads = threads
         LLMLicensing.onLoad(licenseSDK)
+    }
+
+    package static func resolveContextPolicy(
+        context: Int?,
+        contextPolicy: LLMContextPolicy?
+    ) throws -> LLMContextPolicy {
+        if context != nil && contextPolicy != nil {
+            throw LLMError.invalidInput("pass either context or contextPolicy, not both")
+        }
+        let policy = contextPolicy ?? context.map(LLMContextPolicy.exact) ?? .auto
+        switch policy {
+        case .upTo(let n) where n < 1:
+            throw LLMError.invalidInput("contextPolicy .upTo(\(n)) must be at least 1")
+        case .exact(let n) where n < 1:
+            throw LLMError.invalidInput("contextPolicy .exact(\(n)) must be at least 1")
+        default:
+            return policy
+        }
     }
 
     /// `requested`, at least 1, when the model's file allows that many positions (`maxPositions` 0 means unknown).
@@ -635,6 +871,30 @@ public final class LLM: @unchecked Sendable {
                 "a context of \(requested) tokens is more than this model's maximum of \(maxPositions) tokens")
         }
         return max(1, requested)
+    }
+
+    /// Target default context for a Metal model before clamping against `LLMMetalBudget`.
+    /// Lazy-growing Metal models (`growsFrom != nil`, starting at 4K) allocate zero extra RAM at startup for a larger
+    /// ceiling, so on desktop Macs (>= 16GB) we aim for the model's full `maxPositions` (for example 1M on Qwen4 and
+    /// Muse Glimmer, 256K on Qwen3.5 and Gemma 4) and let `LLMMetalBudget` clamp cleanly to the largest 4K-aligned
+    /// context that safely fits in the GPU working set.
+    package static func metalDefaultContextTarget(
+        forFamilyID familyID: UInt32,
+        maxPositions: Int,
+        growsFrom: Int?,
+        capabilities: LLMDeviceCapabilities = .current()
+    ) -> Int {
+        let cap = max(1, maxPositions)
+        let base = recommendedDefaultContext(
+            forFamilyID: familyID,
+            maxPositions: cap,
+            capabilities: capabilities
+        )
+        let gib: UInt64 = 1_073_741_824
+        guard growsFrom != nil, !capabilities.isConstrainedMobileOS, capabilities.totalMemoryBytes >= 16 * gib else {
+            return min(base, cap)
+        }
+        return cap
     }
 
     /// Computes a model-aware and memory-aware default context window, clamped to `maxPositions`.
@@ -774,19 +1034,22 @@ public final class LLM: @unchecked Sendable {
     public static func load(
         _ descriptor: LLMDescriptor,
         context: Int? = nil,
+        contextPolicy: LLMContextPolicy? = nil,
         threads: Int = 0,
         cacheRoot: String? = nil,
         checkHardware: Bool = true,
         backend: LLMBackendPreference = .auto,
         onProgress: (@Sendable (LLMDownloadProgress) -> Void)? = nil
     ) async throws -> LLM {
+        let policy = try resolveContextPolicy(context: context, contextPolicy: contextPolicy)
+        let exactContext: Int? = if case .exact(let n) = policy { n } else { nil }
         guard let repo = descriptor.repo,
               let revision = descriptor.revision,
               let file = descriptor.file else {
             throw LLMError.loadFailed("\(descriptor.id) has no download coordinates")
         }
         // Refused before the download, which can be many gigabytes.
-        if let context { _ = try checkedContext(context, maxPositions: descriptor.maxPositions) }
+        if let exactContext { _ = try checkedContext(exactContext, maxPositions: descriptor.maxPositions) }
         let store = try LLMDescriptor.modelStore(cacheRoot: cacheRoot)
         let shaMap = descriptor.sha256.map { [file: $0] } ?? [:]
         let weightSpec = ModelSpec(repo: repo, revision: revision, files: descriptor.downloadFiles(file), sha256: shaMap)
@@ -796,7 +1059,7 @@ public final class LLM: @unchecked Sendable {
                 on: caps,
                 preferredBackend: backend,
                 alreadyDownloaded: store.isDownloaded(weightSpec),
-                context: context
+                context: exactContext
             )
             if case .unsupported(let reason) = compat {
                 throw LLMError.incompatibleHardware(reason)
@@ -819,18 +1082,19 @@ public final class LLM: @unchecked Sendable {
         // Under .auto, a discrete GPU that can't hold the model at the context leaves it to the CPU, and
         // `lastBackendFallbackReason` says why.
         let loadCaps = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
-        if backend == .auto, let why = descriptor.autoCPUReason(on: loadCaps, context: context) {
+        if backend == .auto, let why = descriptor.autoCPUReason(on: loadCaps, context: exactContext) {
             let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
-                               context: context, threads: threads, backend: .cpu, checkHardware: checkHardware,
+                               contextPolicy: policy, threads: threads, backend: .cpu, checkHardware: checkHardware,
                                licenseSDK: descriptor.sdkInfo)
             llm.setLoadFallbackReason(why)
             return llm
         }
-        // With no context set, a discrete GPU that can't hold the caches at the default runs a smaller one, which
-        // `defaultContext` and `defaultContextNote` report.
-        var loadContext = context
+        // With no exact context set, size the policy against discrete or shared CUDA/Vulkan GPU memory
+        // so `.auto` steps down when needed and `.inMemoryMax`/`.upTo` can grow to what VRAM holds,
+        // without changing `policy` or letting CPU sessions inherit the GPU-sized context.
+        var nonMetalGPUContext: Int?
         var note: String?
-        if context == nil,
+        if exactContext == nil,
            let gpu = descriptor.checkCompatibility(on: loadCaps, preferredBackend: backend, alreadyDownloaded: true).backend,
            gpu == .cuda || gpu == .vulkan {
             #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
@@ -840,10 +1104,13 @@ public final class LLM: @unchecked Sendable {
             #endif
             let backends = fitBackends(gpu: gpu, preference: backend, hasVulkan: loadCaps.hasVulkan,
                                        isDiffusion: descriptor.isDiffusion, cudaSamples: cudaSamples)
-            (loadContext, note) = descriptor.loadContextAndNote(on: loadCaps, backends: backends)
+            let (gpuCtx, gpuNote) = descriptor.policyContextAndNote(policy: policy, on: loadCaps, backends: backends)
+            nonMetalGPUContext = gpuCtx
+            note = gpuNote
         }
         let llm = try load(path: weightPath, tokenizerPath: tokPath, chatFormat: descriptor.chatFormat,
-                           context: loadContext, threads: threads, backend: backend, checkHardware: checkHardware,
+                           contextPolicy: policy, nonMetalGPUContext: nonMetalGPUContext,
+                           threads: threads, backend: backend, checkHardware: checkHardware,
                            licenseSDK: descriptor.sdkInfo)
         if let note { llm.setDefaultContextNote(note) }
         return llm
@@ -894,11 +1161,27 @@ public final class LLM: @unchecked Sendable {
         return (budget, workingSet)
     }
 
+    /// Hot GPU token pool size for sparse-indexed SSD-paged KV on `.hybrid` models when `context` does not fit
+    /// purely in GPU memory, or nil when in-RAM KV already fits, SSD paging is unavailable, or disk headroom is tight.
+    static func metalPagedKVHotTokens(path: String, context: Int) -> Int? {
+        #if ANTKERNELS_HAS_HYBRID_PAGED_KV
+        guard let (budget, workingSet) = metalBudget(path: path),
+              let freeDisk = LLMDeviceCapabilities.current(cacheRoot: NSTemporaryDirectory()).freeDiskBytes else {
+            return nil
+        }
+        return budget.pagedHotTokens(forContext: context, workingSet: workingSet, freeDiskBytes: freeDisk)
+        #else
+        return nil
+        #endif
+    }
+
     /// Why this Mac's Metal GPU can't run the model file at `path` with a context of `context` tokens: its weights, its
-    /// KV caches at that context and 512MiB of headroom are larger than the GPU's working set. Nil when they fit.
-    static func metalContextRefusal(path: String, context: Int) -> String? {
+    /// KV caches at that context and 512MiB of headroom are larger than the GPU's working set. Nil when they fit
+    /// (either in GPU memory alone or via sparse-indexed SSD-paged KV).
+    static func metalContextRefusal(path: String, context: Int, allowPagedKV: Bool = true) -> String? {
         guard let (budget, workingSet) = metalBudget(path: path),
               !budget.fits(context: context, workingSet: workingSet) else { return nil }
+        if allowPagedKV, metalPagedKVHotTokens(path: path, context: context) != nil { return nil }
         return budget.refusal(context: min(max(1, context), budget.maxPositions), workingSet: workingSet,
                               contextWasSet: true)
     }
@@ -1012,6 +1295,7 @@ public final class LLM: @unchecked Sendable {
         chatFormat: LLMChatFormat? = nil,
         chatTemplate: LLMChatTemplate? = nil,
         context: Int? = nil,
+        contextPolicy: LLMContextPolicy? = nil,
         threads: Int = 0,
         backend: LLMBackendPreference = .auto,
         checkHardware: Bool = true
@@ -1022,6 +1306,7 @@ public final class LLM: @unchecked Sendable {
             chatFormat: chatFormat,
             chatTemplate: chatTemplate,
             context: context,
+            contextPolicy: contextPolicy,
             threads: threads,
             backend: backend,
             checkHardware: checkHardware,
@@ -1035,11 +1320,16 @@ public final class LLM: @unchecked Sendable {
         chatFormat: LLMChatFormat? = nil,
         chatTemplate: LLMChatTemplate? = nil,
         context: Int? = nil,
+        contextPolicy: LLMContextPolicy? = nil,
+        nonMetalGPUContext: Int? = nil,
         threads: Int = 0,
         backend: LLMBackendPreference = .auto,
         checkHardware: Bool = true,
         licenseSDK: SDKInfo?
     ) throws -> LLM {
+        let policy = try resolveContextPolicy(context: context, contextPolicy: contextPolicy)
+        let exactContext: Int? = if case .exact(let n) = policy { n } else { nil }
+        let allowPagedKV = policy.allowsPagedKV
         guard let hdr = AntContainer.header(atPath: path) else {
             throw LLMError.loadFailed("cannot read container header at \(path)")
         }
@@ -1054,22 +1344,58 @@ public final class LLM: @unchecked Sendable {
         #endif
         #if canImport(Metal)
         var hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
-        // The context a Metal model runs at when the caller set none and the default doesn't fit the working set.
+        // The context a Metal model runs at when not given an exact context, or when capped by working set.
         var metalDefaultContext: Int?
+        var metalInMemoryDefaultContext: Int?
         var metalContextNote: String?
         if hasMetalDevice, let (budget, workingSet) = Self.metalBudget(path: path) {
-            if let context { _ = try checkedContext(context, maxPositions: budget.maxPositions) }
-            let def = min(Self.recommendedDefaultContext(forFamilyID: hdr.family, maxPositions: budget.maxPositions),
-                          budget.maxPositions)
-            if let fits = budget.context(requested: context, defaultContext: def, workingSet: workingSet) {
-                if context == nil && fits < def {
-                    metalDefaultContext = fits
-                    metalContextNote = budget.cappedNote(context: fits, defaultContext: def, workingSet: workingSet)
+            if let exactContext { _ = try checkedContext(exactContext, maxPositions: budget.maxPositions) }
+            let targetDef: Int
+            switch policy {
+            case .auto, .exact:
+                targetDef = Self.metalDefaultContextTarget(
+                    forFamilyID: hdr.family,
+                    maxPositions: budget.maxPositions,
+                    growsFrom: budget.growsFrom
+                )
+            case .inMemoryMax:
+                targetDef = budget.maxPositions
+            case .upTo(let cap):
+                targetDef = min(max(1, cap), budget.maxPositions)
+            }
+            let targetCtx = exactContext.map { min(max(1, $0), budget.maxPositions) } ?? targetDef
+            if let fits = budget.context(requested: exactContext, defaultContext: targetDef, workingSet: workingSet) {
+                if exactContext == nil {
+                    if allowPagedKV, fits < targetDef, let hot = Self.metalPagedKVHotTokens(path: path, context: targetDef) {
+                        metalDefaultContext = targetDef
+                        metalInMemoryDefaultContext = fits
+                        metalContextNote = budget.pagedKVNote(context: targetDef, hotTokens: hot, workingSet: workingSet)
+                    } else {
+                        metalDefaultContext = fits
+                        if fits < targetDef {
+                            let isRequestedLimit: Bool = if case .upTo(let cap) = policy {
+                                cap < budget.maxPositions
+                            } else {
+                                false
+                            }
+                            metalContextNote = budget.cappedNote(
+                                context: fits,
+                                defaultContext: targetDef,
+                                workingSet: workingSet,
+                                isRequestedLimit: isRequestedLimit
+                            )
+                        }
+                    }
                 }
+            } else if allowPagedKV, let hot = Self.metalPagedKVHotTokens(path: path, context: targetCtx) {
+                if exactContext == nil {
+                    metalDefaultContext = targetCtx
+                }
+                metalContextNote = budget.pagedKVNote(context: targetCtx, hotTokens: hot, workingSet: workingSet)
             } else {
                 // Explicit Metal is refused; .auto runs on the CPU.
-                let refused = context.map { max(1, $0) } ?? min(LLMMetalBudget.minimumContext, def)
-                let why = budget.refusal(context: refused, workingSet: workingSet, contextWasSet: context != nil)
+                let refused = exactContext.map { max(1, $0) } ?? min(LLMMetalBudget.minimumContext, targetDef)
+                let why = budget.refusal(context: refused, workingSet: workingSet, contextWasSet: exactContext != nil)
                 if checkHardware && (backend == .metal || backend == .gpu) { throw LLMError.incompatibleHardware(why) }
                 if backend == .auto { hasMetalDevice = false }
             }
@@ -1077,6 +1403,7 @@ public final class LLM: @unchecked Sendable {
         #else
         let hasMetalDevice = false
         let metalDefaultContext: Int? = nil
+        let metalInMemoryDefaultContext: Int? = nil
         let metalContextNote: String? = nil
         #endif
         #if canImport(CAntGPU)
@@ -1084,7 +1411,7 @@ public final class LLM: @unchecked Sendable {
         // Under .auto: not on Android (where Vulkan LLMs are opt-in), not a GPU that stopped responding earlier in
         // this process, nor a shared-memory GPU that can't hold the model (LLMVulkanHealth.autoCPUReason).
         let autoUsesVulkan = hasVulkanDevice && LLMVulkanHealth.autoConsidersVulkan
-            && LLMVulkanHealth.refusedReason == nil && LLMVulkanHealth.autoCPUReason(path: path, context: context) == nil
+            && LLMVulkanHealth.refusedReason == nil && LLMVulkanHealth.autoCPUReason(path: path, context: exactContext) == nil
         #else
         let hasVulkanDevice = false
         let autoUsesVulkan = false
@@ -1295,41 +1622,90 @@ public final class LLM: @unchecked Sendable {
             resolvedFormat: format
         )
         var resolvedContext: Int
+        var nonMetalContext: Int
         var contextNote: String?
-        if let context {
-            resolvedContext = try checkedContext(context, maxPositions: info.maxPositions)
+        if let exactContext {
+            resolvedContext = try checkedContext(exactContext, maxPositions: info.maxPositions)
+            nonMetalContext = resolvedContext
+            if info.backend == .metal, let metalContextNote {
+                contextNote = metalContextNote
+            }
         } else {
             let recommended = Self.recommendedDefaultContext(
                 forFamilyID: info.familyID,
                 maxPositions: info.maxPositions
             )
-            // On a Metal GPU whose working set can't hold the KV caches at the default, the largest context that fits.
-            if info.backend == .metal, let metalDefaultContext {
-                resolvedContext = min(recommended, metalDefaultContext)
-                contextNote = metalContextNote
-            } else {
-                resolvedContext = recommended
-            }
+            let (gpuCtx, cpuCtx, note) = Self.resolveDefaultContexts(
+                backend: info.backend,
+                policy: policy,
+                maxPositions: info.maxPositions,
+                recommended: recommended,
+                metalDefaultContext: metalDefaultContext,
+                metalContextNote: metalContextNote,
+                nonMetalGPUContext: nonMetalGPUContext
+            )
+            resolvedContext = gpuCtx
+            nonMetalContext = cpuCtx
+            contextNote = note
             #if canImport(CAntGPU)
             // On a GPU that shares system memory, the largest context at which the model still fits beside it.
-            if info.backend == .vulkan,
-               let (fits, note) = LLMVulkanHealth.sharedGPUContext(path: path, defaultContext: resolvedContext) {
+            if info.backend == .vulkan, nonMetalGPUContext == nil,
+               let (fits, vkNote) = LLMVulkanHealth.sharedGPUContext(path: path, defaultContext: resolvedContext) {
                 resolvedContext = fits
-                contextNote = note
+                nonMetalContext = min(cpuCtx, fits)
+                contextNote = vkNote
             }
             #endif
         }
         #if canImport(CAntGPU)
         if checkHardware, (backend == .vulkan || backend == .gpu), info.backend == .vulkan,
-           let why = LLMVulkanHealth.vulkanMemoryRefusal(path: path, context: context ?? resolvedContext) {
+           let why = LLMVulkanHealth.vulkanMemoryRefusal(path: path, context: exactContext ?? resolvedContext) {
             throw LLMError.incompatibleHardware(why)
         }
         #endif
         let resolvedLicenseSDK = licenseSDK ?? Self.licenseSDKInfo(forPath: path, familyID: info.familyID)
-        return LLM(path: path, info: info, preferredBackend: backend, tokenizer: tokenizer,
+        let supportsVision = AntContainer.entryBytes(atPath: path, name: "vis.shape") != nil
+        let finalInfo = supportsVision
+            ? LLMModelInfo(
+                family: info.family, vocab: info.vocab, layers: info.layers, width: info.width,
+                maxPositions: info.maxPositions, eos: info.eos, backend: info.backend,
+                familyID: info.familyID, isDiffusion: info.isDiffusion,
+                canvasLength: info.canvasLength, supportsVision: true
+            )
+            : info
+        return LLM(path: path, info: finalInfo, preferredBackend: backend, tokenizer: tokenizer,
                    chatFormat: format, chatTemplate: resolvedTemplate,
-                   defaultContext: resolvedContext, defaultContextNote: contextNote, threads: threads,
+                   defaultContext: resolvedContext, nonMetalDefaultContext: nonMetalContext,
+                   metalInMemoryDefaultContext: info.backend == .metal ? metalInMemoryDefaultContext : nil,
+                   allowPagedKV: allowPagedKV, defaultContextNote: contextNote, threads: threads,
                    checkHardware: checkHardware, licenseSDK: resolvedLicenseSDK)
+    }
+
+    package static func resolveDefaultContexts(
+        backend: LLMBackend,
+        policy: LLMContextPolicy,
+        maxPositions: Int,
+        recommended: Int,
+        metalDefaultContext: Int?,
+        metalContextNote: String?,
+        nonMetalGPUContext: Int?
+    ) -> (defaultContext: Int, nonMetalDefaultContext: Int, note: String?) {
+        let cap = max(1, maxPositions)
+        let cappedRecommended: Int
+        if case .upTo(let limit) = policy {
+            cappedRecommended = min(recommended, max(1, limit))
+        } else {
+            cappedRecommended = recommended
+        }
+        if backend == .metal, let metalDefaultContext {
+            let clamped = min(max(1, metalDefaultContext), cap)
+            return (clamped, min(cappedRecommended, clamped), metalContextNote)
+        }
+        if (backend == .cuda || backend == .vulkan), let nonMetalGPUContext {
+            let clamped = min(max(1, nonMetalGPUContext), cap)
+            return (clamped, min(cappedRecommended, clamped), nil)
+        }
+        return (cappedRecommended, cappedRecommended, nil)
     }
 
     private static func resolveChatTemplate(
@@ -1436,22 +1812,66 @@ public final class LLM: @unchecked Sendable {
         return s
     }
 
+    /// Resolves the session context when opening from an `LLM`: honors an explicit `requestedContext`,
+    /// keeps `.cpu` on `nonMetalDefaultContext`, and falls back from a paged Metal default to
+    /// `metalInMemoryFallback` if free disk space dropped since load so Metal can still open in GPU memory.
+    package static func resolveSessionDefaultContext(
+        requestedContext: Int?,
+        chosenBackend: LLMBackendPreference,
+        defaultContext: Int,
+        nonMetalDefaultContext: Int,
+        metalInMemoryFallback: Int?,
+        metalContextRefused: () -> Bool
+    ) -> Int {
+        if let requestedContext { return requestedContext }
+        if chosenBackend == .cpu { return nonMetalDefaultContext }
+        if let fallback = metalInMemoryFallback,
+           (chosenBackend == .auto || chosenBackend == .metal || chosenBackend == .gpu),
+           metalContextRefused() {
+            return fallback
+        }
+        return defaultContext
+    }
+
     private func openSession(
         instructions: String? = nil,
         context: Int? = nil,
         backend: LLMBackendPreference? = nil,
         allowCUDA: Bool
     ) throws -> LLMSession {
-        let ctx = try Self.checkedContext(context ?? defaultContext, maxPositions: baseInfo.maxPositions)
+        let chosenBackend = backend ?? preferredBackend
+        let requested = Self.resolveSessionDefaultContext(
+            requestedContext: context,
+            chosenBackend: chosenBackend,
+            defaultContext: defaultContext,
+            nonMetalDefaultContext: nonMetalDefaultContext,
+            metalInMemoryFallback: metalInMemoryDefaultContext,
+            metalContextRefused: {
+                #if canImport(Metal)
+                Self.metalContextRefusal(path: path, context: defaultContext) != nil
+                #else
+                false
+                #endif
+            }
+        )
+        if context == nil, let fallback = metalInMemoryDefaultContext, requested == fallback, requested < defaultContext {
+            Log.warning(
+                "Metal paged KV disk headroom dropped; opening session in GPU memory at \(requested) tokens instead of \(defaultContext)",
+                source: "llm"
+            )
+        }
+        let ctx = try Self.checkedContext(requested, maxPositions: baseInfo.maxPositions)
+        let cpuFallbackCtx = context == nil ? nonMetalDefaultContext : nil
         infoLock.lock(); let loadReason = loadFallbackReason; infoLock.unlock()
         return try LLMSession(path: path, family: baseInfo.family, familyID: baseInfo.familyID,
                               isDiffusion: baseInfo.isDiffusion, canvasLength: baseInfo.canvasLength,
                               eos: baseInfo.eos, tokenizer: tokenizer,
                               chatFormat: chatFormat, chatTemplate: chatTemplate,
                               instructions: instructions, context: ctx,
-                              threads: threads, backend: backend ?? preferredBackend,
+                              cpuFallbackContext: cpuFallbackCtx, allowPagedKV: allowPagedKV,
+                              threads: threads, backend: chosenBackend,
                               allowCUDA: allowCUDA || baseInfo.isDiffusion, checkHardware: checkHardware,
-                              inheritedFallbackReason: (backend ?? preferredBackend) == preferredBackend
+                              inheritedFallbackReason: chosenBackend == preferredBackend
                                   ? loadReason : nil,
                               licenseSDK: licenseSDK)
     }
@@ -1472,6 +1892,16 @@ public final class LLM: @unchecked Sendable {
         if allowCUDA { recordSessionOutcome(s) }
         defer { if allowCUDA { recordSessionOutcome(s) } }
         return try await s.respond(to: prompt, options: options)
+    }
+
+    public func respond(to prompt: String, images: [LLMImage], instructions: String? = nil, options: LLMOptions = .init()) async throws -> String {
+        if images.isEmpty {
+            return try await respond(to: prompt, instructions: instructions, options: options)
+        }
+        var messages: [LLMMessage] = []
+        if let instructions, !instructions.isEmpty { messages.append(.system(instructions)) }
+        messages.append(.user(prompt, images: images))
+        return try await respond(to: messages, options: options)
     }
 
     public func respond(to messages: [LLMMessage], options: LLMOptions = .init()) async throws -> String {
@@ -1509,6 +1939,22 @@ public final class LLM: @unchecked Sendable {
             }
             continuation.onTermination = { _ in work.cancel() }
         }
+    }
+
+    public func stream(
+        _ prompt: String,
+        images: [LLMImage],
+        instructions: String? = nil,
+        options: LLMOptions = .init(),
+        onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
+    ) -> AsyncThrowingStream<String, Error> {
+        if images.isEmpty {
+            return stream(prompt, instructions: instructions, options: options, onDiffusionStep: onDiffusionStep)
+        }
+        var messages: [LLMMessage] = []
+        if let instructions, !instructions.isEmpty { messages.append(.system(instructions)) }
+        messages.append(.user(prompt, images: images))
+        return stream(messages, options: options, onDiffusionStep: onDiffusionStep)
     }
 
     public func stream(
@@ -1633,6 +2079,7 @@ public final class LLMSession: @unchecked Sendable {
     public let familyID: UInt32
     public let isDiffusion: Bool
     public let canvasLength: Int?
+    public let supportsVision: Bool
     public let tokenizer: LLMTokenizer?
     public let chatFormat: LLMChatFormat
     public let chatTemplate: LLMChatTemplate?
@@ -1652,6 +2099,53 @@ public final class LLMSession: @unchecked Sendable {
     private let checkHardware: Bool
     package let licenseSDK: SDKInfo
     private var engine: Engine?
+    #if ANTKERNELS_HAS_VISION_ENCODER
+    private enum CachedVisionEncoder {
+        #if canImport(Metal)
+        case metal(AntVisionWeights, AntVisionMetal)
+        #endif
+        #if canImport(CAntGPU)
+        case vulkan(AntVisionWeights, AntVisionVulkan)
+        #endif
+        case cpu(AntVisionWeights, AntVisionCPU)
+
+        var weights: AntVisionWeights {
+            switch self {
+            #if canImport(Metal)
+            case .metal(let w, _): return w
+            #endif
+            #if canImport(CAntGPU)
+            case .vulkan(let w, _): return w
+            #endif
+            case .cpu(let w, _): return w
+            }
+        }
+
+        func encode(patches: [Float], gridTHW: (t: Int, h: Int, w: Int)) throws -> [Float] {
+            switch self {
+            #if canImport(Metal)
+            case .metal(_, let m): return try m.encode(patches: patches, gridTHW: gridTHW)
+            #endif
+            #if canImport(CAntGPU)
+            case .vulkan(_, let v): return try v.encode(patches: patches, gridTHW: gridTHW)
+            #endif
+            case .cpu(_, let c): return try c.encode(patches: patches, gridTHW: gridTHW)
+            }
+        }
+    }
+    private var cachedVisionEncoder: CachedVisionEncoder?
+    #endif
+    private struct CachedImageEmbedding {
+        let width: Int
+        let height: Int
+        let rgbDigest: [UInt8]
+        let gridTHW: (t: Int, h: Int, w: Int)
+        let arch: UInt32
+        let embedding: [Float]
+    }
+    private static let maxCachedImageEmbeddings = 8
+    private var cachedImageEmbeddings: [CachedImageEmbedding] = []
+    private var cachedCUDAVisShapeWords: [UInt32]?
     #if os(Android)
     private let lock = LLMLock(recursive: true)
     #else
@@ -1660,6 +2154,7 @@ public final class LLMSession: @unchecked Sendable {
     private var hasTurns = false
     private(set) var turnMessages: [LLMMessage] = []
     private var lastTurnTokens: [Int] = []
+    private var lastUnexpandedTurnTokens: [Int] = []
     private var pendingToken: Int?
     private var unalignedMTPPrefix: [Int]?
     /// Tests set this to run CPU MTP whatever the host's CPU; nil follows CPUMTPPolicy.
@@ -1771,15 +2266,16 @@ public final class LLMSession: @unchecked Sendable {
         _ descriptor: LLMDescriptor,
         instructions: String? = nil,
         context: Int? = nil,
+        contextPolicy: LLMContextPolicy? = nil,
         threads: Int = 0,
         cacheRoot: String? = nil,
         checkHardware: Bool = true,
         backend: LLMBackendPreference = .auto,
         onProgress: (@Sendable (LLMDownloadProgress) -> Void)? = nil
     ) async throws -> LLMSession {
-        let llm = try await LLM.load(descriptor, context: context, threads: threads,
-                                     cacheRoot: cacheRoot, checkHardware: checkHardware,
-                                     backend: backend, onProgress: onProgress)
+        let llm = try await LLM.load(descriptor, context: context, contextPolicy: contextPolicy,
+                                     threads: threads, cacheRoot: cacheRoot,
+                                     checkHardware: checkHardware, backend: backend, onProgress: onProgress)
         // The load's backend, which is the CPU when the GPU can't hold the model at the context.
         return try llm.session(instructions: instructions, context: context)
     }
@@ -1788,7 +2284,8 @@ public final class LLMSession: @unchecked Sendable {
     fileprivate init(path: String, family: AntLLMFamily, familyID: UInt32, isDiffusion: Bool,
                      canvasLength: Int?, eos: Int, tokenizer: LLMTokenizer?,
                      chatFormat: LLMChatFormat, chatTemplate: LLMChatTemplate? = nil,
-                     instructions: String?, context: Int, threads: Int,
+                     instructions: String?, context: Int, cpuFallbackContext: Int? = nil,
+                     allowPagedKV: Bool = true, threads: Int,
                      backend: LLMBackendPreference = .auto, allowCUDA: Bool = true,
                      checkHardware: Bool = true, inheritedFallbackReason: String? = nil,
                      licenseSDK: SDKInfo) throws {
@@ -1797,7 +2294,7 @@ public final class LLMSession: @unchecked Sendable {
         self.familyID = familyID
         self.isDiffusion = isDiffusion
         self.canvasLength = canvasLength
-        self.maxContext = context
+        self.supportsVision = AntContainer.entryBytes(atPath: path, name: "vis.shape") != nil
         self.threads = threads
         self.defaultEOS = eos
         self.preferredBackend = backend
@@ -1808,8 +2305,10 @@ public final class LLMSession: @unchecked Sendable {
         self.chatTemplate = chatTemplate
         self.instructions = instructions
         let opened = try Self.openEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion,
-                                         context: context, threads: threads,
+                                         context: context, cpuFallbackContext: cpuFallbackContext,
+                                         allowPagedKV: allowPagedKV, threads: threads,
                                          backend: backend, allowCUDA: allowCUDA, checkHardware: checkHardware)
+        self.maxContext = opened.resolvedContext
         self.engine = opened.engine
         self._backendFallbackReason = opened.fallbackReason ?? inheritedFallbackReason
         if let placement = Self.placement(of: opened.engine) { Log.debug("Vulkan placement: \(placement)", source: "llm") }
@@ -1833,6 +2332,7 @@ public final class LLMSession: @unchecked Sendable {
         self.familyID = diffusionGemmaFamilyID
         self.isDiffusion = true
         self.canvasLength = diffusionRunner.maxCanvasLength
+        self.supportsVision = false
         self.maxContext = diffusionRunner.maxContext
         self.threads = 0
         self.defaultEOS = eos
@@ -1870,10 +2370,10 @@ public final class LLMSession: @unchecked Sendable {
 
     #if canImport(Metal)
     private static func openMetalEngine(path: String, family: AntLLMFamily, familyID: UInt32, isDiffusion: Bool, context: Int,
-                                        checkHardware: Bool) throws -> Engine {
+                                        allowPagedKV: Bool = true, checkHardware: Bool) throws -> Engine {
         // The open would succeed and the first command buffer fail out of GPU memory, unless the caller turned the
         // hardware checks off.
-        if checkHardware, let why = LLM.metalContextRefusal(path: path, context: context) {
+        if checkHardware, let why = LLM.metalContextRefusal(path: path, context: context, allowPagedKV: allowPagedKV) {
             throw LLMError.incompatibleHardware(why)
         }
         if isDiffusion {
@@ -1895,7 +2395,13 @@ public final class LLMSession: @unchecked Sendable {
         switch family {
         case .qwen35: return .qwen35Metal(try Qwen35MetalModel(path: path, context: context))
         case .gemma4: return .gemma4Metal(try Gemma4MetalModel(path: path, context: context))
-        case .hybrid: return .hybridMetal(try HybridMetalModel(path: path, context: context))
+        case .hybrid:
+            #if ANTKERNELS_HAS_HYBRID_PAGED_KV
+            let hot = allowPagedKV ? LLM.metalPagedKVHotTokens(path: path, context: context) : nil
+            return .hybridMetal(try HybridMetalModel(path: path, context: context, pagedKVHotTokens: hot))
+            #else
+            return .hybridMetal(try HybridMetalModel(path: path, context: context))
+            #endif
         case .dense: return .denseMetal(try DenseMetalModel(path: path, context: context))
         case .gptoss: return .gptossMetal(try GptOssMetalModel(path: path, context: context))
         case .inkling: return .inklingMetal(try InklingMetalModel(path: path, context: context))
@@ -2043,17 +2549,19 @@ public final class LLMSession: @unchecked Sendable {
         familyID: UInt32,
         isDiffusion: Bool,
         context: Int,
+        cpuFallbackContext: Int? = nil,
+        allowPagedKV: Bool = true,
         threads: Int,
         backend: LLMBackendPreference,
         allowCUDA: Bool,
         checkHardware: Bool = true
-    ) throws -> (engine: Engine, fallbackReason: String?) {
+    ) throws -> (engine: Engine, fallbackReason: String?, resolvedContext: Int) {
         let avail = availableBackendSummary(isDiffusion: isDiffusion)
         let cudaOnlyMG = isCUDAOnlyMuseGlimmer(familyID: familyID)
         do {
             switch backend {
             case .cpu:
-                return (try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads), nil)
+                return (try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads), nil, context)
 
             case .metal:
                 if cudaOnlyMG {
@@ -2065,7 +2573,7 @@ public final class LLMSession: @unchecked Sendable {
                 }
                 do {
                     return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
-                                                   checkHardware: checkHardware), nil)
+                                                   allowPagedKV: allowPagedKV, checkHardware: checkHardware), nil, context)
                 } catch let e as LLMError {
                     throw e
                 } catch {
@@ -2084,7 +2592,7 @@ public final class LLMSession: @unchecked Sendable {
                     throw LLMError.unsupportedBackend("CUDA backend requested, but no CUDA runtime or NVIDIA GPU is available on this device (available: \(avail))")
                 }
                 do {
-                    return (.cuda(try CUDALLMHandle(path: path, context: context)), nil)
+                    return (.cuda(try CUDALLMHandle(path: path, context: context)), nil, context)
                 } catch let e as LLMError {
                     throw LLMError.unsupportedBackend("CUDA backend requested, but opening the CUDA engine failed: \(e.description)")
                 } catch {
@@ -2104,7 +2612,7 @@ public final class LLMSession: @unchecked Sendable {
                 }
                 do {
                     return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
-                                                 checkHardware: checkHardware), nil)
+                                                 checkHardware: checkHardware), nil, context)
                 } catch let e as LLMError {
                     throw e
                 } catch {
@@ -2120,7 +2628,7 @@ public final class LLMSession: @unchecked Sendable {
                 #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
                 if allowCUDA && CUDALLMHandle.probeAvailable() {
                     do {
-                        return (.cuda(try CUDALLMHandle(path: path, context: context)), nil)
+                        return (.cuda(try CUDALLMHandle(path: path, context: context)), nil, context)
                     } catch {
                         gpuFailures.append("CUDA failed (\(error))")
                     }
@@ -2133,8 +2641,8 @@ public final class LLMSession: @unchecked Sendable {
                 if MTLCreateSystemDefaultDevice() != nil {
                     do {
                         return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
-                                                   checkHardware: checkHardware),
-                                fallbackReason(gpuFailures + hardwareRefusals, to: .metal))
+                                                   allowPagedKV: allowPagedKV, checkHardware: checkHardware),
+                                fallbackReason(gpuFailures + hardwareRefusals, to: .metal), context)
                     } catch LLMError.incompatibleHardware(let why) {
                         hardwareRefusals.append(why)
                     } catch let e as LLMError {
@@ -2150,7 +2658,7 @@ public final class LLMSession: @unchecked Sendable {
                     do {
                         return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
                                                      checkHardware: checkHardware),
-                                fallbackReason(gpuFailures + hardwareRefusals, to: .vulkan))
+                                fallbackReason(gpuFailures + hardwareRefusals, to: .vulkan), context)
                     } catch LLMError.incompatibleHardware(let why) {
                         hardwareRefusals.append(why)
                     } catch {
@@ -2175,7 +2683,7 @@ public final class LLMSession: @unchecked Sendable {
                 #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
                 if allowCUDA && CUDALLMHandle.probeAvailable() {
                     do {
-                        return (.cuda(try CUDALLMHandle(path: path, context: context)), nil)
+                        return (.cuda(try CUDALLMHandle(path: path, context: context)), nil, context)
                     } catch {
                         fallbackNotes.append("CUDA failed (\(error))")
                     }
@@ -2185,13 +2693,13 @@ public final class LLMSession: @unchecked Sendable {
                     throw Self.cudaOnlyMuseGlimmerAutoFailure(fallbackNotes: fallbackNotes, allowCUDA: allowCUDA)
                 }
                 #if canImport(Metal)
-                if let refusal = LLM.metalContextRefusal(path: path, context: context) {
+                if let refusal = LLM.metalContextRefusal(path: path, context: context, allowPagedKV: allowPagedKV) {
                     fallbackNotes.append(refusal)
                 } else if MTLCreateSystemDefaultDevice() != nil {
                     do {
                         return (try openMetalEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context,
-                                                   checkHardware: checkHardware),
-                                fallbackReason(fallbackNotes, to: .metal))
+                                                   allowPagedKV: allowPagedKV, checkHardware: checkHardware),
+                                fallbackReason(fallbackNotes, to: .metal), context)
                     } catch {
                         fallbackNotes.append("Metal failed (\(error))")
                     }
@@ -2207,14 +2715,15 @@ public final class LLMSession: @unchecked Sendable {
                     do {
                         return (try openVulkanEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads,
                                                      checkHardware: checkHardware),
-                                fallbackReason(fallbackNotes, to: .vulkan))
+                                fallbackReason(fallbackNotes, to: .vulkan), context)
                     } catch {
                         fallbackNotes.append("Vulkan failed (\(error))")
                     }
                 }
                 #endif
-                let cpuEngine = try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: context, threads: threads)
-                return (cpuEngine, fallbackReason(fallbackNotes, to: .cpu))
+                let cpuCtx = cpuFallbackContext ?? context
+                let cpuEngine = try openCPUEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion, context: cpuCtx, threads: threads)
+                return (cpuEngine, fallbackReason(fallbackNotes, to: .cpu), cpuCtx)
             }
         } catch let e as LLMError {
             throw e
@@ -2284,10 +2793,16 @@ public final class LLMSession: @unchecked Sendable {
         hasTurns = false
         turnMessages = []
         lastTurnTokens = []
+        lastUnexpandedTurnTokens = []
         pendingToken = nil
         unalignedMTPPrefix = nil
         _lastGenerationStats = nil
         _lastThought = nil
+        cachedImageEmbeddings.removeAll(keepingCapacity: false)
+        #if os(iOS) && ANTKERNELS_HAS_VISION_ENCODER
+        // Free ~350-500MB of cached GPU vision buffers between conversations on memory-constrained iOS devices.
+        cachedVisionEncoder = nil
+        #endif
         guard let engine else { return }
         switch engine {
         case .qwen35(let m): m.reset()
@@ -2355,6 +2870,7 @@ public final class LLMSession: @unchecked Sendable {
         fileprivate let hasTurns: Bool
         fileprivate let turnMessages: [LLMMessage]
         fileprivate let lastTurnTokens: [Int]
+        fileprivate let lastUnexpandedTurnTokens: [Int]
     }
 
     public var supportsRewind: Bool {
@@ -2414,6 +2930,7 @@ public final class LLMSession: @unchecked Sendable {
             unalignedMTPPrefix = nil
             turnMessages = []
             lastTurnTokens = []
+            lastUnexpandedTurnTokens = []
         } catch let e as LLMError {
             throw e
         } catch {
@@ -2447,7 +2964,8 @@ public final class LLMSession: @unchecked Sendable {
             unalignedMTPPrefix: unalignedMTPPrefix,
             hasTurns: hasTurns,
             turnMessages: turnMessages,
-            lastTurnTokens: lastTurnTokens
+            lastTurnTokens: lastTurnTokens,
+            lastUnexpandedTurnTokens: lastUnexpandedTurnTokens
         )
     }
 
@@ -2471,11 +2989,148 @@ public final class LLMSession: @unchecked Sendable {
             hasTurns = snapshot.hasTurns
             turnMessages = snapshot.turnMessages
             lastTurnTokens = snapshot.lastTurnTokens
+            lastUnexpandedTurnTokens = snapshot.lastUnexpandedTurnTokens
         } catch let e as LLMError {
             throw e
         } catch {
             throw LLMError.invalidInput("\(error)")
         }
+    }
+
+    /// Whether this session's active engine supports saving and resuming persistent SSD checkpoints.
+    public var supportsSessionCache: Bool {
+        lock.lock(); defer { lock.unlock() }
+        #if canImport(Metal) && ANTKERNELS_HAS_HYBRID_PAGED_KV
+        if case .hybridMetal = engine { return true }
+        #endif
+        return false
+    }
+
+    /// Inspects a persistent session checkpoint directory on disk without loading its KV pages.
+    public static func inspectSessionCache(at directory: URL) throws -> LLMSessionCacheInfo {
+        #if canImport(Metal) && ANTKERNELS_HAS_HYBRID_PAGED_KV
+        do {
+            let info = try HybridMetalModel.inspectSessionCache(at: directory)
+            return LLMSessionCacheInfo(
+                position: info.position,
+                maxContext: info.maxContext,
+                pageTokens: info.pageTokens,
+                tokenIDs: info.tokenIDs,
+                hasMtpState: info.hasMtpState,
+                stateBytes: info.stateBytes,
+                kvBytes: info.kvBytes
+            )
+        } catch let e as LLMError {
+            throw e
+        } catch {
+            throw LLMError.invalidInput("\(error)")
+        }
+        #else
+        throw LLMError.unsupportedBackend("persistent session cache requires Hybrid Metal with paged KV support")
+        #endif
+    }
+
+    /// Rejects saving checkpoints for sessions that contain multimodal turns, since the sidecar only
+    /// persists text chat turns and cannot restore image parts or expanded visual soft tokens.
+    package static func validateSessionCacheSave(
+        turnMessages: [LLMMessage],
+        lastTurnTokens: [Int],
+        lastUnexpandedTurnTokens: [Int]
+    ) throws {
+        if turnMessages.contains(where: \.hasMultimodalParts)
+            || (!lastUnexpandedTurnTokens.isEmpty && lastUnexpandedTurnTokens != lastTurnTokens) {
+            throw LLMError.invalidInput("persistent session cache does not support multimodal sessions")
+        }
+    }
+
+    /// Persists the session's KV cache, sparse indexer state, recurrent states, and chat turn metadata
+    /// atomically to `directory`.
+    @discardableResult
+    public func saveSessionCache(to directory: URL, tokenIDs: [Int32] = []) throws -> LLMSessionCacheInfo {
+        lock.lock(); defer { lock.unlock() }
+        #if canImport(Metal) && ANTKERNELS_HAS_HYBRID_PAGED_KV
+        guard case .hybridMetal(let m) = engine else {
+            throw LLMError.unsupportedBackend("persistent session cache is only supported on Hybrid Metal models")
+        }
+        try Self.validateSessionCacheSave(
+            turnMessages: turnMessages,
+            lastTurnTokens: lastTurnTokens,
+            lastUnexpandedTurnTokens: lastUnexpandedTurnTokens
+        )
+        do {
+            let info = try m.saveSessionCache(to: directory, tokenIDs: tokenIDs)
+            let sidecar = LLMSessionCacheSidecar(
+                position: info.position,
+                pendingToken: pendingToken,
+                unalignedMTPPrefix: unalignedMTPPrefix,
+                hasTurns: hasTurns,
+                turnMessages: turnMessages,
+                lastTurnTokens: lastTurnTokens
+            )
+            try sidecar.writeAtomically(to: directory)
+            return LLMSessionCacheInfo(
+                position: info.position,
+                maxContext: info.maxContext,
+                pageTokens: info.pageTokens,
+                tokenIDs: info.tokenIDs,
+                hasMtpState: info.hasMtpState,
+                stateBytes: info.stateBytes,
+                kvBytes: info.kvBytes
+            )
+        } catch let e as LLMError {
+            throw e
+        } catch {
+            throw LLMError.invalidInput("\(error)")
+        }
+        #else
+        throw LLMError.unsupportedBackend("persistent session cache requires Hybrid Metal with paged KV support")
+        #endif
+    }
+
+    /// Restores a persistent session checkpoint from `directory` into this session.
+    @discardableResult
+    public func loadSessionCache(from directory: URL) throws -> LLMSessionCacheInfo {
+        lock.lock(); defer { lock.unlock() }
+        #if canImport(Metal) && ANTKERNELS_HAS_HYBRID_PAGED_KV
+        guard case .hybridMetal(let m) = engine else {
+            throw LLMError.unsupportedBackend("persistent session cache is only supported on Hybrid Metal models")
+        }
+        do {
+            let info = try m.loadSessionCache(from: directory)
+            if let sidecar = LLMSessionCacheSidecar.readIfPresent(from: directory),
+               sidecar.position == info.position {
+                pendingToken = sidecar.pendingToken
+                unalignedMTPPrefix = sidecar.unalignedMTPPrefix
+                hasTurns = sidecar.hasTurns
+                turnMessages = sidecar.decodedMessages()
+                lastTurnTokens = sidecar.lastTurnTokens
+                lastUnexpandedTurnTokens = sidecar.lastTurnTokens
+            } else {
+                pendingToken = nil
+                unalignedMTPPrefix = nil
+                hasTurns = false
+                turnMessages = []
+                lastTurnTokens = []
+                lastUnexpandedTurnTokens = []
+            }
+            cachedImageEmbeddings.removeAll(keepingCapacity: false)
+            return LLMSessionCacheInfo(
+                position: info.position,
+                maxContext: info.maxContext,
+                pageTokens: info.pageTokens,
+                tokenIDs: info.tokenIDs,
+                hasMtpState: info.hasMtpState,
+                stateBytes: info.stateBytes,
+                kvBytes: info.kvBytes
+            )
+        } catch let e as LLMError {
+            throw e
+        } catch {
+            throw LLMError.invalidInput("\(error)")
+        }
+        #else
+        throw LLMError.unsupportedBackend("persistent session cache requires Hybrid Metal with paged KV support")
+        #endif
     }
 
     public func prefill(tokens: [Int], resetCache: Bool = false) throws {
@@ -2487,7 +3142,7 @@ public final class LLMSession: @unchecked Sendable {
 
     /// A chat turn's token limit: Inkling's when the caller left `maxTokens` unset, cut to what the context has left
     /// after `promptTokens`, keeping a few slots for drafted tokens.
-    private func chatMaxTokens(_ options: LLMOptions, promptTokens: Int) -> Int {
+    internal func chatMaxTokens(_ options: LLMOptions, promptTokens: Int) -> Int {
         guard !options.maxTokensIsSet, chatFormat == .inkling else { return options.maxTokens }
         let room = maxContext - promptTokens - 4
         return room > 0 ? min(LLMOptions.inklingMaxTokens, room) : options.maxTokens
@@ -2529,7 +3184,7 @@ public final class LLMSession: @unchecked Sendable {
         user: String,
         thinking: Bool?,
         tokenizer: LLMTokenizer
-    ) throws -> (nextMessages: [LLMMessage], fullTokens: [Int], runTokens: [Int], resetCache: Bool) {
+    ) throws -> (nextMessages: [LLMMessage], fullTokens: [Int], fullUnexpandedTokens: [Int], runTokens: [Int], resetCache: Bool) {
         let isFirst = !hasTurns
         var nextMessages: [LLMMessage] = []
         if isFirst {
@@ -2540,42 +3195,86 @@ public final class LLMSession: @unchecked Sendable {
         } else {
             nextMessages = turnMessages + [.user(user)]
         }
+        let hasMultimodalHistory = !isFirst && turnMessages.contains(where: { $0.hasMultimodalParts })
 
         if chatTemplate == nil {
             let formatted = try formatSessionTurn(user: user, isFirstTurn: isFirst, thinking: thinking)
             let ids = tokenizer.encode(formatted)
             let full = isFirst ? ids : (lastTurnTokens + ids)
-            return (nextMessages, full, ids, isFirst)
+            let fullUnexp = isFirst ? ids : (lastUnexpandedTurnTokens + ids)
+            return (nextMessages, full, fullUnexp, ids, isFirst)
         }
 
         let fullRendered = try formatMessages(nextMessages, thinking: thinking)
         let fullTokens = tokenizer.encode(fullRendered)
         if isFirst || lastTurnTokens.isEmpty || isDiffusion {
-            return (nextMessages, fullTokens, fullTokens, true)
+            return (nextMessages, fullTokens, fullTokens, fullTokens, true)
+        }
+
+        if hasMultimodalHistory {
+            // Compare against the unexpanded token sequence so visual soft-token expansions in
+            // `lastTurnTokens` stay intact in the KV cache when appending a follow-up text turn.
+            let prevUnexp = lastUnexpandedTurnTokens
+            let lcp = zip(prevUnexp, fullTokens).prefix(while: ==).count
+            if lcp == prevUnexp.count, lcp < fullTokens.count {
+                let delta = Array(fullTokens.dropFirst(lcp))
+                return (nextMessages, lastTurnTokens + delta, fullTokens, delta, false)
+            }
+            // Prefix diverged (e.g. template stripped a prior thinking block): caller must re-run
+            // through runMultimodalMessagesLocked so earlier images are re-encoded rather than dropped.
+            return (nextMessages, fullTokens, fullTokens, fullTokens, true)
         }
 
         let lcp = zip(lastTurnTokens, fullTokens).prefix(while: ==).count
         if lcp == lastTurnTokens.count, lcp < fullTokens.count {
-            return (nextMessages, fullTokens, Array(fullTokens.dropFirst(lcp)), false)
+            return (nextMessages, fullTokens, fullTokens, Array(fullTokens.dropFirst(lcp)), false)
         }
         if lcp > 0, lcp < fullTokens.count, supportsRewindLocked() {
             let savedMessages = turnMessages
             let savedTokens = lastTurnTokens
+            let savedUnexp = lastUnexpandedTurnTokens
             if (try? rewindLocked(to: lcp)) != nil {
                 turnMessages = savedMessages
                 lastTurnTokens = savedTokens
-                return (nextMessages, fullTokens, Array(fullTokens.dropFirst(lcp)), false)
+                lastUnexpandedTurnTokens = savedUnexp
+                return (nextMessages, fullTokens, fullTokens, Array(fullTokens.dropFirst(lcp)), false)
             }
             turnMessages = savedMessages
             lastTurnTokens = savedTokens
+            lastUnexpandedTurnTokens = savedUnexp
         }
-        return (nextMessages, fullTokens, fullTokens, true)
+        // When a non-rewinding backend (such as Muse Glimmer on Vulkan) diverges from full-history
+        // re-rendering because the previous turn emitted private `to=self` reasoning, keep the live
+        // KV cache by appending the matching turn delta rather than resetting and re-prefilling.
+        if !supportsRewindLocked(), chatFormat == .museGlimmer, chatTemplate?.format == .museGlimmer {
+            let initialPromptMessages = Array(nextMessages.prefix(while: { $0.role != .assistant }))
+            let initialPromptTokens = try tokenizer.encode(formatMessages(initialPromptMessages, thinking: thinking))
+            let delta = chatFormat.formatTurn(user: user, instructions: instructions, isFirstTurn: false, thinking: thinking)
+            let deltaIds = tokenizer.encode(delta)
+            if !initialPromptTokens.isEmpty,
+               !deltaIds.isEmpty,
+               lcp >= initialPromptTokens.count,
+               fullTokens.suffix(deltaIds.count).elementsEqual(deltaIds) {
+                return (nextMessages, lastTurnTokens + deltaIds, fullTokens, deltaIds, false)
+            }
+        }
+        return (nextMessages, fullTokens, fullTokens, fullTokens, true)
     }
 
     /// Decodes a whole reply the way `stream` hands it out, and keeps its reasoning for `lastThought`. Call with the
     /// lock held.
-    private func decodeReply(_ tokens: [Int], tokenizer: LLMTokenizer, thinking: Bool?) -> (text: String, answer: String) {
-        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: thinking)
+    private func decodeReply(
+        _ tokens: [Int],
+        tokenizer: LLMTokenizer,
+        thinking: Bool?,
+        allowToolCalls: Bool
+    ) -> (text: String, answer: String) {
+        var decoder = LLMReplyDecoder(
+            tokenizer: tokenizer,
+            format: chatFormat,
+            thinking: thinking,
+            allowToolCalls: allowToolCalls
+        )
         for tok in tokens { _ = decoder.push(tok) }
         _ = decoder.finish()
         _lastThought = decoder.thought
@@ -2590,12 +3289,33 @@ public final class LLMSession: @unchecked Sendable {
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
         lock.lock(); defer { lock.unlock() }
         let prep = try prepareSessionTurnLocked(user: prompt, thinking: options.thinking, tokenizer: tokenizer)
-        opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
-        let gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: nil, onToken: nil)
-        let reply = decodeReply(gen.tokens, tokenizer: tokenizer, thinking: options.thinking)
+        let gen: Generation
+        let finalPromptTokens: [Int]
+        if prep.resetCache && prep.nextMessages.contains(where: { $0.hasMultimodalParts }) {
+            let mm = try runMultimodalMessagesLocked(
+                messages: prep.nextMessages,
+                unexpandedTokens: prep.fullUnexpandedTokens,
+                options: opts,
+                tokenizer: tokenizer,
+                onToken: nil
+            )
+            gen = mm.generation
+            finalPromptTokens = mm.expandedTokens
+        } else {
+            opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
+            gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: nil, onToken: nil)
+            finalPromptTokens = prep.fullTokens
+        }
+        let reply = decodeReply(
+            gen.tokens,
+            tokenizer: tokenizer,
+            thinking: options.thinking,
+            allowToolCalls: options.allowToolCalls
+        )
         hasTurns = true
         turnMessages = prep.nextMessages + [.assistant(reply.answer)]
-        lastTurnTokens = prep.fullTokens + gen.tokens
+        lastTurnTokens = finalPromptTokens + gen.tokens
+        lastUnexpandedTurnTokens = prep.fullUnexpandedTokens + gen.tokens
         return reply.text
     }
 
@@ -2605,28 +3325,220 @@ public final class LLMSession: @unchecked Sendable {
         }.value
     }
 
+    private func buildMultimodalTurnMessagesLocked(prompt: String, images: [LLMImage]) -> [LLMMessage] {
+        var messages: [LLMMessage] = []
+        if !hasTurns {
+            if let instructions, !instructions.isEmpty {
+                messages.append(.system(instructions))
+            }
+        } else {
+            messages.append(contentsOf: turnMessages)
+        }
+        messages.append(.user(prompt, images: images))
+        return messages
+    }
+
+    public func respond(to prompt: String, images: [LLMImage], options: LLMOptions = .init()) async throws -> String {
+        if images.isEmpty {
+            return try await respond(to: prompt, options: options)
+        }
+        return try await LLMLicensing.detached {
+            try self.respondSync(to: prompt, images: images, options: options)
+        }.value
+    }
+
+    public func stream(
+        _ prompt: String,
+        images: [LLMImage],
+        options: LLMOptions = .init(),
+        onDiffusionStep: (@Sendable (LLMDiffusionEvent) -> Bool)? = nil
+    ) -> AsyncThrowingStream<String, Error> {
+        if images.isEmpty {
+            return stream(prompt, options: options, onDiffusionStep: onDiffusionStep)
+        }
+        return AsyncThrowingStream { continuation in
+            let work = LLMLicensing.detached {
+                do {
+                    try self.streamSync(prompt: prompt, images: images, options: options, onDiffusionStep: onDiffusionStep) { piece in
+                        if Task.isCancelled { return false }
+                        if !piece.isEmpty { continuation.yield(piece) }
+                        return true
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+
+    private static func imageDigest(_ image: LLMImage) -> [UInt8] {
+        var hasher = SHA256()
+        hasher.update(image.rgb)
+        return hasher.finalize()
+    }
+
+    private func lookupCachedEmbedding(image: LLMImage, digest: [UInt8], gridTHW: (t: Int, h: Int, w: Int), arch: UInt32) -> [Float]? {
+        guard let idx = cachedImageEmbeddings.firstIndex(where: {
+            $0.arch == arch && $0.gridTHW == gridTHW && $0.width == image.width && $0.height == image.height && $0.rgbDigest == digest
+        }) else { return nil }
+        let entry = cachedImageEmbeddings.remove(at: idx)
+        cachedImageEmbeddings.append(entry)
+        return entry.embedding
+    }
+
+    private func storeCachedEmbedding(image: LLMImage, digest: [UInt8], gridTHW: (t: Int, h: Int, w: Int), arch: UInt32, embedding: [Float]) {
+        cachedImageEmbeddings.removeAll(where: {
+            $0.arch == arch && $0.gridTHW == gridTHW && $0.width == image.width && $0.height == image.height && $0.rgbDigest == digest
+        })
+        cachedImageEmbeddings.append(CachedImageEmbedding(
+            width: image.width, height: image.height, rgbDigest: digest,
+            gridTHW: gridTHW, arch: arch, embedding: embedding
+        ))
+        if cachedImageEmbeddings.count > Self.maxCachedImageEmbeddings {
+            cachedImageEmbeddings.removeFirst(cachedImageEmbeddings.count - Self.maxCachedImageEmbeddings)
+        }
+    }
+
+    /// Reuses the live KV cache on stateless `messages:` calls (such as `da serve` multi-turn chat) whenever
+    /// `messages` extends `turnMessages` with text-only follow-up messages and the unexpanded prefix matches.
+    internal func prepareMessagesTurnLocked(
+        messages: [LLMMessage],
+        thinking: Bool?,
+        tokenizer: LLMTokenizer
+    ) throws -> (fullTokens: [Int], fullUnexpandedTokens: [Int], runTokens: [Int], resetCache: Bool, needsMultimodalPrefill: Bool) {
+        let formatted = try formatMessages(messages, thinking: thinking)
+        let ids = tokenizer.encode(formatted)
+        if hasTurns, !isDiffusion, !lastTurnTokens.isEmpty,
+           messages.count > turnMessages.count,
+           Array(messages.prefix(turnMessages.count)) == turnMessages,
+           !messages.dropFirst(turnMessages.count).contains(where: { $0.hasMultimodalParts }) {
+            let prevUnexp = lastUnexpandedTurnTokens.isEmpty ? lastTurnTokens : lastUnexpandedTurnTokens
+            let lcp = zip(prevUnexp, ids).prefix(while: ==).count
+            if lcp == prevUnexp.count, lcp < ids.count {
+                let delta = Array(ids.dropFirst(lcp))
+                return (lastTurnTokens + delta, ids, delta, false, false)
+            }
+        }
+        return (ids, ids, ids, true, messages.contains(where: { $0.hasMultimodalParts }))
+    }
+
+    private func respondSyncLocked(to messages: [LLMMessage], options: LLMOptions, tokenizer: LLMTokenizer) throws -> String {
+        var opts = options
+        opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
+        let prep = try prepareMessagesTurnLocked(messages: messages, thinking: options.thinking, tokenizer: tokenizer)
+        let gen: Generation
+        let finalPromptTokens: [Int]
+        if prep.needsMultimodalPrefill {
+            let mm = try runMultimodalMessagesLocked(
+                messages: messages,
+                unexpandedTokens: prep.fullUnexpandedTokens,
+                options: opts,
+                tokenizer: tokenizer,
+                onToken: nil
+            )
+            gen = mm.generation
+            finalPromptTokens = mm.expandedTokens
+        } else {
+            opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
+            gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: nil, onToken: nil)
+            finalPromptTokens = prep.fullTokens
+        }
+        let reply = decodeReply(
+            gen.tokens,
+            tokenizer: tokenizer,
+            thinking: options.thinking,
+            allowToolCalls: options.allowToolCalls
+        )
+        hasTurns = true
+        turnMessages = messages + [.assistant(reply.answer)]
+        lastTurnTokens = finalPromptTokens + gen.tokens
+        lastUnexpandedTurnTokens = prep.fullUnexpandedTokens + gen.tokens
+        return reply.text
+    }
+
+    private func respondSync(to prompt: String, images: [LLMImage], options: LLMOptions) throws -> String {
+        guard let tokenizer else {
+            throw LLMError.missingTokenizer("no tokenizer.json found in the model or its directory")
+        }
+        lock.lock(); defer { lock.unlock() }
+        let messages = buildMultimodalTurnMessagesLocked(prompt: prompt, images: images)
+        return try respondSyncLocked(to: messages, options: options, tokenizer: tokenizer)
+    }
+
     private func respondSync(to messages: [LLMMessage], options: LLMOptions) throws -> String {
         guard let tokenizer else {
             throw LLMError.missingTokenizer("no tokenizer.json found in the model or its directory")
         }
-        var opts = options
-        opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
-        let formatted = try formatMessages(messages, thinking: options.thinking)
-        let ids = tokenizer.encode(formatted)
-        opts.maxTokens = chatMaxTokens(options, promptTokens: ids.count)
         lock.lock(); defer { lock.unlock() }
-        let gen = try runLocked(tokens: ids, options: opts, resetCache: true, onDiffusionStep: nil, onToken: nil)
-        let reply = decodeReply(gen.tokens, tokenizer: tokenizer, thinking: options.thinking)
-        hasTurns = true
-        turnMessages = messages + [.assistant(reply.answer)]
-        lastTurnTokens = ids + gen.tokens
-        return reply.text
+        return try respondSyncLocked(to: messages, options: options, tokenizer: tokenizer)
     }
 
     public func respond(to messages: [LLMMessage], options: LLMOptions = .init()) async throws -> String {
         return try await LLMLicensing.detached {
             try self.respondSync(to: messages, options: options)
         }.value
+    }
+
+    private func streamSyncLocked(
+        messages: [LLMMessage],
+        options: LLMOptions,
+        tokenizer: LLMTokenizer,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
+        onPiece: @escaping (String) -> Bool
+    ) throws {
+        var opts = options
+        opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
+        var decoder = LLMReplyDecoder(
+            tokenizer: tokenizer,
+            format: chatFormat,
+            thinking: options.thinking,
+            allowToolCalls: options.allowToolCalls
+        )
+        let prep = try prepareMessagesTurnLocked(messages: messages, thinking: options.thinking, tokenizer: tokenizer)
+        let gen: Generation
+        let finalPromptTokens: [Int]
+        if prep.needsMultimodalPrefill {
+            let mm = try runMultimodalMessagesLocked(
+                messages: messages,
+                unexpandedTokens: prep.fullUnexpandedTokens,
+                options: opts,
+                tokenizer: tokenizer
+            ) { tok in
+                onPiece(decoder.push(tok))
+            }
+            gen = mm.generation
+            finalPromptTokens = mm.expandedTokens
+        } else {
+            opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
+            gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: onDiffusionStep) { tok in
+                onPiece(decoder.push(tok))
+            }
+            finalPromptTokens = prep.fullTokens
+        }
+        let tail = decoder.finish()
+        hasTurns = true
+        turnMessages = messages + [.assistant(decoder.answer)]
+        lastTurnTokens = finalPromptTokens + gen.tokens
+        lastUnexpandedTurnTokens = prep.fullUnexpandedTokens + gen.tokens
+        _lastThought = decoder.thought
+        if !tail.isEmpty { _ = onPiece(tail) }
+    }
+
+    private func streamSync(
+        prompt: String,
+        images: [LLMImage],
+        options: LLMOptions,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
+        onPiece: @escaping (String) -> Bool
+    ) throws {
+        guard let tokenizer else {
+            throw LLMError.missingTokenizer("no tokenizer.json found in the model or its directory")
+        }
+        lock.lock(); defer { lock.unlock() }
+        let messages = buildMultimodalTurnMessagesLocked(prompt: prompt, images: images)
+        try streamSyncLocked(messages: messages, options: options, tokenizer: tokenizer, onDiffusionStep: onDiffusionStep, onPiece: onPiece)
     }
 
     private func streamSync(
@@ -2638,22 +3550,478 @@ public final class LLMSession: @unchecked Sendable {
         guard let tokenizer else {
             throw LLMError.missingTokenizer("no tokenizer.json found in the model or its directory")
         }
-        var opts = options
-        opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
-        let formatted = try formatMessages(messages, thinking: options.thinking)
-        let ids = tokenizer.encode(formatted)
-        opts.maxTokens = chatMaxTokens(options, promptTokens: ids.count)
-        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: options.thinking)
         lock.lock(); defer { lock.unlock() }
-        let gen = try runLocked(tokens: ids, options: opts, resetCache: true, onDiffusionStep: onDiffusionStep) { tok in
-            onPiece(decoder.push(tok))
+        try streamSyncLocked(messages: messages, options: options, tokenizer: tokenizer, onDiffusionStep: onDiffusionStep, onPiece: onPiece)
+    }
+
+    private func prepareMultimodalPlanLocked(
+        images: [LLMImage],
+        unexpandedTokens: [Int],
+        arch: UInt32,
+        patchSize: Int,
+        temporalPatch: Int,
+        mergeSize: Int,
+        imageTokenID: Int,
+        options: LLMOptions,
+        tokenizer: LLMTokenizer
+    ) throws -> (preprocessed: [LLMPreprocessedImage], plan: LLMMultimodalPromptPlan, effectiveMaxTokens: Int) {
+        let decodeReserve = options.maxTokensIsSet ? options.maxTokens : 512
+        let reserveTokens = max(256, unexpandedTokens.count + decodeReserve)
+        let availableVisualTokens = max(64, maxContext - reserveTokens)
+        let perImageVisualTokens = max(64, availableVisualTokens / max(1, images.count))
+        let cell = max(1, patchSize * mergeSize)
+        let pixelsPerToken = cell * cell
+
+        var preprocessed: [LLMPreprocessedImage] = []
+        preprocessed.reserveCapacity(images.count)
+        for img in images {
+            if arch == 1 {
+                let maxPx = LLMVisionPreprocessor.effectiveMaxPixels(
+                    requested: options.maxImagePixels,
+                    availableVisualTokens: perImageVisualTokens,
+                    pixelsPerToken: pixelsPerToken,
+                    defaultMaxPixels: LLMVisionPreprocessor.defaultQwenMaxPixels
+                )
+                preprocessed.append(LLMVisionPreprocessor.preprocessQwenVL(
+                    img, patchSize: patchSize, temporalPatchSize: temporalPatch, mergeSize: mergeSize,
+                    maxPixels: maxPx
+                ))
+            } else if arch == 2 {
+                let maxPx = LLMVisionPreprocessor.effectiveMaxPixels(
+                    requested: options.maxImagePixels,
+                    availableVisualTokens: perImageVisualTokens,
+                    pixelsPerToken: pixelsPerToken,
+                    defaultMaxPixels: LLMVisionPreprocessor.defaultInklingMaxPixels
+                )
+                preprocessed.append(LLMVisionPreprocessor.preprocessInkling2(
+                    img, patchSize: patchSize, mergeSize: mergeSize,
+                    maxLongEdge: options.maxImagePixels != nil ? 4096 : LLMVisionPreprocessor.defaultInklingMaxLongEdge,
+                    maxPixels: maxPx
+                ))
+            } else {
+                throw LLMError.unsupportedBackend("vision arch \(arch) is not yet wired into LLMSession")
+            }
         }
-        let tail = decoder.finish()
-        hasTurns = true
-        turnMessages = messages + [.assistant(decoder.answer)]
-        lastTurnTokens = ids + gen.tokens
-        _lastThought = decoder.thought
-        if !tail.isEmpty { _ = onPiece(tail) }
+
+        let placeholderID: Int
+        if imageTokenID > 0 && imageTokenID != Int(UInt32.max) {
+            placeholderID = imageTokenID
+        } else if let qwenPad = tokenizer.tokenID(for: "<|image_pad|>") {
+            placeholderID = qwenPad
+        } else if let inklingPad = tokenizer.tokenID(for: "<|unused_200054|>") {
+            placeholderID = inklingPad
+        } else {
+            throw LLMError.invalidInput("could not resolve image placeholder token ID for this model")
+        }
+
+        let plan = try LLMMultimodalInterleaver.expandImagePlaceholders(
+            unexpandedTokens: unexpandedTokens,
+            placeholderTokenID: placeholderID,
+            imageTokenCounts: preprocessed.map(\.softTokenCount),
+            qwenGridTHWs: arch == 1 ? preprocessed.map(\.gridTHW) : nil,
+            spatialMergeSize: mergeSize
+        )
+        let effectiveMaxTokens = chatMaxTokens(options, promptTokens: plan.tokens.count)
+        guard plan.tokens.count + effectiveMaxTokens <= maxContext else {
+            throw LLMError.invalidInput("\(plan.tokens.count) multimodal prompt tokens + \(effectiveMaxTokens) decode exceeds context \(maxContext)")
+        }
+        return (preprocessed, plan, effectiveMaxTokens)
+    }
+
+    private func recordMultimodalStatsLocked(
+        gen: Generation,
+        speculation: LLMSpeculationCounts?,
+        speculationReported: Bool
+    ) {
+        let effectiveSpec = (speculation?.rounds ?? 0) > 0 ? speculation : nil
+        hasTurns = false
+        unalignedMTPPrefix = nil
+        pendingToken = gen.stopped ? nil : gen.tokens.last
+        _lastGenerationStats = LLMGenerationStats(
+            promptTokens: gen.promptTokens,
+            generatedTokens: gen.tokens.count,
+            prefillSeconds: gen.prefillSeconds,
+            decodeSeconds: gen.decodeSeconds,
+            diffusion: nil,
+            verifySteps: effectiveSpec?.rounds ?? 0,
+            draftedTokens: effectiveSpec?.drafted ?? 0,
+            acceptedDraftTokens: effectiveSpec?.accepted ?? 0,
+            speculativeMethod: effectiveSpec?.method,
+            speculationReported: speculationReported
+        )
+        engineHasRun = true
+    }
+
+    private func runMultimodalMessagesLocked(
+        messages: [LLMMessage],
+        unexpandedTokens: [Int],
+        options: LLMOptions,
+        tokenizer: LLMTokenizer,
+        onToken callerOnToken: ((Int) -> Bool)?,
+        licenseChecked: Bool = false
+    ) throws -> (generation: Generation, expandedTokens: [Int]) {
+        guard options.maxTokens >= 0 else {
+            throw LLMError.invalidInput("maxTokens must be non-negative")
+        }
+        var images: [LLMImage] = []
+        for msg in messages {
+            for part in msg.parts {
+                switch part {
+                case .text:
+                    break
+                case .image(let img):
+                    images.append(img)
+                }
+            }
+        }
+        guard !images.isEmpty else {
+            var textOpts = options
+            textOpts.maxTokens = chatMaxTokens(options, promptTokens: unexpandedTokens.count)
+            let gen = try runLocked(tokens: unexpandedTokens, options: textOpts, resetCache: true,
+                                    onDiffusionStep: nil, onToken: callerOnToken, licenseChecked: licenseChecked)
+            return (gen, unexpandedTokens)
+        }
+        guard supportsVision else {
+            throw LLMError.unsupportedBackend("this model does not contain embedded vision weights (vis.shape)")
+        }
+        if !licenseChecked {
+            LLMLicensing.onRun(licenseSDK, deviceId: InferenceContext.deviceId)
+        }
+
+        var delivered = 0
+        let onToken: ((Int) -> Bool)? = callerOnToken.map { callback in
+            { token in delivered += 1; return callback(token) }
+        }
+
+        // Cross-platform CUDA path (Linux & Windows NVIDIA): reads vis.shape header directly and runs GPU vision
+        // encoding + multimodal generation through CAntCUDAShim without requiring AntVision Swift symbols.
+        #if canImport(CAntCUDAShim) && (os(Linux) || os(Windows))
+        if case .cuda(let cudaHandle) = engine {
+            if !cudaHandle.isDiffusion && !cudaHandle.canSample(options.sampling) {
+                if let err = Self.cudaSamplingFallbackError(
+                    preferredBackend: preferredBackend,
+                    isCUDAOnlyMuseGlimmer: Self.isCUDAOnlyMuseGlimmer(familyID: familyID)
+                ) {
+                    throw err
+                }
+                self.engine = nil
+                let opened = try Self.openEngine(path: path, family: family, familyID: familyID, isDiffusion: isDiffusion,
+                                                 context: maxContext, threads: threads,
+                                                 backend: preferredBackend, allowCUDA: false,
+                                                 checkHardware: checkHardware)
+                self.engine = opened.engine
+                self.engineHasRun = false
+                self.hasTurns = false
+                self.pendingToken = nil
+                self.unalignedMTPPrefix = nil
+                self.turnMessages = []
+                self.lastTurnTokens = []
+                self.lastUnexpandedTurnTokens = []
+                self._backendFallbackReason = opened.fallbackReason ?? (
+                    Self.backendOf(opened.engine) == .cpu
+                        ? "CUDA cannot sample this model with these settings; falling back to CPU"
+                        : nil
+                )
+            }
+        }
+        if case .cuda(let cudaHandle) = engine {
+            guard cudaHandle.hasVision else {
+                throw LLMError.unsupportedBackend("loaded CUDA library or model family does not support multimodal vision yet")
+            }
+            let words: [UInt32]
+            if let cached = cachedCUDAVisShapeWords {
+                words = cached
+            } else {
+                guard let shapeBytes = AntContainer.entryBytes(atPath: path, name: "vis.shape"), shapeBytes.count >= 80 else {
+                    throw LLMError.loadFailed("could not read vis.shape header from \(path)")
+                }
+                let parsed: [UInt32] = shapeBytes.withUnsafeBytes { raw in
+                    let p = raw.bindMemory(to: UInt32.self)
+                    return (0..<20).map { UInt32(littleEndian: p[$0]) }
+                }
+                cachedCUDAVisShapeWords = parsed
+                words = parsed
+            }
+            let arch = words[0]
+            let outWidth = Int(words[7])
+            let prepared = try prepareMultimodalPlanLocked(
+                images: images,
+                unexpandedTokens: unexpandedTokens,
+                arch: arch,
+                patchSize: Int(words[8]),
+                temporalPatch: Int(words[9]),
+                mergeSize: Int(words[10]),
+                imageTokenID: Int(words[16]),
+                options: options,
+                tokenizer: tokenizer
+            )
+            var spans: [(offset: Int, count: Int, embeddings: [Float], bidirectional: Bool)] = []
+            spans.reserveCapacity(prepared.preprocessed.count)
+            for (i, prep) in prepared.preprocessed.enumerated() {
+                let digest = Self.imageDigest(images[i])
+                let emb: [Float]
+                if let cached = lookupCachedEmbedding(image: images[i], digest: digest, gridTHW: prep.gridTHW, arch: arch) {
+                    emb = cached
+                } else {
+                    let totalPatches = prep.gridTHW.t * prep.gridTHW.h * prep.gridTHW.w
+                    emb = try cudaHandle.encodeVision(
+                        patches: prep.pixelValues,
+                        totalPatches: totalPatches,
+                        gridTHW: [prep.gridTHW],
+                        outFloats: prep.softTokenCount * outWidth
+                    )
+                    storeCachedEmbedding(image: images[i], digest: digest, gridTHW: prep.gridTHW, arch: arch, embedding: emb)
+                }
+                spans.append((offset: prepared.plan.spans[i].offset, count: prepared.plan.spans[i].count, embeddings: emb, bidirectional: false))
+            }
+            do {
+                let gen = try cudaHandle.generateMultimodal(
+                    prompt: prepared.plan.tokens,
+                    spans: spans,
+                    mropePositionIDs: prepared.plan.mropePositionIDs,
+                    mropePositionDelta: prepared.plan.mropePositionDelta,
+                    maxTokens: prepared.effectiveMaxTokens,
+                    sampling: options.sampling,
+                    stop: options.stopTokens,
+                    resetCache: true,
+                    speculative: options.speculative,
+                    onToken: onToken
+                )
+                recordMultimodalStatsLocked(
+                    gen: gen,
+                    speculation: cudaHandle.lastSpeculationCounts,
+                    speculationReported: cudaHandle.reportsSpeculation
+                )
+                return (gen, prepared.plan.tokens)
+            } catch {
+                pendingToken = nil
+                unalignedMTPPrefix = nil
+                hasTurns = false
+                throw error
+            }
+        }
+        #endif
+
+        #if ANTKERNELS_HAS_VISION_ENCODER
+        var didInvokeEngine = false
+        do {
+            let visionEncoder: CachedVisionEncoder
+            if let existing = cachedVisionEncoder {
+                visionEncoder = existing
+            } else {
+                let vw = try AntVisionWeights(path: path)
+                let created: CachedVisionEncoder
+                if backend == .metal {
+                    #if canImport(Metal)
+                    created = .metal(vw, try AntVisionMetal(weights: vw, context: try LLMMetalContext()))
+                    #else
+                    created = .cpu(vw, AntVisionCPU(weights: vw, threads: threads))
+                    #endif
+                } else if backend == .vulkan {
+                    #if canImport(CAntGPU)
+                    do {
+                        created = .vulkan(vw, try AntVisionVulkan(weights: vw, threads: threads))
+                    } catch {
+                        let reason = "Vulkan vision encoder failed to open (\(error)); falling back to CPU"
+                        LLMPlatform.writeToStandardError("Desert Ant LLM: \(reason)\n")
+                        if self._backendFallbackReason == nil {
+                            self._backendFallbackReason = reason
+                        }
+                        created = .cpu(vw, AntVisionCPU(weights: vw, threads: threads))
+                    }
+                    #else
+                    created = .cpu(vw, AntVisionCPU(weights: vw, threads: threads))
+                    #endif
+                } else {
+                    created = .cpu(vw, AntVisionCPU(weights: vw, threads: threads))
+                }
+                cachedVisionEncoder = created
+                visionEncoder = created
+            }
+            let vs = visionEncoder.weights.shape
+            let archRaw = vs.arch.rawValue
+            let prepared = try prepareMultimodalPlanLocked(
+                images: images,
+                unexpandedTokens: unexpandedTokens,
+                arch: archRaw,
+                patchSize: vs.patchSize,
+                temporalPatch: vs.temporalPatchSize,
+                mergeSize: vs.spatialMergeSize,
+                imageTokenID: vs.imageTokenID == UInt32.max ? Int(UInt32.max) : Int(vs.imageTokenID),
+                options: options,
+                tokenizer: tokenizer
+            )
+
+            var encodedImages: [[Float]] = []
+            encodedImages.reserveCapacity(prepared.preprocessed.count)
+            for (i, prep) in prepared.preprocessed.enumerated() {
+                let digest = Self.imageDigest(images[i])
+                if let cached = lookupCachedEmbedding(image: images[i], digest: digest, gridTHW: prep.gridTHW, arch: archRaw) {
+                    encodedImages.append(cached)
+                } else {
+                    let emb = try visionEncoder.encode(patches: prep.pixelValues, gridTHW: prep.gridTHW)
+                    storeCachedEmbedding(image: images[i], digest: digest, gridTHW: prep.gridTHW, arch: archRaw, embedding: emb)
+                    encodedImages.append(emb)
+                }
+            }
+
+            var spans: [AntLLMEmbeddingSpan] = []
+            spans.reserveCapacity(prepared.plan.spans.count)
+            for (i, sp) in prepared.plan.spans.enumerated() {
+                spans.append(AntLLMEmbeddingSpan(
+                    tokenOffset: sp.offset,
+                    tokenCount: sp.count,
+                    embeddings: encodedImages[i]
+                ))
+            }
+            let mmInput = AntLLMMultimodalInput(
+                tokens: prepared.plan.tokens,
+                spans: spans,
+                mropePositionIDs: prepared.plan.mropePositionIDs,
+                mropePositionDelta: prepared.plan.mropePositionDelta
+            )
+
+            guard let activeEngine = engine else {
+                throw LLMError.loadFailed("session engine is not initialized")
+            }
+            let effectiveMaxTokens = prepared.effectiveMaxTokens
+            let gen: Generation
+            var speculation: LLMSpeculationCounts? = nil
+            var speculationReported = true
+            didInvokeEngine = true
+            switch activeEngine {
+            case .inkling(let m):
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+            case .hybrid(let m):
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+            case .qwen35(let m):
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+            #if canImport(Metal)
+            case .inklingMetal(let m):
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #endif
+            case .hybridMetal(let m):
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #endif
+            case .qwen35Metal(let m):
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_SPECULATION_CONTROL
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #endif
+            #endif
+            #if canImport(CAntGPU)
+            case .inklingVulkan(let m):
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #else
+                speculationReported = false
+                #endif
+            case .hybridVulkan(let m):
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #endif
+            case .qwen35Vulkan(let m):
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                m.setSpeculating(options.speculative)
+                #endif
+                gen = try m.generate(multimodal: mmInput, maxTokens: effectiveMaxTokens,
+                                     sampling: options.sampling, stop: options.stopTokens,
+                                     resetCache: true, onToken: onToken)
+                #if ANTKERNELS_HAS_VULKAN_SPECULATION
+                speculation = m.speculationCounts
+                speculationReported = m.reportsSpeculation
+                #endif
+            #endif
+            default:
+                throw LLMError.unsupportedBackend("multimodal prefill is not yet enabled on backend \(backend.displayName) for family \(family)")
+            }
+            recordMultimodalStatsLocked(
+                gen: gen,
+                speculation: speculation,
+                speculationReported: speculationReported
+            )
+            return (gen, prepared.plan.tokens)
+        } catch {
+            if didInvokeEngine {
+                pendingToken = nil
+                unalignedMTPPrefix = nil
+                hasTurns = false
+            }
+            if let e = error as? LLMError { throw e }
+            if let e = error as? NonFiniteLogits { throw LLMError.nonFiniteLogits(step: e.step) }
+            if let failure = LLMVulkanHealth.deviceFailure(in: error) {
+                if let activeEngine = engine, preferredBackend == .auto,
+                   Self.backendOf(activeEngine) == .vulkan, !engineHasRun, delivered == 0 {
+                    let cause = "the Vulkan GPU stopped responding (\(failure))"
+                    let reason = "\(cause); falling back to CPU"
+                    if LLMVulkanHealth.refuse(cause) {
+                        LLMPlatform.writeToStandardError("Desert Ant LLM: \(reason) for the rest of this process\n")
+                    }
+                    self.cachedVisionEncoder = nil
+                    self.engine = nil
+                    cpuFallbackWillOpenForTesting?()
+                    self.engine = try Self.openCPUEngine(path: path, family: family, familyID: familyID,
+                                                         isDiffusion: isDiffusion, context: maxContext, threads: threads)
+                    self.engineHasRun = false
+                    self._backendFallbackReason = reason
+                    return try runMultimodalMessagesLocked(
+                        messages: messages,
+                        unexpandedTokens: unexpandedTokens,
+                        options: options,
+                        tokenizer: tokenizer,
+                        onToken: callerOnToken,
+                        licenseChecked: true
+                    )
+                }
+                throw LLMError.unsupportedBackend("the Vulkan GPU stopped responding: \(failure)")
+            }
+            throw LLMError.invalidInput("\(error)")
+        }
+        #else
+        throw LLMError.unsupportedBackend("this build links an AntKernels binary without vision encoder support; rebuild with AntKernels vision support")
+        #endif
     }
 
     public func stream(
@@ -2689,17 +4057,39 @@ public final class LLMSession: @unchecked Sendable {
         }
         var opts = options
         opts.stopTokens = resolvedStopTokens(options, tokenizer: tokenizer)
-        var decoder = LLMReplyDecoder(tokenizer: tokenizer, format: chatFormat, thinking: options.thinking)
+        var decoder = LLMReplyDecoder(
+            tokenizer: tokenizer,
+            format: chatFormat,
+            thinking: options.thinking,
+            allowToolCalls: options.allowToolCalls
+        )
         lock.lock(); defer { lock.unlock() }
         let prep = try prepareSessionTurnLocked(user: prompt, thinking: options.thinking, tokenizer: tokenizer)
-        opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
-        let gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: onDiffusionStep) { tok in
-            onPiece(decoder.push(tok))
+        let gen: Generation
+        let finalPromptTokens: [Int]
+        if prep.resetCache && prep.nextMessages.contains(where: { $0.hasMultimodalParts }) {
+            let mm = try runMultimodalMessagesLocked(
+                messages: prep.nextMessages,
+                unexpandedTokens: prep.fullUnexpandedTokens,
+                options: opts,
+                tokenizer: tokenizer
+            ) { tok in
+                onPiece(decoder.push(tok))
+            }
+            gen = mm.generation
+            finalPromptTokens = mm.expandedTokens
+        } else {
+            opts.maxTokens = chatMaxTokens(options, promptTokens: prep.fullTokens.count)
+            gen = try runLocked(tokens: prep.runTokens, options: opts, resetCache: prep.resetCache, onDiffusionStep: onDiffusionStep) { tok in
+                onPiece(decoder.push(tok))
+            }
+            finalPromptTokens = prep.fullTokens
         }
         let tail = decoder.finish()
         hasTurns = true
         turnMessages = prep.nextMessages + [.assistant(decoder.answer)]
-        lastTurnTokens = prep.fullTokens + gen.tokens
+        lastTurnTokens = finalPromptTokens + gen.tokens
+        lastUnexpandedTurnTokens = prep.fullUnexpandedTokens + gen.tokens
         _lastThought = decoder.thought
         if !tail.isEmpty { _ = onPiece(tail) }
     }
@@ -2739,6 +4129,7 @@ public final class LLMSession: @unchecked Sendable {
                                 onDiffusionStep: onDiffusionStep, onToken: onToken)
         turnMessages = []
         lastTurnTokens = []
+        lastUnexpandedTurnTokens = []
         return gen
     }
 
@@ -2975,7 +4366,7 @@ public final class LLMSession: @unchecked Sendable {
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             case .diffusionGemma(let m):
-                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(options: options, onDiffusionStep: onDiffusionStep)
+                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(prompt: inputTokens, options: options, onDiffusionStep: onDiffusionStep)
                 gen = try m.generate(
                     prompt: inputTokens,
                     maxTokens: options.maxTokens,
@@ -3038,7 +4429,7 @@ public final class LLMSession: @unchecked Sendable {
                 speculationReported = m.reportsSpeculation
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             case .diffusionGemmaMetal(let m):
-                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(options: options, onDiffusionStep: onDiffusionStep)
+                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(prompt: inputTokens, options: options, onDiffusionStep: onDiffusionStep)
                 gen = try m.generate(
                     prompt: inputTokens,
                     maxTokens: options.maxTokens,
@@ -3136,7 +4527,7 @@ public final class LLMSession: @unchecked Sendable {
                                      stop: options.stopTokens, resetCache: resetCache, onToken: onToken)
             #if ANTKERNELS_HAS_DIFFUSION_GEMMA
             case .diffusionGemmaVulkan(let m):
-                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(options: options, onDiffusionStep: onDiffusionStep)
+                let (kOpts, stepAdapter) = makeDiffusionKernelAdapters(prompt: inputTokens, options: options, onDiffusionStep: onDiffusionStep)
                 gen = try m.generate(
                     prompt: inputTokens,
                     maxTokens: options.maxTokens,
@@ -3274,6 +4665,7 @@ public final class LLMSession: @unchecked Sendable {
 
     #if ANTKERNELS_HAS_DIFFUSION_GEMMA
     private func makeDiffusionKernelAdapters(
+        prompt: [Int],
         options: LLMOptions,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?
     ) -> (DiffusionGemmaOptions, ((DiffusionGemmaStepEvent) -> Bool)?) {
@@ -3291,15 +4683,22 @@ public final class LLMSession: @unchecked Sendable {
         )
         let tok = self.tokenizer
         let stepAdapter: ((DiffusionGemmaStepEvent) -> Bool)? = onDiffusionStep.map { cb in
-            { ev in
-                cb(LLMDiffusionEvent(
+            let canvasFilter = LLMDiffusionCanvasFilter(tokenizer: tok, promptTokens: prompt)
+            return { ev in
+                let (committedText, draftText) = canvasFilter.decode(
+                    committedTokens: ev.committedTokens,
+                    draftTokens: ev.draftTokens,
+                    canvasIndex: ev.canvasIndex,
+                    isFinalStep: ev.isFinalStep
+                )
+                return cb(LLMDiffusionEvent(
                     canvasIndex: ev.canvasIndex,
                     step: ev.step,
                     maxSteps: ev.maxSteps,
                     committedTokens: ev.committedTokens,
-                    committedText: tok?.decode(ev.committedTokens) ?? "",
+                    committedText: committedText,
                     draftTokens: ev.draftTokens,
-                    draftText: tok?.decode(ev.draftTokens) ?? "",
+                    draftText: draftText,
                     acceptedMask: ev.acceptedMask,
                     meanEntropy: ev.meanEntropy,
                     tokensAcceptedThisStep: ev.tokensAcceptedThisStep,

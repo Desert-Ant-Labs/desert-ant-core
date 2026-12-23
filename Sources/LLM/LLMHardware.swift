@@ -361,6 +361,9 @@ extension LLMDescriptor {
                 return Self.scaledCeil(kvValuesPerToken, num: 17, den: 16)
             }
         }
+        if family == .hybrid, backend == .metal {
+            return Self.scaledCeil(kvValuesPerToken, num: 17, den: 16)
+        }
         let (perToken, o1) = kvValuesPerToken.multipliedReportingOverflow(by: kvBytesPerValue(on: backend))
         return o1 ? .max : perToken
     }
@@ -570,8 +573,10 @@ extension LLMDescriptor {
         return c > 0 ? Int(c) : nil
     }
 
-    /// The context a load with none set runs this model at on `capabilities`: the default, or less when the caches at
-    /// the default don't fit the discrete or shared-memory GPU `backend` runs on.
+    /// The context a load with none set runs this model at on `capabilities` for CUDA and Vulkan: the static default,
+    /// or less when the caches at the default don't fit the discrete or shared-memory GPU `backend` runs on.
+    /// On `.metal`, `LLM.load` sizes against the file's Metal working-set budget (inspect `llm.defaultContext` after
+    /// loading); this method returns the static `defaultContext(on:)`.
     public func loadContext(on capabilities: LLMDeviceCapabilities, backend: LLMBackend) -> Int {
         let def = min(defaultContext(on: capabilities), maxPositions > 0 ? maxPositions : Int.max)
         guard backend == .cuda || backend == .vulkan, let vram = capabilities.gpuMemoryBytes, estimatedMemoryBytes > 0
@@ -633,6 +638,152 @@ extension LLMDescriptor {
         }
         let need = Self.formatMemory(estimatedMemoryBytes(on: backend, context: def))
         return (fitted, "Context is \(fitted) tokens, not the default \(def): the model and its KV caches at \(def) tokens need \(need), more than this GPU's \(Self.formatMemory(vram))")
+    }
+
+    /// Headroom left free on a discrete CUDA or Vulkan GPU when `.inMemoryMax` or `.upTo` sizes up to VRAM,
+    /// matching `LLMMetalBudget.headroom` on Metal so desktop sessions or runtime scratch do not OOM.
+    package static let discreteGPUHeadroom: UInt64 = 512 * 1_048_576
+
+    /// Context and user-facing note for a non-`.exact` `LLMContextPolicy` across `backends` (CUDA and/or Vulkan).
+    /// Under `.auto`, targets `defaultContext(on:)` (stepping down if needed). Under `.inMemoryMax` and `.upTo(cap)`,
+    /// sizes directly against GPU memory up to `maxPositions` or `cap` (keeping `discreteGPUHeadroom` free on
+    /// discrete GPUs, and staying `.whole` in GPU memory on shared-memory Vulkan when possible).
+    package func policyContextAndNote(
+        policy: LLMContextPolicy,
+        on capabilities: LLMDeviceCapabilities,
+        backends: [LLMBackend]
+    ) -> (Int?, String?) {
+        switch policy {
+        case .auto:
+            return loadContextAndNote(on: capabilities, backends: backends)
+        case .exact(let n):
+            return (n, nil)
+        case .inMemoryMax, .upTo:
+            var pick: (Int?, String?) = (nil, nil)
+            for b in backends {
+                let r = policyContextAndNote(policy: policy, on: capabilities, backend: b)
+                if let c = r.0, c < (pick.0 ?? Int.max) {
+                    pick = r
+                } else if pick.0 == nil && pick.1 == nil {
+                    pick = r
+                }
+            }
+            return pick
+        }
+    }
+
+    package func policyContextAndNote(
+        policy: LLMContextPolicy,
+        on capabilities: LLMDeviceCapabilities,
+        backend: LLMBackend
+    ) -> (Int?, String?) {
+        guard backend == .cuda || backend == .vulkan, estimatedMemoryBytes > 0 else { return (nil, nil) }
+        let def = min(defaultContext(on: capabilities), maxPositions > 0 ? maxPositions : Int.max)
+        let target: Int
+        let isRequestedLimit: Bool
+        switch policy {
+        case .auto:
+            return loadContextAndNote(on: capabilities, backend: backend)
+        case .exact(let n):
+            return (n, nil)
+        case .inMemoryMax:
+            target = maxPositions > 0 && !capabilities.isConstrainedMobileOS ? maxPositions : def
+            isRequestedLimit = false
+        case .upTo(let cap):
+            let clamped = max(1, cap)
+            let ceiling = capabilities.isConstrainedMobileOS ? def : (maxPositions > 0 ? maxPositions : Int.max)
+            target = min(clamped, ceiling)
+            isRequestedLimit = clamped < ceiling
+        }
+        guard let vram = capabilities.gpuMemoryBytes else {
+            if isRequestedLimit, target <= def {
+                return (target, "Context is the requested limit of \(target) tokens, unchecked: this \(backend.displayName) GPU's memory isn't known")
+            }
+            return (def, "Context is the default \(def) tokens, unchecked: this \(backend.displayName) GPU's memory isn't known")
+        }
+
+        let targetLabel = isRequestedLimit
+            ? "the requested limit of \(target)"
+            : (maxPositions > 0 && target == maxPositions ? "the model's \(target)-token maximum" : "the default \(target)")
+
+        if backend == .vulkan, sharedGPUFit(on: capabilities, context: Self.minimumGPUContext) != nil {
+            let fitted: Int
+            if sharedGPUFit(on: capabilities, context: target) == .whole {
+                fitted = target
+            } else {
+                // Binary search for the largest context <= target that stays wholly in GPU memory (no host spill).
+                var lo = 0
+                var hi = target / 256
+                while lo < hi {
+                    let mid = lo + (hi - lo + 1) / 2
+                    if sharedGPUFit(on: capabilities, context: mid * 256) == .whole {
+                        lo = mid
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                if lo * 256 >= min(Self.minimumGPUContext, target) {
+                    let largestWhole = lo * 256
+                    fitted = largestWhole >= 4096 ? (largestWhole / 4096) * 4096 : largestWhole
+                } else {
+                    // Even the smallest useful context spills experts to host memory on this shared-memory GPU;
+                    // stay bounded by the static default (capped at target) rather than dropping below .auto.
+                    let spillCap = min(target, def)
+                    fitted = gpuContext(on: backend, capabilities: capabilities, vram: vram, context: nil, defaultContext: spillCap)
+                        ?? min(Self.minimumGPUContext, spillCap)
+                }
+            }
+            guard fitted < target else { return (fitted, nil) }
+            if let fit = sharedGPUFit(on: capabilities, context: target), let why = fit.refusal {
+                return (fitted, "Context is \(fitted) tokens, not \(targetLabel): \(why)")
+            }
+            let addressable = vram - Self.sharedGPUHeadroom(budget: vram)
+            let need = Self.formatMemory(vulkanSharedBytes(context: target)?.whole ?? 0)
+            return (fitted, "Context is \(fitted) tokens, not \(targetLabel): the model and its KV caches at \(target) tokens need \(need), more than the \(Self.formatMemory(addressable)) this GPU can address")
+        }
+
+        let headroom: UInt64
+        var usableVRAM: UInt64
+        var cappedBySystemMemory = false
+        if backend == .vulkan && capabilities.vulkanSharesSystemMemory {
+            headroom = Self.sharedGPUHeadroom(budget: vram)
+            usableVRAM = vram > headroom ? vram - headroom : 0
+            if capabilities.totalMemoryBytes > 0 {
+                let sysUsable = capabilities.totalMemoryBytes > Self.sharedSystemHeadroom
+                    ? capabilities.totalMemoryBytes - Self.sharedSystemHeadroom : 0
+                if sysUsable < usableVRAM {
+                    usableVRAM = sysUsable
+                    cappedBySystemMemory = true
+                }
+            }
+        } else {
+            headroom = Self.discreteGPUHeadroom
+            usableVRAM = vram > headroom ? vram - headroom : 0
+        }
+
+        let autoFloor = min(loadContext(on: capabilities, backend: backend), target)
+        let headroomFitted: Int
+        if estimatedMemoryBytes(on: backend, context: target) <= usableVRAM {
+            headroomFitted = target
+        } else if let largest = largestGPUContext(on: backend, vram: usableVRAM) {
+            let belowTarget = min(largest, target)
+            headroomFitted = belowTarget >= 4096 ? (belowTarget / 4096) * 4096 : belowTarget
+        } else {
+            headroomFitted = 0
+        }
+        let fitted = max(headroomFitted, autoFloor)
+
+        guard fitted < target else { return (fitted, nil) }
+        if cappedBySystemMemory {
+            let (sysNeed, overflow) = estimatedMemoryBytes(on: backend, context: target)
+                .addingReportingOverflow(Self.sharedSystemHeadroom)
+            let need = Self.formatMemory(overflow ? .max : sysNeed)
+            return (fitted, "Context is \(fitted) tokens, not \(targetLabel): the model, its KV caches at \(target) tokens, and system headroom need \(need), more than this device's \(Self.formatDeviceMemory(capabilities.totalMemoryBytes)) memory")
+        }
+        let (needWithHeadroom, overflow) = estimatedMemoryBytes(on: backend, context: target)
+            .addingReportingOverflow(headroom)
+        let need = Self.formatMemory(overflow ? .max : needWithHeadroom)
+        return (fitted, "Context is \(fitted) tokens, not \(targetLabel): the model, its KV caches at \(target) tokens, and headroom need \(need), more than this GPU's \(Self.formatMemory(vram))")
     }
 
     public func checkCompatibility(
@@ -832,7 +983,7 @@ extension LLMDescriptor {
         case "muse-glimmer-15": return 138_018_816
         case "muse-glimmer-15-silver": return 264_120_704
         case "qwen35-4b-nl4", "qwen35-4b-silver", "qwen35-9b-nl4", "qwen35-9b-silver": return 152_043_520
-        case "qwen4-35b-a3b-nl4", "qwen4-35b-a3b-silver": return 93_323_264
+        case "qwen4-35b-a3b-nl4", "qwen4-35b-a3b-silver": return 318_062_592
         // Gemma 4 keeps its per-layer embedding tables on the CPU side, so the file size doesn't count against Metal.
         default: return 0
         }

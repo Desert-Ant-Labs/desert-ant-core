@@ -26,6 +26,14 @@ package struct LLMMetalBudget: Sendable, Equatable {
         package let ring: Int?
     }
 
+    package struct PagedKVProfile: Sendable, Equatable {
+        package let fullLayerCount: Int
+        package let kvBytesPerPositionPerLayer: UInt64
+        package let indexerBytesPerPositionPerLayer: UInt64
+        package let pageTokens: Int
+        package let minimumHotTokens: Int
+    }
+
     /// The weights the Metal model keeps in GPU buffers.
     package let residentBytes: UInt64
     /// Fixed scratch buffers allocated at open that do not scale with context (for example DFlash-2 drafter scratch).
@@ -35,9 +43,22 @@ package struct LLMMetalBudget: Sendable, Equatable {
     package let maxPositions: Int
     /// The positions the caches start with before they grow; nil when the model allocates the whole context at open.
     package let growsFrom: Int?
+    /// True when the model replaces KV buffers one layer/buffer at a time inside `autoreleasepool` during growth
+    /// (so transient peak memory is at most one layer's old cache instead of all layers simultaneously).
+    package let growsBufferByBuffer: Bool
+    /// Per-position shared scratch buffers (such as `gIdxScores` or non-indexed `gPART`) that grow alongside the
+    /// per-layer loop and therefore hold old + new simultaneously even when `growsBufferByBuffer` is true.
+    package let sharedGrowthBytesPerPosition: UInt64
+    /// Sparse-indexed SSD-paged KV profile for `.hybrid` models when every full-attention layer carries an indexer.
+    package let pagedKV: PagedKVProfile?
+
+    /// Minimum free disk headroom left untouched beyond the paged KV backing file.
+    package static let pagedKVDiskHeadroom: UInt64 = 10_000_000_000
 
     /// Room left for the activations, the speculation buffers and the command buffers themselves.
     package static let headroom: UInt64 = 512 * 1_048_576
+    /// Extra GPU activation scratch budgeted when the container embeds a vision encoder (`vis.shape`).
+    package static let visionScratchBytes: UInt64 = 128 * 1_048_576
     /// The smallest context a model runs at on the GPU when the caller didn't pick one; below it, it leaves Metal.
     package static let minimumContext = 4096
     /// The rows one pass writes at most, a prefill chunk, which a sliding-window ring holds beyond its window.
@@ -58,19 +79,24 @@ package struct LLMMetalBudget: Sendable, Equatable {
     #endif
 
     package init(residentBytes: UInt64, scratchBytes: UInt64 = 0, caches: [Cache], ropeBytesPerPosition: UInt64 = 0,
-                 maxPositions: Int, growsFrom: Int? = LLMMetalBudget.initialCapacity) {
+                 maxPositions: Int, growsFrom: Int? = LLMMetalBudget.initialCapacity,
+                 growsBufferByBuffer: Bool = false, sharedGrowthBytesPerPosition: UInt64 = 0,
+                 pagedKV: PagedKVProfile? = nil) {
         self.residentBytes = residentBytes
         self.scratchBytes = scratchBytes
         self.caches = caches
         self.ropeBytesPerPosition = ropeBytesPerPosition
         self.maxPositions = maxPositions
         self.growsFrom = growsFrom
+        self.growsBufferByBuffer = growsBufferByBuffer
+        self.sharedGrowthBytesPerPosition = sharedGrowthBytesPerPosition
+        self.pagedKV = pagedKV
     }
 
-    /// The KV cache and RoPE table bytes at `context` positions.
+    /// The KV cache, growing scratch, and RoPE table bytes at `context` positions.
     package func contextBytes(_ context: Int) -> UInt64 {
         let positions: Int = max(1, context)
-        var sum: UInt64 = ropeBytesPerPosition * UInt64(positions)
+        var sum: UInt64 = (ropeBytesPerPosition + sharedGrowthBytesPerPosition) * UInt64(positions)
         for cache in caches {
             let held: Int = cache.ring.map { min(positions, $0) } ?? positions
             sum += cache.bytesPerPosition * UInt64(held)
@@ -93,11 +119,32 @@ package struct LLMMetalBudget: Sendable, Equatable {
         return cap + steps * Self.linearGrowthStep
     }
 
+    /// Largest single growing layer's cache bytes at `context` positions (conservative upper bound for
+    /// buffer-by-buffer growth, which replaces one K or V buffer at a time inside `autoreleasepool`).
+    private func maxSingleGrowingCacheBytes(_ context: Int) -> UInt64 {
+        let positions = UInt64(max(1, context))
+        var maxLayer: UInt64 = 0
+        for cache in caches where cache.ring == nil {
+            maxLayer = max(maxLayer, cache.bytesPerPosition * positions)
+        }
+        return maxLayer
+    }
+
     /// Everything the model needs from the working set at `context`, headroom included. A model whose caches grow
-    /// needs the most during the last growth, when it holds the caches at `context` and the ones they replace.
+    /// needs the most during the last growth: all old caches simultaneously for whole-array growth, or one layer's
+    /// old cache for buffer-by-buffer growth.
     package func neededBytes(context: Int) -> UInt64 {
         let caches: UInt64 = contextBytes(context)
-        let replaced: UInt64 = capacityBeforeLastGrowth(context).map { contextBytes($0) } ?? 0
+        let replaced: UInt64
+        if let prev = capacityBeforeLastGrowth(context) {
+            if growsBufferByBuffer {
+                replaced = maxSingleGrowingCacheBytes(prev) + sharedGrowthBytesPerPosition * UInt64(max(1, prev))
+            } else {
+                replaced = contextBytes(prev)
+            }
+        } else {
+            replaced = 0
+        }
         return residentBytes + scratchBytes + caches + replaced + Self.headroom
     }
 
@@ -106,31 +153,41 @@ package struct LLMMetalBudget: Sendable, Equatable {
     }
 
     /// The context the model runs at on this GPU, or nil when it can't. A context the caller set runs only as set. With
-    /// none set, the model runs at `defaultContext`, or else at the first half of it, and half of that, that fits, not
-    /// below `minimumContext` (nor below `defaultContext`, when that is smaller still).
+    /// none set, the model runs at `defaultContext` when it fits, or else at the largest 4096-aligned context below it
+    /// that fits (not below `minimumContext`, nor below `defaultContext` when that is smaller still).
     package func context(requested: Int?, defaultContext: Int, workingSet: UInt64) -> Int? {
         if let requested {
             let c = max(1, requested)
             return fits(context: c, workingSet: workingSet) ? c : nil
         }
-        var c = min(max(1, defaultContext), maxPositions)
-        let floor = min(Self.minimumContext, c)
-        while !fits(context: c, workingSet: workingSet) {
-            guard c > floor else { return nil }
-            c = max(floor, c / 2)
+        let target = min(max(1, defaultContext), maxPositions)
+        if fits(context: target, workingSet: workingSet) {
+            return target
         }
-        return c
+        let floor = min(Self.minimumContext, target)
+        guard fits(context: floor, workingSet: workingSet) else { return nil }
+        guard let largest = largestFittingContext(below: target, workingSet: workingSet) else {
+            return floor
+        }
+        let step = 4096
+        let aligned = (largest / step) * step
+        let candidate = max(floor, aligned)
+        if fits(context: candidate, workingSet: workingSet) {
+            return candidate
+        }
+        return floor
     }
 
     /// The largest context below `limit` that fits, to a multiple of 256; nil when not even 256 positions fit.
     package func largestFittingContext(below limit: Int, workingSet: UInt64) -> Int? {
-        var lo = 0, hi = min(max(1, limit), maxPositions + 1)
-        while hi - lo > 256 {
-            let mid = (lo + (hi - lo) / 2) / 256 * 256
-            if mid <= lo { break }
-            if fits(context: mid, workingSet: workingSet) { lo = mid } else { hi = mid }
+        let upper = min(max(1, limit), maxPositions == .max ? .max : maxPositions + 1)
+        var lo = 0
+        var hi = (upper - 1) / 256
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if fits(context: mid * 256, workingSet: workingSet) { lo = mid } else { hi = mid - 1 }
         }
-        return lo > 0 ? lo : nil
+        return lo > 0 ? lo * 256 : nil
     }
 
     /// Why the model can't run on this GPU at `context`. For a context the caller set, it names the largest one that
@@ -147,9 +204,89 @@ package struct LLMMetalBudget: Sendable, Equatable {
         return "Model file is \(file) and with a context of \(context) tokens needs \(need), more than this GPU's \(ws) Metal working set; \(largest)"
     }
 
-    /// Why the context the caller left unset came out smaller than the default, for apps and the CLI to show.
-    package func cappedNote(context: Int, defaultContext: Int, workingSet: UInt64) -> String {
-        "Context is \(context) tokens, not the default \(defaultContext): the model and its KV caches at \(defaultContext) tokens need \(LLMDescriptor.formatMemory(neededBytes(context: defaultContext))), more than this GPU's \(LLMDescriptor.formatMemory(workingSet)) Metal working set"
+    /// Why the context the caller left unset came out smaller than the target default or cap, for apps and the CLI to show.
+    package func cappedNote(context: Int, defaultContext: Int, workingSet: UInt64, isRequestedLimit: Bool = false) -> String {
+        let target: String
+        if isRequestedLimit {
+            target = "the requested limit of \(defaultContext)"
+        } else if defaultContext == maxPositions {
+            target = "the model's \(defaultContext)-token maximum"
+        } else {
+            target = "the default \(defaultContext)"
+        }
+        return "Context is \(context) tokens, not \(target): at \(defaultContext) tokens the model and its context cache need \(LLMDescriptor.formatMemory(neededBytes(context: defaultContext))), more than the \(LLMDescriptor.formatMemory(workingSet)) of available GPU memory"
+    }
+
+    /// Disk space required by the temporary SSD backing file at `context` positions for a sparse-indexed paged KV model.
+    package func pagedKVDiskBytes(context: Int) -> UInt64 {
+        guard let p = pagedKV else { return 0 }
+        let c = max(1, context)
+        let pages = UInt64((c + p.pageTokens - 1) / p.pageTokens)
+        let recordBytes = ((UInt64(p.pageTokens) * p.kvBytesPerPositionPerLayer + 4095) / 4096) * 4096
+        return UInt64(p.fullLayerCount) * pages * recordBytes
+    }
+
+    /// GPU memory required when running `context` logical positions with `hotTokens` resident per full-attention layer.
+    package func pagedNeededGPUBytes(context: Int, hotTokens: Int) -> UInt64 {
+        guard let p = pagedKV else { return neededBytes(context: context) }
+        let c = UInt64(max(1, context))
+        let h = UInt64(max(1, hotTokens))
+        let prevCtx = UInt64(capacityBeforeLastGrowth(context) ?? 0)
+        let prevHot = UInt64(capacityBeforeLastGrowth(hotTokens) ?? 0)
+        var fixedRings: UInt64 = 0
+        for cache in caches where cache.ring != nil {
+            let held = UInt64(min(Int(c), cache.ring!))
+            fixedRings += cache.bytesPerPosition * held
+        }
+        let fullCount = UInt64(p.fullLayerCount)
+        let maxPages = (c + UInt64(p.pageTokens) - 1) / UInt64(p.pageTokens)
+        let pageTables = fullCount * maxPages * 4
+        let indexerAll = fullCount * p.indexerBytesPerPositionPerLayer * c
+        let indexerTransient = p.indexerBytesPerPositionPerLayer * prevCtx
+        let sharedScores = sharedGrowthBytesPerPosition * (c + prevCtx)
+        let hotPools = fullCount * p.kvBytesPerPositionPerLayer * h
+        // HybridMetalModel.ensureKVCapacity reallocates all full-attention layers' pools before
+        // syncPagedCacheBuffers() releases the old kCaches/vCaches references, so peak transient
+        // memory holds all full layers' previous pools simultaneously.
+        let hotTransient = fullCount * p.kvBytesPerPositionPerLayer * prevHot
+        return residentBytes + scratchBytes + fixedRings + pageTables
+            + indexerAll + indexerTransient + sharedScores + hotPools + hotTransient + Self.headroom
+    }
+
+    /// Returns the largest 4096-aligned hot GPU token pool (`< context`) that lets a sparse-indexed `.hybrid` model
+    /// run at `context` via SSD-paged KV on this GPU and disk, or `nil` when in-RAM KV already fits, the model does
+    /// not support sparse-indexed paging, or GPU memory / free SSD space is insufficient.
+    package func pagedHotTokens(forContext targetContext: Int, workingSet: UInt64, freeDiskBytes: UInt64) -> Int? {
+        guard let p = pagedKV, workingSet > 0 else { return nil }
+        let target = min(max(1, targetContext), maxPositions)
+        if fits(context: target, workingSet: workingSet) { return nil }
+        let diskNeeded = pagedKVDiskBytes(context: target)
+        guard freeDiskBytes >= diskNeeded + Self.pagedKVDiskHeadroom else { return nil }
+        let minHot = ((p.minimumHotTokens + 4095) / 4096) * 4096
+        guard minHot < target, pagedNeededGPUBytes(context: target, hotTokens: minHot) <= workingSet else {
+            return nil
+        }
+        var lo = minHot / 4096
+        var hi = (target - 1) / 4096
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2
+            if pagedNeededGPUBytes(context: target, hotTokens: mid * 4096) <= workingSet {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo * 4096
+    }
+
+    /// Plain-English explanation of SSD-paged context mode for apps, CLI, and Web Chat.
+    package func pagedKVNote(context: Int, hotTokens: Int, workingSet: UInt64) -> String {
+        func shortTokens(_ n: Int) -> String {
+            if n >= 1_048_576 && n % 1_048_576 == 0 { return "\(n / 1_048_576)M" }
+            if n >= 1024 { return "\(n / 1024)K" }
+            return "\(n)"
+        }
+        return "Uses up to \(shortTokens(hotTokens)) tokens in \(LLMDescriptor.formatMemory(workingSet)) of available GPU memory, then pages older context to SSD up to \(shortTokens(context)) tokens."
     }
 
     /// The budget of the model file at `path`, whose Metal model keeps `residentBytes` of it in GPU buffers; nil when
@@ -170,6 +307,7 @@ package struct LLMMetalBudget: Sendable, Equatable {
         guard shape.count == shapeBytes.count / 4 else { return nil }
         let mtp = AntContainer.entryBytes(atPath: path, name: "mtp.enorm") != nil
             || AntContainer.entryBytes(atPath: path, name: "mtp.shape") != nil
+        let hasVision = AntContainer.entryBytes(atPath: path, name: "vis.shape") != nil
         var dflashShape: [Int]? = nil
         if family == museGlimmerFamilyID, let dfBytes = AntContainer.entryBytes(atPath: path, name: "dflash.shape") {
             guard dfBytes.count >= 16 * 4, dfBytes.count % 4 == 0 else { return nil }
@@ -184,13 +322,13 @@ package struct LLMMetalBudget: Sendable, Equatable {
             dflashShape = words
         }
         self.init(family: family, shape: shape, layerTypes: AntContainer.entryBytes(atPath: path, name: "layer_types") ?? [],
-                  hasMTP: mtp, dflashShape: dflashShape, residentBytes: residentBytes)
+                  hasMTP: mtp, hasVision: hasVision, dflashShape: dflashShape, residentBytes: residentBytes)
     }
 
     /// The budget of a model of container family `family` with these "shape" words and "layer_types" bytes, as its
     /// file holds them; nil for a family without a Metal model here or a shape that names no layers.
     package init?(family: UInt32, shape sh: [Int], layerTypes types: [UInt8], hasMTP: Bool,
-                  dflashShape: [Int]? = nil, residentBytes: UInt64) {
+                  hasVision: Bool = false, dflashShape: [Int]? = nil, residentBytes: UInt64) {
         func word(_ i: Int) -> Int { i < sh.count ? sh[i] : 0 }
         let layers = word(0)
         // A corrupt shape gets no budget, so the model's own open reports it, rather than this building a cache list
@@ -212,6 +350,9 @@ package struct LLMMetalBudget: Sendable, Equatable {
         var scratchBytes: UInt64 = 0
         var maxPositions = word(3)
         var growsFrom: Int? = Self.initialCapacity
+        var growsBufferByBuffer = false
+        var sharedGrowthBytesPerPosition: UInt64 = 0
+        var pagedKV: PagedKVProfile? = nil
         if family == diffusionGemmaFamilyID {
             // DiffusionGemma allocates its caches for the whole context at open, so they never grow.
             growsFrom = nil
@@ -309,12 +450,66 @@ package struct LLMMetalBudget: Sendable, Equatable {
                 if hasMTP { caches.append(Cache(bytesPerPosition: r, ring: nil)) }
                 rope = dim(word(7)) * 4
             case .hybrid:
-                // shape: layers, width, vocab, maxPositions, tokenizer, hc, hcRank, heads, kvHeads, headDim, ropeDims, ...
-                let r = row(word(8), word(9))
-                caches = (0..<layers).filter(isFull).map { _ in Cache(bytesPerPosition: r, ring: nil) }
-                // HybridMetalModel keeps a fixed 4096-slot sliding ring for the MTP draft head (8 MiB).
-                if hasMTP { caches.append(Cache(bytesPerPosition: r, ring: 4096)) }
-                rope = dim(word(10)) * 4
+                // shape: layers, width, vocab, maxPositions, tokenizer, hc, hcRank, heads, kvHeads, headDim, ropeDims,
+                // linKHeads, linVHeads, linKDim, linVDim, convKernel, experts, topK, expertFF, sharedFF,
+                // idxHeads, idxDim, idxBudget, idxGroup, ...
+                // HybridMetalModel stores K and V in Q8 (`kvHeads * (headDim + (headDim >> 5) * 2)` per tensor),
+                // grows buffer-by-buffer inside autoreleasepool, and computes RoPE on the fly (fixed 256B buffer).
+                let heads = dim(word(7)), kvHeads = dim(word(8)), headDim = dim(word(9))
+                let q8HalfRow = kvHeads * (headDim + (headDim >> 5) * 2)
+                let q8Row = q8HalfRow * 2
+                let idxHeads = word(20), d = dim(word(21)), idxBudget = word(22), g = dim(word(23))
+                let idxPerPos: UInt64
+                if idxHeads > 0 && d > 0 && g > 0 {
+                    let idxScaleBlocks = max(1, d >> 5)
+                    idxPerPos = (d + idxScaleBlocks * 2 + g - 1) / g
+                    // Growing gIdxScores: min(max(chunk, 4), 64) * ceil(cap / idxGroup) * 4 = 256 / idxGroup B/pos.
+                    sharedGrowthBytesPerPosition = (256 + g - 1) / g
+                } else {
+                    idxPerPos = 0
+                    // Non-indexed hybrid models grow gPART proportionally to context: 4 * heads * (cap/32) * (headDim + 4) * 4.
+                    sharedGrowthBytesPerPosition = (heads * (headDim + 4) + 1) / 2
+                }
+                let fullCount = (0..<layers).filter(isFull).count
+                let gdnCount = layers - fullCount
+                caches = (0..<fullCount).map { _ in Cache(bytesPerPosition: q8Row + idxPerPos, ring: nil) }
+                if idxHeads > 0 && d > 0 && g > 0 && idxBudget > 0 && fullCount > 0 {
+                    let pageTokens = 32
+                    let budgetG = max(1, idxBudget / Int(g))
+                    let minHotPages = max(4, max(budgetG + 2, (idxBudget + Int(g) + pageTokens - 1) / pageTokens + 2))
+                    pagedKV = PagedKVProfile(
+                        fullLayerCount: fullCount,
+                        kvBytesPerPositionPerLayer: q8Row,
+                        indexerBytesPerPositionPerLayer: idxPerPos,
+                        pageTokens: pageTokens,
+                        minimumHotTokens: minHotPages * pageTokens
+                    )
+                }
+                // HybridMetalModel keeps a fixed 4096-slot FP16 sliding ring for the MTP draft head (8 MiB).
+                if hasMTP { caches.append(Cache(bytesPerPosition: row(word(8), word(9)), ring: 4096)) }
+                // Persistent GDN conv + delta recurrent state across non-full layers, plus 3 MTP snapshots when enabled.
+                let linKHeads = dim(word(11)), linVHeads = dim(word(12))
+                let linKDim = dim(word(13)), linVDim = dim(word(14)), convK = dim(word(15))
+                let (kProd, oK1) = linKHeads.multipliedReportingOverflow(by: linKDim)
+                let (kTwo, oK2) = kProd.multipliedReportingOverflow(by: 2)
+                let (vProd, oV1) = linVHeads.multipliedReportingOverflow(by: linVDim)
+                let (qkvr, oQkv) = kTwo.addingReportingOverflow(vProd)
+                let (convRows, oC1) = (convK > 1 ? convK - 1 : 0).multipliedReportingOverflow(by: qkvr)
+                let (convBytes, oC2) = convRows.multipliedReportingOverflow(by: 4)
+                let (deltaStep1, oD1) = linVHeads.multipliedReportingOverflow(by: linKDim)
+                let (deltaStep2, oD2) = deltaStep1.multipliedReportingOverflow(by: linVDim)
+                let (deltaBytes, oD3) = deltaStep2.multipliedReportingOverflow(by: 4)
+                let (perLayerState, oSum) = convBytes.addingReportingOverflow(deltaBytes)
+                let stateCopies: UInt64 = hasMTP ? 4 : 1
+                let (statePerCopy, o1) = UInt64(gdnCount).multipliedReportingOverflow(by: perLayerState)
+                let (totalState, o2) = statePerCopy.multipliedReportingOverflow(by: stateCopies)
+                if oK1 || oK2 || oV1 || oQkv || oC1 || oC2 || oD1 || oD2 || oD3 || oSum || o1 || o2 {
+                    corrupt = true
+                } else {
+                    scratchBytes = totalState
+                }
+                rope = 0
+                growsBufferByBuffer = true
             case .inkling:
                 // shape: layers, width, vocabPad, vocabUnpad, maxPositions, heads, kvHeads, headDim, ..., coreStart (16),
                 // coreEnd (17), numPasses (18). Every visit of a layer keeps its own cache of the whole context.
@@ -355,11 +550,16 @@ package struct LLMMetalBudget: Sendable, Equatable {
                 return nil
             }
         }
+        if hasVision {
+            let (sum, overflow) = scratchBytes.addingReportingOverflow(Self.visionScratchBytes)
+            if overflow { corrupt = true } else { scratchBytes = sum }
+        }
         // Past 4GiB of cache a position, a shape is corrupt; below it, the budget's sums at any context fit UInt64.
-        let perPosition = caches.reduce(UInt64(0)) { $0 + $1.bytesPerPosition } + rope
+        let perPosition = caches.reduce(UInt64(0)) { $0 + $1.bytesPerPosition } + rope + sharedGrowthBytesPerPosition
         guard maxPositions > 0, dim(maxPositions) > 0, !corrupt, perPosition <= 1 << 32, scratchBytes <= 1 << 36 else { return nil }
         self.init(residentBytes: residentBytes, scratchBytes: scratchBytes, caches: caches, ropeBytesPerPosition: rope,
-                  maxPositions: maxPositions, growsFrom: growsFrom)
+                  maxPositions: maxPositions, growsFrom: growsFrom, growsBufferByBuffer: growsBufferByBuffer,
+                  sharedGrowthBytesPerPosition: sharedGrowthBytesPerPosition, pagedKV: pagedKV)
     }
 }
 #endif

@@ -495,7 +495,7 @@ public func llmAndroidCompatibility(_ env: HostEnv, _ cls: jclass?, _ cacheRoot:
 }
 
 /// A curated model's facts: string display name, string family, f64 download bytes, f64 minimum memory bytes,
-/// u32 diffusion. Null for an id no curated model has.
+/// u32 diffusion, u32 supportsVision. Null for an id no curated model has.
 @_cdecl("Java_ai_desertant_llm_LLMNative_descriptorInfo")
 public func llmAndroidDescriptorInfo(_ env: HostEnv, _ cls: jclass?, _ descriptorId: jbyteArray?) -> jbyteArray? {
     guard let d = descriptor(text(env, descriptorId)) else { return nil }
@@ -505,6 +505,7 @@ public func llmAndroidDescriptorInfo(_ env: HostEnv, _ cls: jclass?, _ descripto
     w.f64(Double(d.approximateBytes))
     w.f64(Double(d.minimumMemoryBytes))
     w.u32(d.isDiffusion ? 1 : 0)
+    w.u32(d.supportsVision ? 1 : 0)
     return hostMakeBytes(env, w.bytes)
 }
 

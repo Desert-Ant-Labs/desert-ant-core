@@ -172,6 +172,7 @@ public final class InklingVulkanModel: @unchecked Sendable {
     public private(set) var lastSpeculationStats: SpeculationStats?
     /// Whether generate drafts with the MTP head, where the file has one. Takes effect on the next call.
     public var speculative: Bool
+    private var mtpMultimodalStale = false
     /// A sampled step whose logits the next generate calls treat as non-finite, for the tests.
     package var nonFiniteStepForTesting: Int?
 
@@ -436,6 +437,7 @@ public final class InklingVulkanModel: @unchecked Sendable {
     }
 
     public func reset() {
+        mtpMultimodalStale = false
         al_ink_reset(handle)
     }
 
@@ -569,7 +571,7 @@ public final class InklingVulkanModel: @unchecked Sendable {
         // Off, decoding takes the plain path.
         let hasMtp = al_ink_has_mtp(handle) != 0
         let headWorks = sampling == .greedy || al_ink_mtp_sampled_ok(handle) != 0
-        let keepHead = hasMtp && speculative && headWorks
+        let keepHead = hasMtp && speculative && headWorks && !mtpMultimodalStale
         let useMtp = keepHead && maxTokens > 1
         al_ink_mtp_set_enabled(handle, keepHead ? 1 : 0)
         lastSpeculationStats = nil
@@ -770,6 +772,132 @@ public final class InklingVulkanModel: @unchecked Sendable {
                 return Generation(tokens: out, stopped: stopped, promptTokens: prompt.count,
                                   prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
             }
+        }
+        if hostUnembed || hasCPUMoE {
+            return try cpuHelper.pool.withCaller(runBody)
+        }
+        return try runBody()
+    }
+
+    /// Multimodal generation: normalizes text embeddings with `embed_norm` on host, interleaves raw post-norm
+    /// visual embeddings via `al_ink_prefill_batch_normed` / `al_ink_step_normed`, then decodes on Vulkan GPU.
+    public func generate(
+        multimodal input: AntLLMMultimodalInput,
+        maxTokens: Int,
+        sampling: Sampling = .greedy,
+        stop: Set<Int>? = nil,
+        resetCache: Bool = true,
+        onToken: ((Int) -> Bool)? = nil
+    ) throws -> Generation {
+        if input.spans.isEmpty {
+            return try generate(prompt: input.tokens, maxTokens: maxTokens, sampling: sampling,
+                                stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        let s = weights.shape
+        let W = s.width
+        let tokens = input.tokens
+        guard !tokens.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let basePos = resetCache ? 0 : position
+        guard maxTokens >= 0, basePos + tokens.count + maxTokens <= maxContext else {
+            throw AntKernelsError.format("\(basePos + tokens.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
+        }
+        for tok in tokens where tok < 0 || tok >= s.vocabPad {
+            throw AntKernelsError.format("token \(tok) outside vocab 0..<\(s.vocabPad)")
+        }
+        let lookup = try antBuildMultimodalSpanLookup(input, width: W)
+        if resetCache { reset() }
+        mtpMultimodalStale = true
+        al_ink_mtp_set_enabled(handle, 0)
+        lastSpeculationStats = nil
+        let stops = stop ?? [s.eos]
+        var picker = Picker(sampling)
+        var out: [Int] = [], stopped = false
+
+        var hBatch = [Float](repeating: 0, count: tokens.count * W)
+        let normW = weights.embedNorm
+        let eps = weights.rmsEps
+        hBatch.withUnsafeMutableBufferPointer { hp in
+            for (t, tok) in tokens.enumerated() {
+                let row = hp.baseAddress! + t * W
+                if let hit = lookup[t] {
+                    let sp = input.spans[hit.spanIndex]
+                    sp.embeddings.withUnsafeBufferPointer { ep in
+                        _ = memcpy(row, ep.baseAddress! + hit.rowInSpan * W, W * 4)
+                    }
+                } else {
+                    fillEmbedding(tok, into: row)
+                    var ss: Float = 0
+                    for d in 0..<W { ss = fmaf(row[d], row[d], ss) }
+                    let inv = 1.0 / sqrtf(ss / Float(W) + eps)
+                    for d in 0..<W { row[d] = row[d] * inv * normW[d] }
+                }
+            }
+        }
+
+        let runBody: () throws -> Generation = {
+            let t0 = ant_now()
+            if tokens.count > 1 {
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    al_ink_prefill_batch_normed(self.handle, hp.baseAddress!, Int32(tokens.count - 1))
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Inkling Vulkan multimodal prefill failed (\(st))") }
+            }
+            let lastOffset = (tokens.count - 1) * W
+            var next = 0
+            if self.hostUnembed {
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    self.cpuHelper.hiddenBuf.withUnsafeMutableBufferPointer { op in
+                        al_ink_step_hidden_normed(self.handle, hp.baseAddress! + lastOffset, op.baseAddress!)
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Inkling Vulkan multimodal step failed (\(st))") }
+                if case .greedy = sampling {
+                    next = self.cpuHelper.computeUnembedGreedy(hidden: self.cpuHelper.hiddenBuf)
+                } else {
+                    let logits = self.cpuHelper.computeUnembed(hidden: self.cpuHelper.hiddenBuf, applySoftcap: true)
+                    guard logits.withUnsafeBufferPointer({ pickable($0, step: 0, poison: self.nonFiniteStepForTesting) }) else {
+                        throw NonFiniteLogits(step: 0)
+                    }
+                    next = logits.withUnsafeBufferPointer { picker.pick($0) }
+                }
+            } else if case .greedy = sampling {
+                var tok32: Int32 = 0
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    al_ink_step_normed(self.handle, hp.baseAddress! + lastOffset, 1, nil, &tok32)
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Inkling Vulkan multimodal step failed (\(st))") }
+                next = Int(tok32)
+            } else {
+                var logits = [Float](repeating: 0, count: s.vocabUnpad)
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    logits.withUnsafeMutableBufferPointer { lp in
+                        al_ink_step_normed(self.handle, hp.baseAddress! + lastOffset, 1, lp.baseAddress!, nil)
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Inkling Vulkan multimodal step failed (\(st))") }
+                guard logits.withUnsafeBufferPointer({ pickable($0, step: 0, poison: self.nonFiniteStepForTesting) }) else {
+                    throw NonFiniteLogits(step: 0)
+                }
+                next = logits.withUnsafeBufferPointer { picker.pick($0) }
+            }
+            let t1 = ant_now()
+            while out.count < maxTokens {
+                if stops.contains(next) { stopped = true; break }
+                out.append(next)
+                if let onToken, !onToken(next) { break }
+                if out.count == maxTokens { break }
+                if case .greedy = sampling {
+                    next = try self.stepGreedy(tokenId: next, computeLogits: true)
+                } else {
+                    let logits = try self.step(tokenId: next, computeLogits: true)
+                    guard logits.withUnsafeBufferPointer({ pickable($0, step: out.count, poison: self.nonFiniteStepForTesting) }) else {
+                        throw NonFiniteLogits(step: out.count)
+                    }
+                    next = logits.withUnsafeBufferPointer { picker.pick($0) }
+                }
+            }
+            return Generation(tokens: out, stopped: stopped, promptTokens: tokens.count,
+                              prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
         }
         if hostUnembed || hasCPUMoE {
             return try cpuHelper.pool.withCaller(runBody)

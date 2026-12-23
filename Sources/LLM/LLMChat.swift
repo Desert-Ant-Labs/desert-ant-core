@@ -20,14 +20,46 @@ public struct LLMMessage: Sendable, Equatable {
 
     public let role: Role
     public let content: String
+    /// Structured multimodal content parts. Empty for plain text messages (where `content` holds the text).
+    public let parts: [LLMContentPart]
 
     public init(role: Role, content: String) {
         self.role = role
         self.content = content
+        self.parts = []
+    }
+
+    public init(role: Role, parts: [LLMContentPart]) {
+        self.role = role
+        self.parts = parts
+        self.content = parts.compactMap {
+            if case .text(let t) = $0 { return t }
+            return nil
+        }.joined()
+    }
+
+    public var images: [LLMImage] {
+        parts.compactMap {
+            if case .image(let img) = $0 { return img }
+            return nil
+        }
+    }
+
+    public var hasMultimodalParts: Bool {
+        parts.contains {
+            if case .text = $0 { return false }
+            return true
+        }
     }
 
     public static func system(_ content: String) -> LLMMessage { .init(role: .system, content: content) }
     public static func user(_ content: String) -> LLMMessage { .init(role: .user, content: content) }
+    public static func user(parts: [LLMContentPart]) -> LLMMessage { .init(role: .user, parts: parts) }
+    public static func user(_ text: String, images: [LLMImage]) -> LLMMessage {
+        var p: [LLMContentPart] = images.map { .image($0) }
+        if !text.isEmpty { p.append(.text(text)) }
+        return .init(role: .user, parts: p)
+    }
     public static func assistant(_ content: String) -> LLMMessage { .init(role: .assistant, content: content) }
 }
 
@@ -106,6 +138,18 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         }
     }
 
+    private func renderPartText(_ m: LLMMessage, imagePlaceholder: String) -> String {
+        guard m.hasMultimodalParts else { return m.content }
+        var s = ""
+        for part in m.parts {
+            switch part {
+            case .text(let t): s += t
+            case .image: s += imagePlaceholder
+            }
+        }
+        return s
+    }
+
     public func format(messages: [LLMMessage], addGenerationPrompt: Bool = true, thinking: Bool? = nil) -> String {
         switch self {
         case .gemma4:
@@ -130,7 +174,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             }
             for m in loopMessages {
                 let role = (m.role == .assistant) ? "model" : m.role.rawValue
-                let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = renderPartText(m, imagePlaceholder: "<|image|>").trimmingCharacters(in: .whitespacesAndNewlines)
                 out += "<|turn>\(role)\n\(body)<turn|>\n"
             }
             if addGenerationPrompt { out += "<|turn>model\n" }
@@ -139,7 +183,7 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .chatML:
             var out = ""
             for m in messages {
-                let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = renderPartText(m, imagePlaceholder: "<|vision_start|><|image_pad|><|vision_end|>").trimmingCharacters(in: .whitespacesAndNewlines)
                 out += "<|im_start|>\(m.role.rawValue)\n\(body)<|im_end|>\n"
             }
             if addGenerationPrompt {
@@ -158,7 +202,8 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             for m in messages {
                 switch m.role {
                 case .system, .user:
-                    out += "<|im_start|>\(m.role.rawValue)\n\(m.content)<|im_end|>\n"
+                    let body = renderPartText(m, imagePlaceholder: "<|vision_start|><|image_pad|><|vision_end|>")
+                    out += "<|im_start|>\(m.role.rawValue)\n\(body)<|im_end|>\n"
                 case .assistant:
                     let body = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
                     out += "<|im_start|>assistant\n<think></think>\(body)<|im_end|>\n"
@@ -186,7 +231,18 @@ public enum LLMChatFormat: String, Sendable, Equatable {
                 case .system:
                     out += "<|message_system|><|content_text|>\(m.content)<|end_message|>"
                 case .user:
-                    out += "<|message_user|><|content_text|>\(m.content)<|end_message|>"
+                    if m.hasMultimodalParts {
+                        for part in m.parts {
+                            switch part {
+                            case .text(let t):
+                                out += "<|message_user|><|content_text|>\(t)<|end_message|>"
+                            case .image:
+                                out += "<|message_user|><|content_image|><|unused_200054|><|end_message|>"
+                            }
+                        }
+                    } else {
+                        out += "<|message_user|><|content_text|>\(m.content)<|end_message|>"
+                    }
                 case .assistant:
                     out += "<|message_model|><|content_text|>\(m.content)<|end_message|><|content_model_end_sampling|>"
                 }
@@ -201,7 +257,9 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             for m in messages {
                 switch m.role {
                 case .system: out += "[SYSTEM_PROMPT]\(m.content)[/SYSTEM_PROMPT]"
-                case .user: out += "[INST]\(m.content)[/INST]"
+                case .user:
+                    let body = renderPartText(m, imagePlaceholder: "[IMG]")
+                    out += "[INST]\(body)[/INST]"
                 case .assistant: out += "\(m.content)</s>"
                 }
             }
@@ -252,8 +310,8 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             var loopMessages = messages
             if let first = messages.first, first.role == .system {
                 if !first.content.isEmpty {
-                    instructions = first.content
-                    sysParts.append(first.content)
+                    instructions = Self.escapeMuseGlimmerContent(first.content)
+                    sysParts.append(instructions)
                 }
                 loopMessages = Array(messages.dropFirst())
             }
@@ -271,13 +329,14 @@ public enum LLMChatFormat: String, Sendable, Equatable {
             """)
             var out = "<|begin_of_text|><|start|>system<|message|>\(sysParts.joined(separator: "\n\n"))<|eot|>"
             for m in loopMessages {
+                let body = Self.escapeMuseGlimmerContent(m.content)
                 switch m.role {
                 case .system:
-                    out += "<|start|>system<|message|>\(m.content)<|eot|>"
+                    out += "<|start|>system<|message|>\(body)<|eot|>"
                 case .user:
-                    out += "<|start|>user<|message|>\(m.content)<|eot|>"
+                    out += "<|start|>user<|message|>\(body)<|eot|>"
                 case .assistant:
-                    out += "<|start|>assistant to=user<|message|>\(m.content)<|eot|>"
+                    out += "<|start|>assistant to=user<|message|>\(body)<|eot|>"
                 }
             }
             if addGenerationPrompt { out += "<|start|>assistant" }
@@ -325,10 +384,17 @@ public enum LLMChatFormat: String, Sendable, Equatable {
         case .harmony:
             return "<|end|><|start|>user<|message|>\(user)<|end|><|start|>assistant"
         case .museGlimmer:
-            return "<|eot|><|start|>user<|message|>\(user)<|eot|><|start|>assistant"
+            return "<|eot|><|start|>user<|message|>\(Self.escapeMuseGlimmerContent(user))<|eot|><|start|>assistant"
         case .plain:
             return "\n\(user)"
         }
+    }
+
+    private static func escapeMuseGlimmerContent(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "<|", with: "< |")
+            .replacingOccurrences(of: "<image>", with: "< image>")
+            .replacingOccurrences(of: "<video>", with: "< video>")
     }
 }
 
@@ -373,7 +439,21 @@ public struct LLMChatTemplate: Sendable {
         timeZone: TimeZone = .current
     ) throws -> String {
         let jinjaMessages: [LLMJinjaValue] = messages.map { m in
-            .object([
+            if m.hasMultimodalParts {
+                let arr: [LLMJinjaValue] = m.parts.map { part in
+                    switch part {
+                    case .text(let s):
+                        return .object([("type", .string("text")), ("text", .string(s))])
+                    case .image:
+                        return .object([("type", .string("image"))])
+                    }
+                }
+                return .object([
+                    ("role", .string(m.role.rawValue)),
+                    ("content", .array(arr)),
+                ])
+            }
+            return .object([
                 ("role", .string(m.role.rawValue)),
                 ("content", .string(m.content)),
             ])
@@ -434,6 +514,12 @@ public struct LLMChatTemplate: Sendable {
         eosToken: "<|content_model_end_sampling|>",
         format: .inkling
     )
+    private static let cachedMuseGlimmer: LLMChatTemplate? = try? LLMChatTemplate(
+        template: LLMBundledTemplates.museGlimmer,
+        bosToken: "<|begin_of_text|>",
+        eosToken: "<|eot|>",
+        format: .museGlimmer
+    )
 
     /// Returns the audited upstream Hugging Face Jinja2 template for a known chat format, if bundled.
     public static func bundled(for format: LLMChatFormat) -> LLMChatTemplate? {
@@ -444,7 +530,8 @@ public struct LLMChatTemplate: Sendable {
         case .mistral: return cachedMistral
         case .harmony: return cachedHarmony
         case .inkling: return cachedInkling
-        case .phi4, .museGlimmer, .plain: return nil
+        case .museGlimmer: return cachedMuseGlimmer
+        case .phi4, .plain: return nil
         }
     }
 }
@@ -619,10 +706,14 @@ struct LLMReplyDecoder {
         case museGlimmer(start: Int, message: Int, eom: Int, eot: Int)
     }
 
+    private static let museGlimmerToolOpen = "<atem:function_calls>"
+
     private enum MuseGlimmerChannel {
         case `self`
         case commentary
         case user
+        case maybeToolCall
+        case toolCall
         case suppressed
     }
 
@@ -635,6 +726,7 @@ struct LLMReplyDecoder {
     private let tokenizer: LLMTokenizer
     private let mode: Mode
     private let inlineThought: Bool
+    private let allowToolCalls: Bool
     private var answerDecoder: LLMTokenizer.StreamDecoder
     private var thoughtDecoder: LLMTokenizer.StreamDecoder
     private var mgHeaderDecoder: LLMTokenizer.StreamDecoder
@@ -643,6 +735,7 @@ struct LLMReplyDecoder {
     private var currentThought = ""
     private var mgState: MuseGlimmerState = .header
     private var mgHeaderBuffer = ""
+    private var mgToolBuffer = ""
     private var mgInFramedHeader = false
     private var mgHasVisibleOutput = false
     private var mgNeedsVisibleSeparator = false
@@ -652,8 +745,9 @@ struct LLMReplyDecoder {
     /// text for other formats.
     private(set) var answer = ""
 
-    init(tokenizer: LLMTokenizer, format: LLMChatFormat, thinking: Bool?) {
+    init(tokenizer: LLMTokenizer, format: LLMChatFormat, thinking: Bool?, allowToolCalls: Bool = false) {
         self.tokenizer = tokenizer
+        self.allowToolCalls = allowToolCalls
         if format == .inkling,
            let thinking = tokenizer.tokenID(for: Self.thinkingOpen),
            let end = tokenizer.tokenID(for: Self.thinkingClose),
@@ -710,8 +804,15 @@ struct LLMReplyDecoder {
                 let tail = thoughtDecoder.flush()
                 currentThought += tail
                 if inlineThought { piece = tail }
-            case .body(.commentary), .body(.user):
+            case .body(.commentary), .body(.user), .body(.toolCall):
                 piece = emitMuseGlimmerVisible(answerDecoder.flush())
+            case .body(.maybeToolCall):
+                mgToolBuffer += answerDecoder.flush()
+                let trimmed = mgToolBuffer.drop { $0.isWhitespace }
+                if trimmed.hasPrefix(Self.museGlimmerToolOpen) {
+                    piece = emitMuseGlimmerVisible(String(trimmed))
+                }
+                mgToolBuffer = ""
             case .body(.suppressed):
                 piece = ""
             case .header:
@@ -799,9 +900,24 @@ struct LLMReplyDecoder {
                 mgInFramedHeader = true
                 resetMuseGlimmerHeader()
                 return inlineThought ? tail + Self.museGlimmerThoughtClose : ""
-            case .body(.commentary), .body(.user):
+            case .body(.commentary), .body(.user), .body(.toolCall):
                 let tail = emitMuseGlimmerVisible(answerDecoder.flush())
                 if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                mgState = .header
+                mgInFramedHeader = true
+                resetMuseGlimmerHeader()
+                return tail
+            case .body(.maybeToolCall):
+                mgToolBuffer += answerDecoder.flush()
+                let trimmed = mgToolBuffer.drop { $0.isWhitespace }
+                let tail: String
+                if trimmed.hasPrefix(Self.museGlimmerToolOpen) {
+                    tail = emitMuseGlimmerVisible(String(trimmed))
+                    if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                } else {
+                    tail = ""
+                }
+                mgToolBuffer = ""
                 mgState = .header
                 mgInFramedHeader = true
                 resetMuseGlimmerHeader()
@@ -835,10 +951,11 @@ struct LLMReplyDecoder {
         if id == message {
             guard case .header = mgState else { return "" }
             mgHeaderBuffer += mgHeaderDecoder.flush()
-            let channel = Self.parseMuseGlimmerChannel(mgHeaderBuffer)
+            let channel = Self.parseMuseGlimmerChannel(mgHeaderBuffer, allowToolCalls: allowToolCalls)
             resetMuseGlimmerHeader()
             mgInFramedHeader = false
             mgState = .body(channel)
+            mgToolBuffer = ""
             if channel == .self {
                 inThought = true
                 return inlineThought ? Self.museGlimmerThoughtOpen : ""
@@ -859,9 +976,22 @@ struct LLMReplyDecoder {
                     return inlineThought ? tail + Self.museGlimmerThoughtClose : ""
                 }
                 return inlineThought ? tail : ""
-            case .body(.commentary), .body(.user):
+            case .body(.commentary), .body(.user), .body(.toolCall):
                 let tail = emitMuseGlimmerVisible(answerDecoder.flush())
                 if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                mgState = .between
+                return tail
+            case .body(.maybeToolCall):
+                mgToolBuffer += answerDecoder.flush()
+                let trimmed = mgToolBuffer.drop { $0.isWhitespace }
+                let tail: String
+                if trimmed.hasPrefix(Self.museGlimmerToolOpen) {
+                    tail = emitMuseGlimmerVisible(String(trimmed))
+                    if mgHasVisibleOutput { mgNeedsVisibleSeparator = true }
+                } else {
+                    tail = ""
+                }
+                mgToolBuffer = ""
                 mgState = .between
                 return tail
             case .body(.suppressed):
@@ -907,14 +1037,37 @@ struct LLMReplyDecoder {
             let piece = thoughtDecoder.push(id)
             currentThought += piece
             return inlineThought ? piece : ""
-        case .body(.commentary), .body(.user):
+        case .body(.commentary), .body(.user), .body(.toolCall):
             return emitMuseGlimmerVisible(answerDecoder.push(id))
+        case .body(.maybeToolCall):
+            mgToolBuffer += answerDecoder.push(id)
+            let trimmed = mgToolBuffer.drop { $0.isWhitespace }
+            if trimmed.isEmpty {
+                return ""
+            }
+            if trimmed.hasPrefix(Self.museGlimmerToolOpen) {
+                let flushed = String(trimmed)
+                mgToolBuffer = ""
+                mgState = .body(.toolCall)
+                return emitMuseGlimmerVisible(flushed)
+            }
+            if Self.museGlimmerToolOpen.hasPrefix(trimmed) {
+                return ""
+            }
+            mgToolBuffer = ""
+            answerDecoder = tokenizer.makeStreamDecoder()
+            mgState = .body(.suppressed)
+            return ""
         case .body(.suppressed):
             return ""
         }
     }
 
-    private static func parseMuseGlimmerChannel(_ header: String) -> MuseGlimmerChannel {
+    private static func isValidMuseGlimmerRecipientChar(_ c: Character) -> Bool {
+        c.isLetter || c.isNumber || c == "_" || c == "-" || c == "."
+    }
+
+    private static func parseMuseGlimmerChannel(_ header: String, allowToolCalls: Bool) -> MuseGlimmerChannel {
         let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
         let rest: Substring
         if trimmed.hasPrefix("assistant") {
@@ -930,7 +1083,13 @@ struct LLMReplyDecoder {
         case "self": return .self
         case "commentary": return .commentary
         case "user": return .user
-        default: return .suppressed
+        default:
+            guard allowToolCalls,
+                  !recipient.isEmpty,
+                  recipient.allSatisfy(Self.isValidMuseGlimmerRecipientChar) else {
+                return .suppressed
+            }
+            return .maybeToolCall
         }
     }
 
@@ -940,7 +1099,7 @@ struct LLMReplyDecoder {
     private static func canBeInitialHeaderPrefix(_ raw: String) -> Bool {
         let leadingTrimmed = raw.drop { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
         if leadingTrimmed.isEmpty { return true }
-        if leadingTrimmed.contains("\n") || leadingTrimmed.contains("\r") || leadingTrimmed.count > 64 {
+        if leadingTrimmed.contains("\n") || leadingTrimmed.contains("\r") || leadingTrimmed.count > 256 {
             return false
         }
         let normalized: String
@@ -959,7 +1118,27 @@ struct LLMReplyDecoder {
         if "to=".hasPrefix(normalized) || "assistant to=".hasPrefix(normalized) {
             return true
         }
-        return normalized.hasPrefix("to=") || normalized.hasPrefix("assistant to=")
+        let recipient: Substring
+        if normalized.hasPrefix("to=") {
+            recipient = normalized.dropFirst("to=".count)
+        } else if normalized.hasPrefix("assistant to=") {
+            recipient = normalized.dropFirst("assistant to=".count)
+        } else {
+            return false
+        }
+        var trimmedRecipient = recipient
+        while trimmedRecipient.last?.isWhitespace == true {
+            trimmedRecipient = trimmedRecipient.dropLast()
+        }
+        if trimmedRecipient.contains(where: { $0.isWhitespace }) {
+            return false
+        }
+        if trimmedRecipient.allSatisfy(Self.isValidMuseGlimmerRecipientChar) {
+            return true
+        }
+        // Short malformed recipients (e.g. `to=self:`) stay buffered until `<|message|>` so
+        // `parseMuseGlimmerChannel` can suppress them rather than leaking their body.
+        return trimmedRecipient.count <= 32
     }
 
     /// True only for an unambiguous partial recipient prefix (`to=...` or `assistant to=...`) cut before `<|message|>`.

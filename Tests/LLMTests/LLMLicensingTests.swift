@@ -145,18 +145,38 @@ private final class LicenseEventBox: @unchecked Sendable {
     }
 
     @Test func pathMatchingHandlesCaseAlternatesAndSymlinks() throws {
-        // Case-insensitive match and published variant filename (qwen4-x.antk).
+        // Case-insensitive match and alternate filename (qwen4-35b-a3b.antk).
         #expect(
             LLM.licenseSDKInfo(forPath: "/models/Qwen35-4B-Silver.ANTK", familyID: AntLLMFamily.qwen35.rawValue)
                 == LLMDescriptor.qwen35_4BSilver.sdkInfo
         )
         #expect(
-            LLM.licenseSDKInfo(forPath: "/models/ant/qwen4-x.antk", familyID: AntLLMFamily.hybrid.rawValue)
+            LLM.licenseSDKInfo(forPath: "/models/ant/qwen4-35b-a3b.antk", familyID: AntLLMFamily.hybrid.rawValue)
                 == LLMDescriptor.qwen4_35B_A3BStandard.sdkInfo
+        )
+        #expect(
+            LLM.licenseSDKInfo(forPath: "/models/ant/ministral-3-3b-silver.antk", familyID: AntLLMFamily.dense.rawValue)
+                == LLMDescriptor.ministral3_3BSilver.sdkInfo
+        )
+        #expect(
+            LLM.licenseSDKInfo(forPath: "/models/ant/muse-glimmer-15-silver.antk", familyID: museGlimmerFamilyID)
+                == LLMDescriptor.museGlimmer15Silver.sdkInfo
+        )
+        #expect(
+            LLM.licenseSDKInfo(forPath: "/models/ant/muse-glimmer-1.5.antk", familyID: museGlimmerFamilyID)
+                == LLMDescriptor.museGlimmer15Standard.sdkInfo
+        )
+        #expect(
+            LLM.licenseSDKInfo(forPath: "/models/ant/muse-glimmer-15.antk", familyID: museGlimmerFamilyID)
+                == LLMDescriptor.museGlimmer15Standard.sdkInfo
         )
         // Wrong family on alternate filename must still fall back to generic "llm".
         #expect(
-            LLM.licenseSDKInfo(forPath: "/models/ant/qwen4-x.antk", familyID: AntLLMFamily.dense.rawValue)
+            LLM.licenseSDKInfo(forPath: "/models/ant/qwen4-35b-a3b.antk", familyID: AntLLMFamily.dense.rawValue)
+                == LLM.genericLicenseSDKInfo
+        )
+        #expect(
+            LLM.licenseSDKInfo(forPath: "/models/ant/muse-glimmer-15-silver.antk", familyID: AntLLMFamily.dense.rawValue)
                 == LLM.genericLicenseSDKInfo
         )
 

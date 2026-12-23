@@ -5,8 +5,10 @@ How to build and test core against a kernels branch that has no release yet, on 
 ## On a Mac
 
 Core takes the Ant Kernels on Apple platforms as a binary `AntKernels.xcframework`, pinned by URL and checksum in
-`Package.swift`. Two environment variables swap that for a local build:
+`Package.swift`. Three environment variables swap that for a local build:
 
+- `DAL_KERNELS_PATH` names a local Ant Kernels checkout and links `AntKernels` (and its C targets) directly from
+  source, skipping `.xcframework` packaging for fast incremental rebuilds.
 - `DAL_ANTKERNELS_XCFRAMEWORK` names a local `AntKernels.xcframework`. `Package.swift` turns the path into one
   relative to the package, since SwiftPM refuses an absolute path for a binary target.
 - `DAL_ANTKERNELS_SPECULATION` names the speculation APIs the local kernels have, comma separated, or `all`. Each

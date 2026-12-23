@@ -53,9 +53,31 @@ let androidBuild = ProcessInfo.processInfo.environment["SWIFT_ANDROID_STATIC_BUI
 let androidAbi = ProcessInfo.processInfo.environment["DAL_ANDROID_ABI"] ?? "arm64-v8a"
 let antKernelsOffApplePlatforms: [Platform] = [.linux, .android, .windows] + (wasmSimd != nil ? [.wasi] : [])
 let antKernelsPlatforms: [Platform] = antKernelsApplePlatforms + antKernelsOffApplePlatforms
-let antKernels: Target.Dependency = .target(name: "AntKernels", condition: .when(platforms: antKernelsPlatforms))
+
+// DAL_KERNELS_PATH=<path to a local AntKernels Swift package> links AntKernels and its C targets directly from source
+// instead of the pinned binary artifacts, for fast incremental kernel and SDK development.
+let localKernelsPath: String? = {
+    guard let p = ProcessInfo.processInfo.environment["DAL_KERNELS_PATH"], !p.isEmpty else { return nil }
+    return p
+}()
+let localKernelsPackage: String? = localKernelsPath.map {
+    URL(fileURLWithPath: $0, relativeTo: URL(fileURLWithPath: Context.packageDirectory))
+        .standardizedFileURL.lastPathComponent
+}
+let localKernelsDependencies: [Package.Dependency] = localKernelsPath.map { [.package(path: $0)] } ?? []
+
+func kernelDep(_ name: String, condition: TargetDependencyCondition? = nil) -> Target.Dependency {
+    if let pkg = localKernelsPackage {
+        return .product(name: name, package: pkg, condition: condition)
+    }
+    return .target(name: name, condition: condition)
+}
+
+let antKernels: Target.Dependency = kernelDep("AntKernels", condition: .when(platforms: antKernelsPlatforms))
 let antCompile: Target.Dependency = .target(name: "AntCompile", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .watchOS]))
-let antKernelsOffApple: Target.Dependency = .target(name: "AntKernels", condition: .when(platforms: antKernelsOffApplePlatforms))
+let antKernelsOffApple: Target.Dependency = localKernelsPath != nil
+    ? antKernels
+    : kernelDep("AntKernels", condition: .when(platforms: antKernelsOffApplePlatforms))
 
 // Xet is opt-in for the same graph reason, though not for a macro: swift-xet is pure Swift with no
 // plugin, but it pulls swift-nio, async-http-client and swift-nio-transport-services, and a
@@ -110,7 +132,7 @@ struct ModelPackage {
 
 let models: [ModelPackage] = [
     .init(name: "Emo", testResources: [.copy("Resources/emo_ranking_golden.json")]),
-    .init(name: "Clips", dependencies: ["Transcript"], shipsOnAndroid: false),
+    .init(name: "Clips", dependencies: ["Transcript"]),
     .init(
         name: "Clear",
         dependencies: ["AudioIO", "AudioDSP"],
@@ -220,9 +242,9 @@ let models: [ModelPackage] = [
     // browser its core is the CPU kernels' wasm build, relaxed SIMD and SIMD128 (build:wasm builds both).
     ModelPackage(name: "Title",
                  dependencies: [.byName(name: "Transcript"), antKernels,
-                                .target(name: "CAntGPU", condition: .when(platforms: [.linux, .android, .windows])),
-                                .target(name: "CAntCUDAShim", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
-                 testDependencies: [.target(name: "CAntCUDAFake", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
+                                kernelDep("CAntGPU", condition: .when(platforms: [.linux, .android, .windows])),
+                                kernelDep("CAntCUDAShim", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
+                 testDependencies: [kernelDep("CAntCUDAFake", condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS, .linux, .android]))],
                  nodeLibrary: false),
     // The SDK half of Face (the library, grouping, the bindings); the detector,
     // the embedder and the catalog are FaceCore's (see `faceCoreTargets`).
@@ -271,9 +293,9 @@ let tongueProducts: [Product] = [
 + (noJavaScriptKit ? [] : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
 // v0.1.2 keeps v0.1.1's xcframework packaging: its platforms, minimum OS versions and versioned macOS bundle.
-let antKernelsVersion = "v0.1.7"
+let antKernelsVersion = "v0.1.9"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "4d65a8e3194b1294aaf788f7f8698a3f85e6ca33cce9534dbbb708f447d61d5d"
+let antKernelsXCFrameworkChecksum = "859ab1e879335db466d965552eddc2a07b8d9a4cec22e86d163f9f196361cd9d"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
@@ -295,6 +317,8 @@ let localAntKernelsXCFramework = ProcessInfo.processInfo.environment["DAL_ANTKER
 
 let antKernelsHasDiffusionGemma = true
 let antKernelsHasMuseGlimmer = true
+let antKernelsHasVisionEncoder = true
+let antKernelsHasHybridPagedKV = true
 // The speculation APIs the Ant Kernels have, each its own compile condition, so core builds against kernels that
 // ship some and not others; a model or backend whose API is missing decodes plainly and reports no speculation.
 // Kernels v0.1.2 has control and vulkan, so a build turns those on. DAL_ANTKERNELS_SPECULATION names another set,
@@ -318,7 +342,7 @@ let antKernelsSpeculationDefines: [String: String] = [
     "draft-kind": "ANTKERNELS_HAS_DRAFT_KIND",
 ]
 
-let antKernelsLLM: [Target.Dependency] = useAppleBinaryAntKernels
+let antKernelsLLM: [Target.Dependency] = (useAppleBinaryAntKernels || localKernelsPath != nil)
     ? []
     : [.target(name: "AntKernelsLLM", condition: .when(platforms: antKernelsOffApplePlatforms))]
 
@@ -329,6 +353,8 @@ let llmProducts: [Product] = [
 
 let llmSwiftSettings: [SwiftSetting] = (antKernelsHasDiffusionGemma ? [.define("ANTKERNELS_HAS_DIFFUSION_GEMMA")] : [])
     + (antKernelsHasMuseGlimmer ? [.define("ANTKERNELS_HAS_MUSE_GLIMMER")] : [])
+    + (antKernelsHasVisionEncoder ? [.define("ANTKERNELS_HAS_VISION_ENCODER")] : [])
+    + (antKernelsHasHybridPagedKV ? [.define("ANTKERNELS_HAS_HYBRID_PAGED_KV")] : [])
     + antKernelsSpeculationAPIs.sorted().compactMap { antKernelsSpeculationDefines[$0].map { .define($0) } }
 
 let llmTargets: [Target] = [
@@ -340,7 +366,7 @@ let llmTargets: [Target] = [
             "ModelStore",
             "PlatformSupport",
             "Usage",
-            .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+            kernelDep("CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
             // The host's regex, JSON and normalization, which stand in for Foundation's on Android.
             .target(name: "Regex", condition: .when(platforms: [.android])),
             .target(name: "JSON", condition: .when(platforms: [.android])),
@@ -356,8 +382,8 @@ let llmTargets: [Target] = [
             "Usage",
             antKernels,
         ] + antKernelsLLM + [
-            .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
-            .target(name: "CAntCUDAFake", condition: .when(platforms: [.linux, .macOS, .iOS, .tvOS, .visionOS])),
+            kernelDep("CAntCUDAShim", condition: .when(platforms: [.linux, .windows, .macOS, .iOS, .tvOS, .visionOS])),
+            kernelDep("CAntCUDAFake", condition: .when(platforms: [.linux, .macOS, .iOS, .tvOS, .visionOS])),
         ],
         swiftSettings: llmSwiftSettings
     ),
@@ -593,7 +619,7 @@ let antKernelsLLMTargets: [Target] = useAppleBinaryAntKernels
         ),
     ]
 
-let cpuKernelTargets: [Target] = [
+let cpuKernelTargets: [Target] = (localKernelsPath != nil ? [] : [
     .target(name: "CAntKernels", linkerSettings: cAntKernelsLinkerSettings),
     .target(name: "CAntGPU", linkerSettings: cAntGPULinkerSettings),
     antKernelsTarget,
@@ -602,6 +628,7 @@ let cpuKernelTargets: [Target] = [
     .target(name: "CAntCUDAShim", linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
     // The tests' fake libantcuda.so, one injected failure at a time.
     .target(name: "CAntCUDAFake", dependencies: ["CAntCUDAShim"], path: "Tests/CAntCUDAFake"),
+]) + [
     // Builds Core ML models from an Ant Kernels file on Apple devices, so only the file ships.
     .target(name: "AntCompile"),
     .testTarget(name: "AntCompileTests", dependencies: ["AntCompile"]),
@@ -848,9 +875,9 @@ let testTargets: [Target] = [
         .testTarget(
             name: "InferenceTests",
             dependencies: ["Inference", "SelectionTestSupport", antKernelsOffApple,
-                           .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+                           kernelDep("CAntGPU", condition: .when(platforms: antGPUPlatforms)),
                            // CUDALibraryDamageTests calls the shim directly; without this it compiles out.
-                           .target(name: "CAntCUDAShim", condition: .when(platforms: [.linux]))]
+                           kernelDep("CAntCUDAShim", condition: .when(platforms: [.linux]))]
         ),
         .testTarget(name: "AudioDSPTests", dependencies: ["AudioDSP"]),
         .testTarget(name: "AudioIOTests", dependencies: ["AudioIO", "TestSupport"]),
@@ -888,13 +915,13 @@ let vozDependencies: [Target.Dependency] = [
     // slots and lanes follow. SwiftPM counts Android apart from Linux. Under DAL_ANT_MAC, Voz also links AntKernels on macOS.
     antMac ? .byName(name: "AntKernels") : antKernelsOffApple,
     // CUDA's backend (CUDARuntime.swift): the shim fails cleanly where it doesn't load the library (see antCUDAShimPlatforms).
-    .target(name: "CAntCUDAShim", condition: .when(platforms: antCUDAShimPlatforms)),
+    kernelDep("CAntCUDAShim", condition: .when(platforms: antCUDAShimPlatforms)),
 ]
 // AudioIO for the portable WAV decoder the end-to-end tests read their fixtures with.
 let vozTestDependencies: [Target.Dependency] = [
     "Voz", "DesertAnt", "TestSupport", "AudioIO", antCompile,
-    .target(name: "CAntGPU", condition: .when(platforms: antGPUPlatforms)),
-    .target(name: "CAntCUDAFake", condition: .when(platforms: antCUDAShimPlatforms)),
+    kernelDep("CAntGPU", condition: .when(platforms: antGPUPlatforms)),
+    kernelDep("CAntCUDAFake", condition: .when(platforms: antCUDAShimPlatforms)),
 ]
 
 let vozLibraryDependencies: [Target.Dependency] =
@@ -988,7 +1015,7 @@ let package = Package(
                 + "platforms only; pulls swift-xet and the NIO stack into the graph."
         ),
     ],
-    dependencies: jsDependencies + xetDependencies + [
+    dependencies: jsDependencies + xetDependencies + localKernelsDependencies + [
         .package(url: "https://github.com/apple/swift-numerics", from: "1.0.0"),
     ],
     targets: coreTargets,

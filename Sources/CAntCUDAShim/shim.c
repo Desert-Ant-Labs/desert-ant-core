@@ -76,6 +76,11 @@
        akc_llm_token_cb, void *, int))                                                                                  \
     X(akc_status, akc_llm_set_speculative, (akc_llm *, int))                                                            \
     X(akc_status, akc_llm_last_spec_stats, (akc_llm *, akc_llm_spec_stats *))                                           \
+    X(int, akc_llm_has_vision, (akc_llm *))                                                                             \
+    X(akc_status, akc_llm_encode_vision, (akc_llm *, const float *, int, const int32_t *, int, float *, int))           \
+    X(akc_status, akc_llm_generate_multimodal,                                                                          \
+      (akc_llm *, const akc_llm_mm_input *, int, const int32_t *, int, const akc_llm_sampling *, int32_t *, int *,      \
+       int *, akc_llm_token_cb, void *, int))                                                                           \
     X(void, akc_llm_close, (akc_llm *))
 
 struct acs_lib {
@@ -118,12 +123,20 @@ static int resolve_all(acs_lib *l, acs_resolve resolve, void *ctx, char *err, in
         l->akc_llm_generate_sampled = NULL;
         l->akc_llm_set_speculative = NULL;
         l->akc_llm_last_spec_stats = NULL;
+        l->akc_llm_has_vision = NULL;
+        l->akc_llm_encode_vision = NULL;
+        l->akc_llm_generate_multimodal = NULL;
         l->akc_llm_close = NULL;
     }
     /* both or neither, like the sampling pair */
     if (!l->akc_llm_set_speculative || !l->akc_llm_last_spec_stats) {
         l->akc_llm_set_speculative = NULL;
         l->akc_llm_last_spec_stats = NULL;
+    }
+    if (!l->akc_llm_has_vision || !l->akc_llm_encode_vision || !l->akc_llm_generate_multimodal) {
+        l->akc_llm_has_vision = NULL;
+        l->akc_llm_encode_vision = NULL;
+        l->akc_llm_generate_multimodal = NULL;
     }
     int abi = l->akc_abi_version();
     if (abi != AKC_ABI_VERSION) {
@@ -216,6 +229,18 @@ static int resolve_llm_only(acs_lib *l, acs_resolve resolve, void *ctx, char *er
     if (!l->akc_llm_set_speculative || !l->akc_llm_last_spec_stats) {
         l->akc_llm_set_speculative = NULL;
         l->akc_llm_last_spec_stats = NULL;
+    }
+    l->akc_llm_has_vision = (int (*)(akc_llm *))resolve(ctx, "akc_llm_has_vision");
+    l->akc_llm_encode_vision = (akc_status (*)(akc_llm *, const float *, int, const int32_t *, int, float *, int))
+        resolve(ctx, "akc_llm_encode_vision");
+    l->akc_llm_generate_multimodal = (akc_status (*)(akc_llm *, const akc_llm_mm_input *, int, const int32_t *, int,
+                                                     const akc_llm_sampling *, int32_t *, int *, int *,
+                                                     akc_llm_token_cb, void *, int))
+        resolve(ctx, "akc_llm_generate_multimodal");
+    if (!l->akc_llm_has_vision || !l->akc_llm_encode_vision || !l->akc_llm_generate_multimodal) {
+        l->akc_llm_has_vision = NULL;
+        l->akc_llm_encode_vision = NULL;
+        l->akc_llm_generate_multimodal = NULL;
     }
     l->akc_llm_close = (void (*)(akc_llm *))resolve(ctx, "akc_llm_close");
     if (!l->akc_last_error || !l->akc_process_lost || !l->akc_llm_abi_version || !l->akc_llm_open ||
@@ -993,6 +1018,45 @@ int acs_llm_last_spec_stats(acs_lib *l, akc_llm *m, akc_llm_spec_stats *out, cha
     }
     ACS_GUARD(l, err, errlen)
     return status(l, l->akc_llm_last_spec_stats(m, out), "akc_llm_last_spec_stats", err, errlen);
+}
+
+int acs_has_llm_vision(acs_lib *l) {
+    return acs_has_llm(l) && l->akc_llm_has_vision != NULL && l->akc_llm_encode_vision != NULL
+        && l->akc_llm_generate_multimodal != NULL;
+}
+
+int acs_llm_has_vision(acs_lib *l, akc_llm *m) {
+    if (!m || !acs_has_llm_vision(l) || acs_lost(l)) return 0;
+    return l->akc_llm_has_vision(m) != 0;
+}
+
+int acs_llm_encode_vision(acs_lib *l, akc_llm *m, const float *patches, int total_patches,
+                          const int32_t *grid_thw, int n_grids,
+                          float *out_embeddings, int out_floats, char *err, int errlen) {
+    if (!acs_has_llm_vision(l)) {
+        say(err, errlen, "this CUDA library has no vision encoder support (akc_llm_encode_vision)%s%s", NULL, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    ACS_GUARD(l, err, errlen)
+    return status(l, l->akc_llm_encode_vision(m, patches, total_patches, grid_thw, n_grids, out_embeddings, out_floats),
+                  "akc_llm_encode_vision", err, errlen);
+}
+
+int acs_llm_generate_multimodal(acs_lib *l, akc_llm *m, const akc_llm_mm_input *mm, int max_new,
+                                const int32_t *stops, int nstops, const akc_llm_sampling *s,
+                                int32_t *tokens, int *count, int *stopped,
+                                akc_llm_token_cb cb, void *user_ctx, int timeout_ms, char *err, int errlen) {
+    if (count) *count = 0;
+    if (stopped) *stopped = 0;
+    if (!acs_has_llm_vision(l)) {
+        say(err, errlen, "this CUDA library has no multimodal LLM support (akc_llm_generate_multimodal)%s%s", NULL, NULL);
+        return AKC_NO_LIBRARY;
+    }
+    ACS_GUARD(l, err, errlen)
+    return status(l,
+                  l->akc_llm_generate_multimodal(m, mm, max_new, stops, nstops, s, tokens, count, stopped, cb, user_ctx,
+                                                 timeout_ms),
+                  "akc_llm_generate_multimodal", err, errlen);
 }
 
 void acs_llm_close(acs_lib *l, akc_llm *m) {
