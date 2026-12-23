@@ -5,7 +5,7 @@ public enum ClearModel: ModelDeclaration {
     public static let id = "clear"
     public static let product = "Clear"
     public static let revision = "v0.4.1"
-    public static let sdkVersion = "7.1.0"
+    public static let sdkVersion = "7.1.1"
     public static let summary = "On-device speech enhancement: denoise, dereverb, and loudness-normalize."
 
     /// The SDK default. The repo also publishes `clear-natural`, which a caller

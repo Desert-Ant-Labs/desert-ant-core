@@ -5,7 +5,7 @@ public enum ModeratorModel: ModelDeclaration {
     public static let id = "moderator"
     public static let product = "Moderator"
     public static let revision = "v1.3.0"
-    public static let sdkVersion = "7.1.0"
+    public static let sdkVersion = "7.1.1"
     public static let summary = "On-device NSFW image detection, trained only on licensed and synthetic data."
 
     /// The Core ML program the SDK builds on Apple platforms.

@@ -5,7 +5,7 @@ public enum GistModel: ModelDeclaration {
     public static let id = "gist"
     public static let product = "Gist"
     public static let revision = "v2.3.0"
-    public static let sdkVersion = "7.1.0"
+    public static let sdkVersion = "7.1.1"
     public static let summary = "Multilingual on-device content topic tagging across a 36-topic taxonomy."
 
     /// Use `Gist(variant: .english)` to download the smaller English model.

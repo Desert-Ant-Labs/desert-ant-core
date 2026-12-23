@@ -21,7 +21,7 @@ At each denoising step, the runtime runs Google's Entropy-Bound sampler: it rank
 DiffusionGemma uses the `LLM` product from `desert-ant-core`:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 ```swift
