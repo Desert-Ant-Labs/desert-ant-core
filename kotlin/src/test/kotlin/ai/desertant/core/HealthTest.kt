@@ -11,7 +11,69 @@ class HealthTest {
         extractedLibraries: Set<String> = emptySet(),
         apiKey: String? = "dal_key",
         internetGranted: Boolean = true,
-    ) = HealthInputs(abis, packaged, apkScanComplete, extractedLibraries, apiKey, internetGranted)
+        hardware: String = "qcom",
+        cpuFlags: Set<String>? = null,
+    ) = HealthInputs(abis, packaged, apkScanComplete, extractedLibraries, apiKey, internetGranted, hardware, cpuFlags)
+
+    private fun x86(
+        abis: List<String> = listOf("x86_64"),
+        hardware: String = "ranchu",
+        cpuFlags: Set<String>? = withoutAvx2,
+    ) = inputs(
+        abis = abis,
+        packaged = abis.associateWith { setOf("libDesertAnt.so") },
+        hardware = hardware,
+        cpuFlags = cpuFlags,
+    )
+
+    // What a QEMU default CPU lists (it stops at AVX), and what `-cpu host` adds.
+    private val withoutAvx2 = setOf("sse4_2", "avx")
+    private val withAvx2 = withoutAvx2 + "avx2"
+
+    @Test fun theAndroidEmulatorWithoutAvx2GetsItsCommand() {
+        for (hardware in listOf("ranchu", "goldfish")) {
+            assertEquals(hardware, listOf(Health.ANDROID_EMULATOR_CPU_ISSUE), Health.issues(x86(hardware = hardware)))
+        }
+    }
+
+    @Test fun genymotionWithoutAvx2GetsGenericAdvice() {
+        assertEquals(listOf(Health.GENYMOTION_CPU_ISSUE), Health.issues(x86(hardware = "vbox86")))
+    }
+
+    @Test fun onlyAnEmulatorIsChecked() {
+        assertEquals(emptyList<String>(), Health.issues(x86(hardware = "intel")))
+    }
+
+    @Test fun anEmulatorWithAvx2IsFine() {
+        assertEquals(emptyList<String>(), Health.issues(x86(cpuFlags = withAvx2)))
+        assertEquals(emptyList<String>(), Health.issues(x86(hardware = "vbox86", cpuFlags = withAvx2)))
+    }
+
+    @Test fun anArm64ProcessIsNotChecked() {
+        assertEquals(emptyList<String>(), Health.issues(x86(abis = listOf("arm64-v8a"))))
+        val translated = inputs(abis = listOf("x86_64", "arm64-v8a"), hardware = "ranchu", cpuFlags = setOf("avx"))
+        assertEquals(emptyList<String>(), Health.issues(translated))
+    }
+
+    /** Genymotion on Apple Silicon: an arm64 guest that still reports vbox86 and lists `Features`, not `flags`. */
+    @Test fun anArm64GenymotionGuestIsFine() {
+        assertEquals(emptyList<String>(), Health.issues(x86(abis = listOf("arm64-v8a"), hardware = "vbox86", cpuFlags = null)))
+    }
+
+    @Test fun unknownCpuFlagsAreNotAnIssue() {
+        assertEquals(emptyList<String>(), Health.issues(x86(cpuFlags = null)))
+    }
+
+    @Test fun readsTheFlagsOfAnX86CpuInfo() {
+        val cpuInfo = "processor\t: 0\nmodel name\t: Android virtual processor\nflags\t\t: fpu sse4_2 avx\nbogomips\t: 4800.00\n"
+        assertEquals(setOf("fpu", "sse4_2", "avx"), Health.parseCpuFlags(cpuInfo.lineSequence()))
+    }
+
+    @Test fun anArmCpuInfoHasNoFlags() {
+        val cpuInfo = "processor\t: 0\nBogoMIPS\t: 48.00\nFeatures\t: fp asimd evtstrm aes\nCPU implementer\t: 0x61\n"
+        assertEquals(null, Health.parseCpuFlags(cpuInfo.lineSequence()))
+        assertEquals(null, Health.parseCpuFlags(emptySequence()))
+    }
 
     @Test fun aWellConfiguredAppHasNoIssues() {
         assertEquals(emptyList<String>(), Health.issues(inputs()))

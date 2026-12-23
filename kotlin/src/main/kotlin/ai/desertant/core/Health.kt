@@ -16,10 +16,32 @@ internal data class HealthInputs(
     val extractedLibraries: Set<String>,
     val apiKey: String?,
     val internetGranted: Boolean,
+    // Build.HARDWARE, and the CPU features /proc/cpuinfo lists (null when it lists none this process can read).
+    val hardware: String,
+    val cpuFlags: Set<String>?,
 )
 
 internal object Health {
     private val apkLibrary = Regex("""lib/([^/]+)/([^/]+\.so)""")
+
+    // Build.HARDWARE of the Android Emulator, and of Genymotion.
+    private val androidEmulatorHardware = setOf("ranchu", "goldfish")
+    private const val GENYMOTION_HARDWARE = "vbox86"
+
+    // The Ant Kernels need AVX2 on x86_64 (docs/notes/android-testing.md), its /proc/cpuinfo name.
+    // A CPU with AVX2 has the other features they use, so AVX2 is the only flag we check.
+    private const val AVX2 = "avx2"
+
+    private const val CPU_ISSUE =
+        "This emulator's virtual CPU lacks AVX2, which the models need, so they run " +
+            "very slowly and some do not load. "
+
+    internal const val ANDROID_EMULATOR_CPU_ISSUE =
+        CPU_ISSUE + "Start it from the command line with `emulator -avd <name> -qemu -cpu host`, " +
+            "keeping -qemu -cpu host last (tested on Linux only). The API 24 image does not boot with " +
+            "it, so use a newer one."
+
+    internal const val GENYMOTION_CPU_ISSUE = CPU_ISSUE + "Use an emulator or device whose CPU supports AVX2."
 
     /**
      * The ABI the installer chose: the first this process runs that the APKs
@@ -34,6 +56,15 @@ internal object Health {
         val library = NativeLibraries.LIBRARY_FILE_NAME
         if (inputs.apkScanComplete && library !in available) {
             add("$library is missing for $abi. Check that ai.desertant:core is packaged for this ABI.")
+        }
+        // An emulator's default x86_64 CPU stops at AVX, which leaves the Ant
+        // Kernels on their scalar fallback.
+        val flags = inputs.cpuFlags
+        if (abi == "x86_64" && flags != null && AVX2 !in flags) {
+            when (inputs.hardware) {
+                in androidEmulatorHardware -> add(ANDROID_EMULATOR_CPU_ISSUE)
+                GENYMOTION_HARDWARE -> add(GENYMOTION_CPU_ISSUE)
+            }
         }
         if (inputs.apiKey.isNullOrBlank()) {
             add("No API key. Call DesertAnt.configure(apiKey) to send a key with license requests.")
@@ -74,6 +105,18 @@ internal object Health {
             apiKey = DesertAnt.currentApiKey,
             internetGranted = context.checkSelfPermission(Manifest.permission.INTERNET) ==
                 PackageManager.PERMISSION_GRANTED,
+            hardware = Build.HARDWARE,
+            cpuFlags = cpuFlags(),
         )
     }
+
+    private fun cpuFlags(): Set<String>? = try {
+        File("/proc/cpuinfo").useLines(block = ::parseCpuFlags)
+    } catch (_: IOException) {
+        null
+    }
+
+    /** The first `flags` line of /proc/cpuinfo, which only x86 kernels write. */
+    fun parseCpuFlags(lines: Sequence<String>): Set<String>? =
+        lines.firstOrNull { it.startsWith("flags") }?.substringAfter(':')?.trim()?.split(' ')?.toSet()
 }
