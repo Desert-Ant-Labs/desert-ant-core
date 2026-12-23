@@ -9,7 +9,6 @@ import android.media.MediaFormat
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.nio.ByteOrder
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.BufferUnderflowException
@@ -483,8 +482,7 @@ object HostBridge {
                 }
                 else -> return ByteArray(0)
             }
-            val (pcm, srcRate, channels) = decodePcmMono16(path)
-            val mono = if (channels > 1) mixdownMono(pcm, channels) else pcm
+            val (mono, srcRate) = decodePcmMono16(path)
             val resampled = resampleLinear(mono, srcRate.toDouble(), sampleRate)
             encodeAudioBuffer(sampleRate.toInt(), resampled)
         } catch (e: Exception) {
@@ -494,10 +492,7 @@ object HostBridge {
         }
     }
 
-    // Decode via MediaExtractor + MediaCodec to interleaved 16-bit PCM ->
-    // Float in [-1, 1]. Synchronous (dequeue) loop; the model SDKs decode whole
-    // files, not streams.
-    private fun decodePcmMono16(path: String): Triple<FloatArray, Int, Int> {
+    private fun decodePcmMono16(path: String): Pair<FloatArray, Int> {
         val extractor = MediaExtractor()
         extractor.setDataSource(path)
         var track = -1
@@ -518,7 +513,10 @@ object HostBridge {
         codec.configure(format, null, null, 0)
         codec.start()
         val info = MediaCodec.BufferInfo()
-        val out = ArrayList<Float>()
+        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+        // Limit the initial allocation if the file reports a bad duration.
+        val frames = Math.ceil(durationUs * (srcRate / 1_000_000.0)).toInt().coerceIn(0, 16_000_000)
+        val out = Pcm16Accumulator(channels, frames)
         var sawInputEnd = false
         var sawOutputEnd = false
         while (!sawOutputEnd) {
@@ -542,28 +540,14 @@ object HostBridge {
                     val buf = codec.getOutputBuffer(outIndex)!!
                     buf.position(info.offset)
                     buf.limit(info.offset + info.size)
-                    val shorts = buf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                    while (shorts.hasRemaining()) out.add(shorts.get() / 32768f)
+                    out.append(buf)
                 }
                 codec.releaseOutputBuffer(outIndex, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) sawOutputEnd = true
             }
         }
         codec.stop(); codec.release(); extractor.release()
-        return Triple(out.toFloatArray(), srcRate, channels)
-    }
-
-    private fun mixdownMono(interleaved: FloatArray, channels: Int): FloatArray {
-        val frames = interleaved.size / channels
-        val out = FloatArray(frames)
-        val inv = 1f / channels
-        for (f in 0 until frames) {
-            var acc = 0f
-            val base = f * channels
-            for (c in 0 until channels) acc += interleaved[base + c]
-            out[f] = acc * inv
-        }
-        return out
+        return out.toFloatArray() to srcRate
     }
 
     private fun resampleLinear(x: FloatArray, from: Double, to: Double): FloatArray {

@@ -63,6 +63,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    compileOnly(libs.androidx.annotation)
     // HostBridge.kt parses the Hugging Face tree JSON and emits the binary value
     // tree with kotlinx.serialization; the model SDKs already pull the same lib.
     implementation(libs.kotlinx.serialization.json)
