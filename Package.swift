@@ -293,9 +293,9 @@ let tongueProducts: [Product] = [
 + (noJavaScriptKit ? [] : [.executable(name: "TongueWeb", targets: ["TongueWeb"])])
 
 // v0.1.2 keeps v0.1.1's xcframework packaging: its platforms, minimum OS versions and versioned macOS bundle.
-let antKernelsVersion = "v0.1.9"
+let antKernelsVersion = "v0.1.10"
 let antKernelsXCFrameworkURL = "https://github.com/Desert-Ant-Labs/kernels/releases/download/\(antKernelsVersion)/AntKernels.xcframework.zip"
-let antKernelsXCFrameworkChecksum = "859ab1e879335db466d965552eddc2a07b8d9a4cec22e86d163f9f196361cd9d"
+let antKernelsXCFrameworkChecksum = "aafad2a25017b4e69c345d2445036b54e938e1e33884d85b1750673a687b979a"
 
 #if os(macOS)
 let useAppleBinaryAntKernels = !wasmBuild && !androidBuild
