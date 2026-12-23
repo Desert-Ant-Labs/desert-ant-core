@@ -4,6 +4,7 @@ import CAntCUDAShim
 import Testing
 #if os(Linux) || os(Windows)
 import AntKernels
+import Foundation
 @testable import LLM
 #endif
 
@@ -248,6 +249,61 @@ import AntKernels
                                resetCache: true, onToken: nil)
         #expect(g.tokens.count == 4)
         #expect(acs_fake_llm_sampled_calls() == before)
+    }
+
+    @Test func generationSplitsPrefillAndDecodeTimingFromFirstToken() throws {
+        let split = CUDALLMHandle.splitGenerationTiming(t0: 10.0, firstTokenTime: 10.035, tEnd: 10.235)
+        #expect(abs(split.prefillSeconds - 0.035) < 1e-9)
+        #expect(abs(split.decodeSeconds - 0.200) < 1e-9)
+
+        let noToken = CUDALLMHandle.splitGenerationTiming(t0: 10.0, firstTokenTime: nil, tEnd: 10.04)
+        #expect(abs(noToken.prefillSeconds - 0.04) < 1e-9)
+        #expect(noToken.decodeSeconds == 0)
+
+        let beforeStart = CUDALLMHandle.splitGenerationTiming(t0: 10.0, firstTokenTime: 9.5, tEnd: 10.2)
+        #expect(beforeStart.prefillSeconds == 0)
+        #expect(abs(beforeStart.decodeSeconds - 0.2) < 1e-9)
+
+        let afterEnd = CUDALLMHandle.splitGenerationTiming(t0: 10.0, firstTokenTime: 10.5, tEnd: 10.2)
+        #expect(abs(afterEnd.prefillSeconds - 0.2) < 1e-9)
+        #expect(afterEnd.decodeSeconds == 0)
+
+        let h = try Self.handle(Int32(ACS_FAKE_LLM_SAMPLES))
+        // Non-streaming (onToken: nil) still installs the timing callback and splits prefill/decode.
+        let nonStream = try h.generate(prompt: Self.prompt.map(Int.init), maxTokens: 4, sampling: .greedy, stop: [],
+                                       resetCache: true, onToken: nil)
+        #expect(nonStream.tokens.count == 4)
+        #expect(nonStream.prefillSeconds >= 0)
+        #expect(nonStream.decodeSeconds >= 0)
+
+        // Zero-token generation attributes total elapsed to prefill and 0 to decode.
+        let zeroTok = try h.generate(prompt: Self.prompt.map(Int.init), maxTokens: 0, sampling: .greedy, stop: [],
+                                     resetCache: true, onToken: nil)
+        #expect(zeroTok.tokens.isEmpty)
+        #expect(zeroTok.prefillSeconds >= 0)
+        #expect(zeroTok.decodeSeconds == 0)
+
+        var seen = 0
+        let g = try h.generate(prompt: Self.prompt.map(Int.init), maxTokens: 4, sampling: .greedy, stop: [],
+                               resetCache: true) { _ in
+            seen += 1
+            if seen == 1 {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            return true
+        }
+        #expect(g.tokens.count == 4)
+        #expect(g.prefillSeconds >= 0)
+        #expect(g.decodeSeconds >= 0.005)
+    }
+
+    @Test func cStopsUsesEmptyArrayForAutoregressiveAndSentinelForDiffusion() {
+        #expect(CUDALLMHandle.cStops(nil, eos: 2, isDiffusion: false) == [2])
+        #expect(CUDALLMHandle.cStops(nil, eos: 2, isDiffusion: true) == [2])
+        #expect(CUDALLMHandle.cStops([], eos: 2, isDiffusion: false) == [])
+        #expect(CUDALLMHandle.cStops([], eos: 2, isDiffusion: true) == [-1])
+        #expect(Set(CUDALLMHandle.cStops([7, 42], eos: 2, isDiffusion: false)) == [7, 42])
+        #expect(Set(CUDALLMHandle.cStops([7, 42], eos: 2, isDiffusion: true)) == [7, 42])
     }
     #endif
 }
