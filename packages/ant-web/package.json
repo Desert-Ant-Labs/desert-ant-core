@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/ant-web",
-  "version": "7.0.3",
+  "version": "7.1.0",
   "description": "The Ant Kernels in the browser: the runtime the Desert Ant Labs packages run Voz, Moderator, Clips and Title on, WebAssembly relaxed SIMD or SIMD128 in a Web Worker, threaded when the page is cross-origin isolated, with Voz's encoder on WebGPU where that is faster.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",

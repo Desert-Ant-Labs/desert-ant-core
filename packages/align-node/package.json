@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/align",
-  "version": "7.0.3",
+  "version": "7.1.0",
   "description": "On-device word-timestamp refinement for JavaScript: refines Whisper, Parakeet or any transcript's word times against the audio. Server-side in Node.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE.md",
@@ -58,8 +58,8 @@
     "platform-node.js"
   ],
   "dependencies": {
-    "@desert-ant-labs/ant-web": "^7.0.3",
-    "@desert-ant-labs/core": "^7.0.3"
+    "@desert-ant-labs/ant-web": "^7.1.0",
+    "@desert-ant-labs/core": "^7.1.0"
   },
   "optionalDependencies": {
     "koffi": "^2.16.3"
