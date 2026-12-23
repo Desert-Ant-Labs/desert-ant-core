@@ -371,8 +371,39 @@ final class CUDALLMHandle: @unchecked Sendable {
     var defaultSpeculationMethod: LLMSpeculativeMethod? { LLMSpeculativeMethod(cudaFamily: info.family) }
 
     private final class CallbackBox {
-        let fn: (Int) -> Bool
-        init(_ fn: @escaping (Int) -> Bool) { self.fn = fn }
+        let fn: ((Int) -> Bool)?
+        var firstTokenTime: ContinuousClock.Instant?
+        init(_ fn: ((Int) -> Bool)?) { self.fn = fn }
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        let c = duration.components
+        return Double(c.seconds) + Double(c.attoseconds) / 1e18
+    }
+
+    /// Splits monotonic CUDA generation timestamps into prefill (start to first emitted token)
+    /// and decode (first emitted token to end), matching Metal, Vulkan, and CPU timing.
+    static func splitGenerationTiming(
+        t0: Double,
+        firstTokenTime: Double?,
+        tEnd: Double
+    ) -> (prefillSeconds: Double, decodeSeconds: Double) {
+        let clampedEnd = max(t0, tEnd)
+        guard let t1 = firstTokenTime else {
+            return (clampedEnd - t0, 0)
+        }
+        let clampedT1 = min(max(t1, t0), clampedEnd)
+        return (clampedT1 - t0, clampedEnd - clampedT1)
+    }
+
+    /// Maps an optional stop-token set to the C array passed to `libantcuda`.
+    /// `nil` falls back to the model's EOS token. An explicit empty set passes `[]` on
+    /// autoregressive models (where `nstops == 0` disables stops) and `[-1]` on CUDA
+    /// diffusion (which otherwise substitutes its default stop set when `nstops == 0`).
+    static func cStops(_ stop: Set<Int>?, eos: Int, isDiffusion: Bool) -> [Int32] {
+        guard let stop else { return [Int32(eos)] }
+        if stop.isEmpty { return isDiffusion ? [-1] : [] }
+        return stop.map { Int32($0) }
     }
 
     private func prepareSpeculation(resetCache: Bool, speculative: Bool) throws {
@@ -393,7 +424,9 @@ final class CUDALLMHandle: @unchecked Sendable {
         outTokens: [Int32],
         count: Int32,
         stopped: Int32,
-        elapsed: Double
+        t0: ContinuousClock.Instant,
+        firstTokenTime: ContinuousClock.Instant?,
+        tEnd: ContinuousClock.Instant
     ) throws -> Generation {
         guard status == AKC_OK.rawValue else {
             throw LLMError.invalidInput(cStringFrom(err))
@@ -410,18 +443,25 @@ final class CUDALLMHandle: @unchecked Sendable {
                                              method: defaultSpeculationMethod)
             }
         }
+        let total = Self.seconds(t0.duration(to: tEnd))
+        let first = firstTokenTime.map { Self.seconds(t0.duration(to: $0)) }
+        let timing = Self.splitGenerationTiming(t0: 0, firstTokenTime: first, tEnd: total)
         return Generation(tokens: outTokens.prefix(produced).map { Int($0) }, stopped: stopped != 0,
-                          promptTokens: promptCount, prefillSeconds: 0, decodeSeconds: elapsed)
+                          promptTokens: promptCount,
+                          prefillSeconds: timing.prefillSeconds,
+                          decodeSeconds: timing.decodeSeconds)
     }
 
-    private static func makeCallbackBox(_ onToken: ((Int) -> Bool)?) -> (CallbackBox?, UnsafeMutableRawPointer?, akc_llm_token_cb?) {
-        guard let onToken else { return (nil, nil, nil) }
+    private static func makeCallbackBox(_ onToken: ((Int) -> Bool)?) -> (CallbackBox, UnsafeMutableRawPointer, akc_llm_token_cb) {
         let b = CallbackBox(onToken)
         let ptr = Unmanaged.passUnretained(b).toOpaque()
         let cb: akc_llm_token_cb = { tok, ctx in
             guard let ctx else { return 1 }
             let b = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
-            return b.fn(Int(tok)) ? 1 : 0
+            if b.firstTokenTime == nil {
+                b.firstTokenTime = ContinuousClock.now
+            }
+            return (b.fn?(Int(tok)) ?? true) ? 1 : 0
         }
         return (b, ptr, cb)
     }
@@ -431,13 +471,13 @@ final class CUDALLMHandle: @unchecked Sendable {
         try prepareSpeculation(resetCache: resetCache, speculative: speculative)
         let cSampling = Self.cSampling(sampling)
         let cPrompt = prompt.map { Int32($0) }
-        let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
+        let stops = Self.cStops(stop, eos: Int(info.eos), isDiffusion: isDiffusion)
         var outTokens = [Int32](repeating: 0, count: max(1, maxTokens))
         var count: Int32 = 0
         var stopped: Int32 = 0
         var err = [CChar](repeating: 0, count: 512)
         let (box, boxPtr, cCallback) = Self.makeCallbackBox(onToken)
-        let t0 = Date().timeIntervalSinceReferenceDate
+        let t0 = ContinuousClock.now
         let status: Int32 = withExtendedLifetime(box) {
             cPrompt.withUnsafeBufferPointer { pp in
                 stops.withUnsafeBufferPointer { sp in
@@ -465,7 +505,8 @@ final class CUDALLMHandle: @unchecked Sendable {
         return try finishGeneration(
             status: status, err: err, promptCount: prompt.count,
             outTokens: outTokens, count: count, stopped: stopped,
-            elapsed: Date().timeIntervalSinceReferenceDate - t0
+            t0: t0, firstTokenTime: box.firstTokenTime,
+            tEnd: ContinuousClock.now
         )
     }
 
@@ -513,7 +554,7 @@ final class CUDALLMHandle: @unchecked Sendable {
         try prepareSpeculation(resetCache: resetCache, speculative: speculative)
         let cSampling = Self.cSampling(sampling)
         let cPrompt = prompt.map { Int32($0) }
-        let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
+        let stops = Self.cStops(stop, eos: Int(info.eos), isDiffusion: isDiffusion)
         var outTokens = [Int32](repeating: 0, count: max(1, maxTokens))
         var count: Int32 = 0
         var stopped: Int32 = 0
@@ -532,7 +573,7 @@ final class CUDALLMHandle: @unchecked Sendable {
             flatEmbeddings.append(contentsOf: sp.embeddings)
         }
 
-        let t0 = Date().timeIntervalSinceReferenceDate
+        let t0 = ContinuousClock.now
         let status: Int32 = withExtendedLifetime(box) {
             flatEmbeddings.withUnsafeBufferPointer { embBuf in
                 for (i, sp) in spans.enumerated() {
@@ -586,7 +627,8 @@ final class CUDALLMHandle: @unchecked Sendable {
         return try finishGeneration(
             status: status, err: err, promptCount: prompt.count,
             outTokens: outTokens, count: count, stopped: stopped,
-            elapsed: Date().timeIntervalSinceReferenceDate - t0
+            t0: t0, firstTokenTime: box.firstTokenTime,
+            tEnd: ContinuousClock.now
         )
     }
 
@@ -604,7 +646,7 @@ final class CUDALLMHandle: @unchecked Sendable {
     ) throws -> (generation: Generation, metrics: LLMDiffusionMetrics) {
         if resetCache { reset() }
         let cPrompt = prompt.map { Int32($0) }
-        let stops = Array((stop ?? [Int(info.eos)]).map { Int32($0) })
+        let stops = Self.cStops(stop, eos: Int(info.eos), isDiffusion: true)
         var outTokens = [Int32](repeating: 0, count: max(1, maxTokens))
         var count: Int32 = 0
         var stopped: Int32 = 0
