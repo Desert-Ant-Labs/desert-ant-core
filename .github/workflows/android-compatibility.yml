@@ -141,7 +141,7 @@ jobs:
           path: ${{ steps.ndk.outputs.dir }}
           key: ${{ steps.ndk.outputs.key }}
 
-      - name: Resolve Maven Central through its mirror
+      - name: Use Google's Maven Central mirror
         run: bash Tools/android/ci-setup.sh maven-mirror
 
       # The wrapper, dependencies, the local build cache and the configuration
