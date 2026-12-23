@@ -223,11 +223,31 @@ class LLMDescriptor private constructor(
 ) {
     private val facts by lazy {
         LLMNative.ensureLoaded()
-        val r = FfiReader(checkNotNull(LLMNative.descriptorInfo(id.utf8())) { "no curated LLM has the id $id" })
-        Facts(r.string(), r.string(), r.double().toLong(), r.double().toLong(), r.int() != 0)
+        Facts.read(checkNotNull(LLMNative.descriptorInfo(id.utf8())) { "no curated LLM has the id $id" })
     }
 
-    private class Facts(val displayName: String, val family: String, val bytes: Long, val minimumMemory: Long, val diffusion: Boolean)
+    internal data class Facts(
+        val displayName: String,
+        val family: String,
+        val bytes: Long,
+        val minimumMemory: Long,
+        val diffusion: Boolean,
+        val supportsVision: Boolean,
+    ) {
+        internal companion object {
+            fun read(bytes: ByteArray): Facts {
+                val r = FfiReader(bytes)
+                return Facts(
+                    r.string(),
+                    r.string(),
+                    r.double().toLong(),
+                    r.double().toLong(),
+                    r.int() != 0,
+                    r.int() != 0,
+                )
+            }
+        }
+    }
 
     val displayName: String get() = facts.displayName
     val family: String get() = facts.family
@@ -238,6 +258,9 @@ class LLMDescriptor private constructor(
     /** The least memory a device needs to run the model, in bytes. */
     val minimumMemoryBytes: Long get() = facts.minimumMemory
     val isDiffusion: Boolean get() = facts.diffusion
+
+    /** Whether the pinned model file embeds a vision encoder for image inputs. */
+    val supportsVision: Boolean get() = facts.supportsVision
 
     override fun equals(other: Any?) = other is LLMDescriptor && other.id == id
     override fun hashCode() = id.hashCode()

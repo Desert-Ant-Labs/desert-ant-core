@@ -121,6 +121,16 @@ int acs_llm_set_speculative(acs_lib *l, akc_llm *m, int enabled, char *err, int 
 /* the last generate call's rounds, drafted and accepted tokens, all zero when it did not speculate; *out is zeroed
    first, so a library without the export reads as no speculation */
 int acs_llm_last_spec_stats(acs_lib *l, akc_llm *m, akc_llm_spec_stats *out, char *err, int errlen);
+/* 1 when the library exports multimodal vision encoding and multimodal generation */
+int acs_has_llm_vision(acs_lib *l);
+int acs_llm_has_vision(acs_lib *l, akc_llm *m);
+int acs_llm_encode_vision(acs_lib *l, akc_llm *m, const float *patches, int total_patches,
+                          const int32_t *grid_thw, int n_grids,
+                          float *out_embeddings, int out_floats, char *err, int errlen);
+int acs_llm_generate_multimodal(acs_lib *l, akc_llm *m, const akc_llm_mm_input *mm, int max_new,
+                                const int32_t *stops, int nstops, const akc_llm_sampling *s,
+                                int32_t *tokens, int *count, int *stopped,
+                                akc_llm_token_cb cb, void *user_ctx, int timeout_ms, char *err, int errlen);
 void acs_llm_close(acs_lib *l, akc_llm *m);
 
 #ifdef __cplusplus

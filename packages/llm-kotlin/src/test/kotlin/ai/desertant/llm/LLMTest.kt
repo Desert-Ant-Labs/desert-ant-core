@@ -205,4 +205,22 @@ class LLMTest {
         assertEquals(LLMCompatibility.Unsupported("needs 32GB"), refused)
         assertFalse(refused.isSupported)
     }
+
+    @Test fun readsDescriptorFacts() {
+        val payload = FfiWriter()
+            .string("Qwen3.5 9B Silver")
+            .string("qwen35")
+            .double(5_380_112_384.0)
+            .double(8_589_934_592.0)
+            .int(0)
+            .int(1)
+            .done()
+        val facts = LLMDescriptor.Facts.read(payload)
+        assertEquals("Qwen3.5 9B Silver", facts.displayName)
+        assertEquals("qwen35", facts.family)
+        assertEquals(5_380_112_384L, facts.bytes)
+        assertEquals(8_589_934_592L, facts.minimumMemory)
+        assertFalse(facts.diffusion)
+        assertTrue(facts.supportsVision)
+    }
 }

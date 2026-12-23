@@ -144,6 +144,141 @@ public struct LLMDiffusionEvent: Sendable, Equatable {
         self.tokensAcceptedThisStep = tokensAcceptedThisStep
         self.isFinalStep = isFinalStep
     }
+
+    /// Decodes a single canvas's tokens to visible text (stateless helper for canvas 0 / unit tests).
+    /// Multi-canvas generations use `LLMDiffusionCanvasFilter` to track reasoning spans across canvases.
+    package static func decodeVisibleText(
+        _ tokens: [Int],
+        tokenizer: LLMTokenizer?,
+        canvasIndex: Int,
+        promptTokens: [Int] = []
+    ) -> String {
+        let filter = LLMDiffusionCanvasFilter(tokenizer: tokenizer, promptTokens: promptTokens)
+        return filter.decodeSlice(tokens, canvasIndex: canvasIndex)
+    }
+}
+
+/// Stateful per-generation filter that decodes diffusion canvas slices to visible text, omitting
+/// leading reasoning channels strictly by token ID (such as Gemma 4 / DiffusionGemma's
+/// `<|channel>...<channel|>`, `<think>...</think>`, or `<|content_thinking|>...<|end_message|>`)
+/// across one or more canvases. Never scans ordinary decoded text, so literal tags or words like
+/// `"thought"` in real answers are never deleted or truncated.
+package final class LLMDiffusionCanvasFilter: @unchecked Sendable {
+    private static let tokenPairs: [(open: String, close: String)] = [
+        ("<|channel>", "<channel|>"),
+        ("<think>", "</think>"),
+        ("<|content_thinking|>", "<|end_message|>"),
+    ]
+
+    private let tokenizer: LLMTokenizer?
+    private let pairs: [(open: Int, close: Int)]
+    /// Closing token ID awaited when the prompt prefilled an opener or an earlier canvas finalized
+    /// while still inside a reasoning channel.
+    private var openCloseID: Int?
+    private var finalizedCanvasIndex: Int = -1
+    private var currentCanvasIndex: Int = -1
+    private var currentCommittedTokens: [Int] = []
+
+    package init(tokenizer: LLMTokenizer?, promptTokens: [Int] = []) {
+        self.tokenizer = tokenizer
+        if let tokenizer {
+            let resolved: [(open: Int, close: Int)] = Self.tokenPairs.compactMap { openTag, closeTag in
+                guard let openID = tokenizer.tokenID(for: openTag),
+                      let closeID = tokenizer.tokenID(for: closeTag) else { return nil }
+                return (openID, closeID)
+            }
+            self.pairs = resolved
+            // Detect whether the prompt's trailing generation prefix left a reasoning channel open
+            // (for example Gemma 4 after a tool response ending with `<|channel>thought\n`, or Qwen
+            // ending with `<think>\n`). Require the opener to sit at the tail of `promptTokens`
+            // (at most whitespace or `"thought"` after it) so an opener appearing inside an earlier
+            // user message cannot suppress a normal reply.
+            var latestOpenIdx = -1
+            var pendingClose: Int? = nil
+            for (openID, closeID) in resolved {
+                if let lastOpen = promptTokens.lastIndex(of: openID) {
+                    let lastClose = promptTokens.lastIndex(of: closeID) ?? -1
+                    if lastOpen > lastClose && lastOpen > latestOpenIdx {
+                        let tail = Array(promptTokens[(lastOpen + 1)...])
+                        let tailText = tokenizer.decode(tail).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if tail.count <= 4 && (tailText.isEmpty || tailText == "thought") {
+                            latestOpenIdx = lastOpen
+                            pendingClose = closeID
+                        }
+                    }
+                }
+            }
+            self.openCloseID = pendingClose
+        } else {
+            self.pairs = []
+            self.openCloseID = nil
+        }
+    }
+
+    package func decode(
+        committedTokens: [Int],
+        draftTokens: [Int],
+        canvasIndex: Int,
+        isFinalStep: Bool
+    ) -> (committedText: String, draftText: String) {
+        if canvasIndex > currentCanvasIndex && currentCanvasIndex > finalizedCanvasIndex {
+            finalizeCanvas(tokens: currentCommittedTokens, canvasIndex: currentCanvasIndex)
+        }
+        currentCanvasIndex = canvasIndex
+        currentCommittedTokens = committedTokens
+
+        let committedText = decodeSlice(committedTokens, canvasIndex: canvasIndex)
+        let draftText = decodeSlice(draftTokens, canvasIndex: canvasIndex)
+
+        if isFinalStep {
+            finalizeCanvas(tokens: committedTokens, canvasIndex: canvasIndex)
+        }
+        return (committedText, draftText)
+    }
+
+    package func decodeSlice(_ tokens: [Int], canvasIndex: Int) -> String {
+        guard let tokenizer, !tokens.isEmpty else { return "" }
+
+        // 1. Inside an open reasoning channel (prefilled by prompt or carried from an earlier canvas).
+        if let closeID = openCloseID {
+            guard let closeIdx = tokens.firstIndex(of: closeID) else { return "" }
+            let tail = Array(tokens[(closeIdx + 1)...])
+            return tail.isEmpty ? "" : Self.stripLeadingNewlines(tokenizer.decode(tail))
+        }
+
+        // 2. Canvas 0: strip a leading reasoning channel only when opened by its opener token ID.
+        if canvasIndex == 0, let first = tokens.first {
+            for (openID, closeID) in pairs where first == openID {
+                guard let closeIdx = tokens.firstIndex(of: closeID) else { return "" }
+                let tail = Array(tokens[(closeIdx + 1)...])
+                return tail.isEmpty ? "" : Self.stripLeadingNewlines(tokenizer.decode(tail))
+            }
+        }
+
+        // 3. Normal answer tokens stay untouched.
+        return tokenizer.decode(tokens)
+    }
+
+    private func finalizeCanvas(tokens: [Int], canvasIndex: Int) {
+        finalizedCanvasIndex = canvasIndex
+        if let closeID = openCloseID {
+            if tokens.contains(closeID) { openCloseID = nil }
+            return
+        }
+        guard canvasIndex == 0, let first = tokens.first else { return }
+        for (openID, closeID) in pairs where first == openID {
+            if !tokens.contains(closeID) { openCloseID = closeID }
+            return
+        }
+    }
+
+    private static func stripLeadingNewlines(_ s: String) -> String {
+        var idx = s.startIndex
+        while idx < s.endIndex && (s[idx] == "\n" || s[idx] == "\r") {
+            idx = s.index(after: idx)
+        }
+        return String(s[idx...])
+    }
 }
 
 /// Diffusion-specific throughput and convergence metrics from a completed generation.
@@ -432,6 +567,7 @@ package final class DiffusionGenerationCoordinator: @unchecked Sendable {
         var stopped = false
         var cancelled = false
         var lastFinalizedCanvas: [Int]? = nil
+        let canvasFilter = LLMDiffusionCanvasFilter(tokenizer: tokenizer, promptTokens: prompt)
 
         for canvasIdx in 0..<maxCanvases {
             if let prev = lastFinalizedCanvas {
@@ -569,14 +705,20 @@ package final class DiffusionGenerationCoordinator: @unchecked Sendable {
                     for i in 0..<min(committedTokens.count, activeL) {
                         draftView[i] = committedTokens[i]
                     }
+                    let (committedText, draftText) = canvasFilter.decode(
+                        committedTokens: committedTokens,
+                        draftTokens: draftView,
+                        canvasIndex: canvasIdx,
+                        isFinalStep: finalFlag
+                    )
                     let event = LLMDiffusionEvent(
                         canvasIndex: canvasIdx,
                         step: step,
                         maxSteps: options.maxDenoisingSteps,
                         committedTokens: committedTokens,
-                        committedText: tokenizer?.decode(committedTokens) ?? "",
+                        committedText: committedText,
                         draftTokens: draftView,
-                        draftText: tokenizer?.decode(draftView) ?? "",
+                        draftText: draftText,
                         acceptedMask: acceptedMask,
                         meanEntropy: meanH,
                         tokensAcceptedThisStep: acceptedCount,

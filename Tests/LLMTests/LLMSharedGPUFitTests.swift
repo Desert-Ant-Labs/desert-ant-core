@@ -78,9 +78,9 @@ struct LLMSharedGPUFitTests {
         #expect(inklingFitted.0 == 16384)
         #expect(inklingFitted.1?.hasPrefix("Context is 16384 tokens, not the default 32768:") == true)
         #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: caps, preferredBackend: .vulkan).reason?
-            .hasPrefix("Qwen4 35B-A3B needs 33.93GB of system memory, which this Vulkan GPU shares") == true)
+            .hasPrefix("Qwen4 35B-A3B needs 34.41GB of system memory, which this Vulkan GPU shares") == true)
         #expect(LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(on: caps, preferredBackend: .gpu).reason?
-            .hasPrefix("Qwen4 35B-A3B needs 33.93GB of system memory, which this Vulkan GPU shares") == true)
+            .hasPrefix("Qwen4 35B-A3B needs 34.41GB of system memory, which this Vulkan GPU shares") == true)
     }
 
     /// A 16GB laptop with an integrated RADV GPU: Inkling Silver now meets its 16GB minimum, refuses Vulkan because the

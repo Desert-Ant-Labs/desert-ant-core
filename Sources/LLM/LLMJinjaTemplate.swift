@@ -897,11 +897,29 @@ private struct ExprParser {
                 var args: [CallArg] = []
                 if current == .lparen {
                     args = try parseCallArgs()
+                } else if canStartBareTestArg(current) {
+                    args = [CallArg(keyword: nil, expr: try parsePostfix())]
                 }
                 left = .test(left, name: testName, negated: negated, args: args)
             default:
                 return left
             }
+        }
+    }
+
+    private func canStartBareTestArg(_ token: ExprToken) -> Bool {
+        switch token {
+        case .string, .int, .double, .lbracket, .lbrace:
+            return true
+        case .ident(let name):
+            switch name {
+            case "and", "or", "not", "is", "in", "if", "else", "elif", "endif", "for", "as":
+                return false
+            default:
+                return true
+            }
+        default:
+            return false
         }
     }
 
@@ -1276,6 +1294,9 @@ private struct TemplateParser {
             let attr = try ep.expectIdent()
             try ep.expect(.assign)
             let expr = try ep.parseExpression()
+            guard ep.current == .eof else {
+                throw LLMJinjaError.syntaxError("Unexpected trailing token \(ep.current) in 'set' statement")
+            }
             return .setAttr(object: first, attr: attr, expr: expr)
         }
 
@@ -1297,6 +1318,9 @@ private struct TemplateParser {
         }
         try ep.expect(.assign)
         let expr = try ep.parseExpression()
+        guard ep.current == .eof else {
+            throw LLMJinjaError.syntaxError("Unexpected trailing token \(ep.current) in 'set' statement")
+        }
         return .setVars(targets: targets, expr: expr)
     }
 
@@ -2063,6 +2087,29 @@ private final class JinjaEvaluator {
         }
     }
 
+    private func valuesSameAs(_ a: EvalValue, _ b: EvalValue) -> Bool {
+        switch (a, b) {
+        case (.undefined, .undefined), (.null, .null):
+            return true
+        case (.bool(let x), .bool(let y)):
+            return x == y
+        case (.int(let x), .int(let y)):
+            return x == y
+        case (.double(let x), .double(let y)):
+            return x == y
+        case (.string(let x), .string(let y)):
+            return x == y
+        case (.list(let x), .list(let y)):
+            return x === y
+        case (.dict(let x), .dict(let y)):
+            return x === y
+        case (.namespace(let x), .namespace(let y)):
+            return x === y
+        default:
+            return false
+        }
+    }
+
     private func valuesEqual(_ a: EvalValue, _ b: EvalValue) -> Bool {
         switch (a, b) {
         case (.undefined, .undefined), (.null, .null):
@@ -2196,6 +2243,9 @@ private final class JinjaEvaluator {
         case "in":
             guard let container = posArgs.first else { return false }
             return valueContains(container: container, item: target)
+        case "sameas":
+            guard let rhs = posArgs.first else { return false }
+            return valuesSameAs(target, rhs)
         case "eq", "equalto", "==":
             guard let rhs = posArgs.first else { return false }
             return valuesEqual(target, rhs)

@@ -17,6 +17,7 @@ extern "C" {
 #define AKC_LLM_FAMILY_GPTOSS          0x8000000Bu
 #define AKC_LLM_FAMILY_DIFFUSION_GEMMA 0x8000000Cu
 #define AKC_LLM_FAMILY_MUSE_GLIMMER    0x8000000Du
+#define AKC_LLM_FAMILY_VISION_ENCODER  0x800000E6u
 
 typedef struct akc_llm akc_llm;
 
@@ -129,6 +130,33 @@ typedef struct {
 
 akc_status akc_llm_set_speculative(akc_llm *m, int enabled);
 akc_status akc_llm_last_spec_stats(akc_llm *m, akc_llm_spec_stats *out);
+
+/* Optional multimodal exports (absent from kernels releases up to v0.1.7). */
+typedef struct {
+    int token_offset;
+    int token_count;
+    const float *embeddings;   /* token_count * model_width floats */
+    int bidirectional;         /* nonzero for Gemma 4 local sliding-window spans */
+} akc_llm_mm_span;
+
+typedef struct {
+    int struct_size;
+    const int32_t *prompt;
+    int prompt_len;
+    const akc_llm_mm_span *spans;
+    int nspans;
+    const int32_t *mrope_pos;  /* optional [3 * prompt_len] T/H/W planes, NULL for 1D */
+    int mrope_delta;           /* added to 1D decode positions after prefill */
+} akc_llm_mm_input;
+
+int akc_llm_has_vision(akc_llm *m);
+akc_status akc_llm_encode_vision(akc_llm *m, const float *patches, int total_patches,
+                                 const int32_t *grid_thw, int n_grids,
+                                 float *out_embeddings, int out_floats);
+akc_status akc_llm_generate_multimodal(akc_llm *m, const akc_llm_mm_input *mm, int max_new,
+                                       const int32_t *stops, int nstops, const akc_llm_sampling *s,
+                                       int32_t *tokens, int *count, int *stopped,
+                                       akc_llm_token_cb cb, void *user_ctx, int timeout_ms);
 void akc_llm_close(akc_llm *m);
 
 #ifdef __cplusplus

@@ -21,7 +21,7 @@ At each denoising step, the runtime runs Google's Entropy-Bound sampler: it rank
 DiffusionGemma uses the `LLM` product from `desert-ant-core`:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 ```swift
@@ -35,7 +35,7 @@ Loading, one-shot responses, and text streaming use the exact same API as autore
 ```swift
 import LLM
 
-let llm = try LLM.load(path: "/path/to/diffusiongemma-26b-nl4.antk")
+let llm = try LLM.load(path: "/path/to/diffusiongemma-26b-a4b-nl4.antk")
 let reply = try await llm.respond(
     to: "Write a Swift function that merges two sorted integer arrays.",
     options: LLMOptions(maxTokens: 512)
@@ -127,7 +127,7 @@ for try await chunk in stream {
 }
 ```
 
-Each `LLMDiffusionEvent` contains `canvasIndex`, `step`, `maxSteps`, `committedTokens`, `committedText`, `draftTokens`, `draftText`, `acceptedMask`, `meanEntropy`, `tokensAcceptedThisStep`, and `isFinalStep`.
+Each `LLMDiffusionEvent` contains `canvasIndex`, `step`, `maxSteps`, `committedTokens`, `committedText`, `draftTokens`, `draftText`, `acceptedMask`, `meanEntropy`, `tokensAcceptedThisStep`, and `isFinalStep`. Both `committedText` and `draftText` omit leading reasoning channels (such as `<|channel>thought...<channel|>`) and stay empty while the model is still thinking so live canvas UIs show only visible answer text; inspect `committedTokens` and `draftTokens` if you need the raw canvas tokens.
 
 ## Telemetry
 
@@ -183,7 +183,7 @@ On Linux and Windows with NVIDIA GPUs, `antcuda_llm.h` exposes block-diffusion g
 akc_llm_options open_opts = {
     .struct_size = sizeof(akc_llm_options),
     .device = 0,
-    .path = "/path/to/diffusiongemma-26b-nl4.antk",
+    .path = "/path/to/diffusiongemma-26b-a4b-nl4.antk",
     .context = 4096,
     .open_timeout_ms = 0,
 };

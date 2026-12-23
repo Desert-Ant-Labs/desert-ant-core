@@ -34,7 +34,10 @@ import Testing
     static func onAMac(_ b: LLMMetalBudget) -> LLMMetalBudget {
         LLMMetalBudget(residentBytes: b.residentBytes, scratchBytes: b.scratchBytes, caches: b.caches,
                        ropeBytesPerPosition: b.ropeBytesPerPosition, maxPositions: b.maxPositions,
-                       growsFrom: b.growsFrom == nil ? nil : 4096)
+                       growsFrom: b.growsFrom == nil ? nil : 4096,
+                       growsBufferByBuffer: b.growsBufferByBuffer,
+                       sharedGrowthBytesPerPosition: b.sharedGrowthBytesPerPosition,
+                       pagedKV: b.pagedKV)
     }
 
     /// inkling-2-mini-silver.antk (v0.2.3): 24 layers, layers 6-17 run three passes, so 48 visits with a cache each, and MTP.
@@ -71,15 +74,18 @@ import Testing
 
     /// Measured on a 16GB M1: DiffusionGemma Silver runs on Metal at 1024, 4096, 8192 and 16384 tokens, and runs out of
     /// GPU memory on its first generate at 32768 and at the default of 65536. Its Metal model allocates its whole
-    /// context at open.
-    @Test func diffusionGemmaSilverOnA16GBM1RunsAt16384() throws {
+    /// context at open; the 4096-aligned budget picks 20480 (matching `docs/llm.md`).
+    @Test func diffusionGemmaSilverOnA16GBM1RunsAt20480() throws {
         let b = Self.diffusionGemmaSilver
-        for c in [1024, 4096, 8192, 16384] { #expect(b.fits(context: c, workingSet: Self.m1), "\(c)") }
+        for c in [1024, 4096, 8192, 16384, 20480] { #expect(b.fits(context: c, workingSet: Self.m1), "\(c)") }
         #expect(!b.fits(context: 32768, workingSet: Self.m1))
         #expect(!b.fits(context: 65536, workingSet: Self.m1))
-        // No context set: the largest power of two from the default down that fits.
-        #expect(b.context(requested: nil, defaultContext: 65536, workingSet: Self.m1) == 16384)
-        #expect(b.cappedNote(context: 16384, defaultContext: 65536, workingSet: Self.m1).contains("not the default 65536"))
+        // No context set: largest 4096-aligned context below default that fits (20480, documented in docs/llm.md).
+        let fitted = try #require(b.context(requested: nil, defaultContext: 65536, workingSet: Self.m1))
+        #expect(fitted == 20_480)
+        #expect(b.fits(context: fitted, workingSet: Self.m1))
+        #expect(!b.fits(context: fitted + 4096, workingSet: Self.m1))
+        #expect(b.cappedNote(context: fitted, defaultContext: 65536, workingSet: Self.m1).contains("not the default 65536"))
         // A context the caller set runs as set or not at all, and the refusal names the largest that fits.
         #expect(b.context(requested: 16384, defaultContext: 65536, workingSet: Self.m1) == 16384)
         #expect(b.context(requested: 32768, defaultContext: 65536, workingSet: Self.m1) == nil)
@@ -168,16 +174,105 @@ import Testing
         #expect(b.neededBytes(context: 16384) == b.residentBytes + b.contextBytes(16384) + LLMMetalBudget.headroom)
     }
 
-    /// Measured on a 32GB M4: Qwen4 Silver decodes at 40-42 tok/s; Standard opens, then its first command buffer
-    /// fails out of GPU memory.
-    @Test func qwen4OnA32GBM4() {
-        #expect(Self.qwen4Silver.context(requested: nil, defaultContext: 32768, workingSet: Self.m4) == 32768)
+    /// Measured on a 32GB M4: Qwen4 Silver (with Wave 1 vision weights) uses Q8 KV (1088 B/pos + 34 B/pos
+    /// sparse indexer per full layer), growing gIdxScores (64 B/pos), persistent GDN + MTP recurrent state
+    /// (251.25 MiB), and buffer-by-buffer growth, so 96K fits safely on a 32GB M4 (3x larger than 32K) and
+    /// 360K+ fits on a 36GB M4 Max. Standard still exceeds a 32GB M4's 26.8GB working set and falls back to CPU.
+    @Test func qwen4OnA32GBM4() throws {
+        #expect(Self.qwen4Silver.growsBufferByBuffer)
+        #expect(Self.qwen4Silver.context(requested: nil, defaultContext: 65536, workingSet: Self.m4) == 65536)
+        #expect(Self.qwen4Silver.context(requested: nil, defaultContext: 98_304, workingSet: Self.m4) == 98_304)
+        let maxOn32GB = try #require(Self.qwen4Silver.context(requested: nil, defaultContext: 1_048_576, workingSet: Self.m4))
+        #expect(maxOn32GB >= 98_304 && maxOn32GB % 4096 == 0)
+        #expect(Self.qwen4Silver.fits(context: maxOn32GB, workingSet: Self.m4))
+        #expect(!Self.qwen4Silver.fits(context: maxOn32GB + 4096, workingSet: Self.m4))
+        let note32GB = Self.qwen4Silver.cappedNote(context: maxOn32GB, defaultContext: 1_048_576, workingSet: Self.m4)
+        #expect(note32GB.contains("Context is \(maxOn32GB) tokens, not the model's 1048576-token maximum"))
+        #expect(note32GB.contains("available GPU memory"))
+        // On a 36GB M4 Max (~30GB Metal working set), 360K+ fits cleanly; on a 64GB Mac (~48GB working set), full 1M fits.
+        let m4Max36GB: UInt64 = 30_000_000_000
+        let maxOn36GB = try #require(Self.qwen4Silver.context(requested: nil, defaultContext: 1_048_576, workingSet: m4Max36GB))
+        #expect(maxOn36GB >= 327_680 && maxOn36GB % 4096 == 0)
+        let mac64GB: UInt64 = 48_000_000_000
+        #expect(Self.qwen4Silver.context(requested: nil, defaultContext: 1_048_576, workingSet: mac64GB) == 1_048_576)
+        // Sparse-indexed SSD-paged KV enables full 1M context on a 32GB M4 (~32K+ hot GPU pool, counting
+        // full-layer transient pools held during growth) when disk has headroom, refuses when SSD space is
+        // tight, and stays off on a 64GB Mac where 1M already fits purely in GPU memory.
+        let hotOn32GB = try #require(Self.qwen4Silver.pagedHotTokens(forContext: 1_048_576, workingSet: Self.m4, freeDiskBytes: 100 << 30))
+        #expect(hotOn32GB >= 32_768 && hotOn32GB % 4096 == 0)
+        #expect(Self.qwen4Silver.pagedNeededGPUBytes(context: 1_048_576, hotTokens: hotOn32GB) <= Self.m4)
+        #expect(Self.qwen4Silver.pagedNeededGPUBytes(context: 1_048_576, hotTokens: hotOn32GB + 4096) > Self.m4)
+        // Verify hot pool growth transient accounts for all 10 full-attention layers simultaneously.
+        let deltaGrow = Self.qwen4Silver.pagedNeededGPUBytes(context: 1_048_576, hotTokens: 8192)
+            - Self.qwen4Silver.pagedNeededGPUBytes(context: 1_048_576, hotTokens: 4096)
+        #expect(deltaGrow == UInt64(10) * 1088 * (4096 + 4096))
+        #expect(Self.qwen4Silver.pagedHotTokens(forContext: 1_048_576, workingSet: Self.m4, freeDiskBytes: 15_000_000_000) == nil)
+        #expect(Self.qwen4Silver.pagedHotTokens(forContext: 1_048_576, workingSet: mac64GB, freeDiskBytes: 100 << 30) == nil)
+        let pagedNote = Self.qwen4Silver.pagedKVNote(context: 1_048_576, hotTokens: hotOn32GB, workingSet: Self.m4)
+        #expect(pagedNote.contains("available GPU memory") && pagedNote.contains("pages older context to SSD up to 1M tokens."))
         #expect(Self.qwen4Standard.context(requested: nil, defaultContext: 32768, workingSet: Self.m4) == nil)
-        // At 1M context the MTP draft head stays on its fixed 4096-slot ring (8 MiB) instead of scaling to 2 GiB.
-        let tenFull = UInt64(10) * 1_048_576 * 2048
+        // At 1M context the MTP draft head stays on its fixed 4096-slot FP16 ring (8 MiB),
+        // the 10 full-attention layers use Q8 KV (1088 B/pos) + sparse indexer (34 B/pos), and gIdxScores uses 64 B/pos.
+        let tenFull = UInt64(10) * 1_048_576 * (1088 + 34)
+        let idxScores = UInt64(1_048_576) * 64
         let mtpRing = UInt64(4096) * 2048
-        let rope = UInt64(1_048_576) * 64 * 4
-        #expect(Self.qwen4Silver.contextBytes(1_048_576) == tenFull + mtpRing + rope)
+        #expect(Self.qwen4Silver.contextBytes(1_048_576) == tenFull + idxScores + mtpRing)
+    }
+
+    @Test func metalDefaultContextTargetAimsForMaxContextOnLazyDesktopModels() {
+        let desktop32 = LLMDeviceCapabilities(totalMemoryBytes: 32 << 30, freeDiskBytes: 200 << 30, hasMetal: true,
+                                              gpuMemoryBytes: Self.m4, isConstrainedMobileOS: false)
+        let desktop16 = LLMDeviceCapabilities(totalMemoryBytes: 16 << 30, freeDiskBytes: 200 << 30, hasMetal: true,
+                                              gpuMemoryBytes: Self.m1, isConstrainedMobileOS: false)
+        let desktop8 = LLMDeviceCapabilities(totalMemoryBytes: 8 << 30, freeDiskBytes: 200 << 30, hasMetal: true,
+                                             gpuMemoryBytes: 6 << 30, isConstrainedMobileOS: false)
+        let mobile12 = LLMDeviceCapabilities(totalMemoryBytes: 12 << 30, freeDiskBytes: 100 << 30, hasMetal: true,
+                                             gpuMemoryBytes: 8 << 30, isConstrainedMobileOS: true)
+
+        // Lazy-growing Metal models aim for full maxPositions on desktop Macs (>= 16GB), clamped by LLMMetalBudget.
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.hybrid.rawValue, maxPositions: 1_048_576, growsFrom: 4096, capabilities: desktop32) == 1_048_576)
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.qwen35.rawValue, maxPositions: 262_144, growsFrom: 4096, capabilities: desktop32) == 262_144)
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.inkling.rawValue, maxPositions: 32_768, growsFrom: 4096, capabilities: desktop32) == 32_768)
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.qwen35.rawValue, maxPositions: 262_144, growsFrom: 4096, capabilities: desktop16) == 262_144)
+        // 8GB Macs, fixed-allocation models (growsFrom == nil), and mobile devices keep conservative defaults.
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.qwen35.rawValue, maxPositions: 262_144, growsFrom: 4096, capabilities: desktop8) == 16_384)
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: diffusionGemmaFamilyID, maxPositions: 262_144, growsFrom: nil, capabilities: desktop32) == 131_072)
+        #expect(LLM.metalDefaultContextTarget(forFamilyID: AntLLMFamily.hybrid.rawValue, maxPositions: 1_048_576, growsFrom: 2048, capabilities: mobile12) == 8_192)
+    }
+
+    @Test func largestFittingContextHandlesNonAlignedLimitsAndCorruptHybridShapes() {
+        let simple = LLMMetalBudget(
+            residentBytes: 0,
+            caches: [LLMMetalBudget.Cache(bytesPerPosition: 1024, ring: nil)],
+            maxPositions: 131_072,
+            growsFrom: nil
+        )
+        // Exact non-256-aligned limits must still find the largest 256-aligned context strictly below `limit`.
+        let ws256 = simple.neededBytes(context: 256)
+        #expect(simple.largestFittingContext(below: 257, workingSet: ws256) == 256)
+        let ws8192 = simple.neededBytes(context: 8192)
+        #expect(simple.largestFittingContext(below: 8193, workingSet: ws8192) == 8192)
+        let ws65536 = simple.neededBytes(context: 65_536)
+        #expect(simple.largestFittingContext(below: 65_537, workingSet: ws65536) == 65_536)
+
+        // Corrupt `.hybrid` shapes (out-of-range idxGroup / idxDim or overflowing GDN conv/delta dimensions)
+        // must return nil instead of trapping on / 0 or UInt64 overflow.
+        var badGroup = Self.qwen4Shape
+        badGroup[23] = Int(clamping: Int64(4_000_000_000))
+        #expect(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: badGroup, layerTypes: Self.qwen4Types, hasMTP: true, residentBytes: 1 << 20) == nil)
+        var badDim = Self.qwen4Shape
+        badDim[21] = Int(clamping: Int64(4_000_000_000))
+        #expect(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: badDim, layerTypes: Self.qwen4Types, hasMTP: true, residentBytes: 1 << 20) == nil)
+        var badDelta = Self.qwen4Shape
+        badDelta[12] = 1 << 24
+        badDelta[13] = 1 << 24
+        badDelta[14] = 1 << 24
+        #expect(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: badDelta, layerTypes: Self.qwen4Types, hasMTP: true, residentBytes: 1 << 20) == nil)
+        var badConv = Self.qwen4Shape
+        badConv[11] = 1 << 24
+        badConv[13] = 1 << 24
+        badConv[15] = 1 << 24
+        #expect(LLMMetalBudget(family: AntLLMFamily.hybrid.rawValue, shape: badConv, layerTypes: Self.qwen4Types, hasMTP: true, residentBytes: 1 << 20) == nil)
     }
 
     /// checkCompatibility adds each catalog model's KV caches at 4096 tokens, the count load(path:) makes from the file.
@@ -194,8 +289,8 @@ import Testing
             == Self.museGlimmerStandard.contextBytes(4096) + Self.museGlimmerStandard.scratchBytes)
         #expect(LLMDescriptor.museGlimmer15Silver.metalMinimumContextBytes
             == Self.museGlimmerSilver.contextBytes(4096) + Self.museGlimmerSilver.scratchBytes)
-        #expect(id("qwen4-35b-a3b-nl4") == Self.qwen4Standard.contextBytes(4096))
-        #expect(id("qwen4-35b-a3b-silver") == Self.qwen4Silver.contextBytes(4096))
+        #expect(id("qwen4-35b-a3b-nl4") == Self.qwen4Standard.contextBytes(4096) + Self.qwen4Standard.scratchBytes)
+        #expect(id("qwen4-35b-a3b-silver") == Self.qwen4Silver.contextBytes(4096) + Self.qwen4Silver.scratchBytes)
         #expect(id("someone-elses-model") == 0)
 
         // DiffusionGemma Silver's v0.2.1 file with its KV caches at 4096 tokens fits the M1, so checkCompatibility
@@ -303,6 +398,369 @@ import Testing
             #expect(try llm.session(backend: .metal).backend == .metal)
         }
     }
+
+    /// Loads a model with no `context:` under `metalWorkingSetForTesting` to exercise the Metal default-context
+    /// wiring: large working sets target `maxPositions`, tight ones cap with a note, and CPU sessions stay capped at
+    /// `recommendedDefaultContext` rather than inheriting the Metal ceiling.
+    @Test func metalLoadDefaultContextAndCPUSessionCap() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let maxPos = 131_072
+        let path = try LLMModuleTests.makeTinyDense(maxPositions: maxPos)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let expectedTarget = LLM.metalDefaultContextTarget(
+            forFamilyID: AntLLMFamily.dense.rawValue,
+            maxPositions: maxPos,
+            growsFrom: 4096
+        )
+        let recommended = LLM.recommendedDefaultContext(
+            forFamilyID: AntLLMFamily.dense.rawValue,
+            maxPositions: maxPos
+        )
+
+        // Generous working set: gets full target with no cap note, while an explicit CPU session stays at `recommended`.
+        try LLM.$metalWorkingSetForTesting.withValue(4 << 30) {
+            let llm = try LLM.load(path: path, backend: .auto)
+            #expect(llm.defaultContext == expectedTarget)
+            #expect(llm.defaultContextNote == nil)
+            let cpuSession = try llm.session(backend: .cpu)
+            #expect(cpuSession.backend == .cpu)
+            #expect(cpuSession.contextLength == min(recommended, expectedTarget))
+        }
+
+        // Tight working set: fits strictly less than `expectedTarget` on any Mac (8GB or 16GB+),
+        // so load caps below target and sets a note.
+        if expectedTarget >= 8192,
+           let budget = LLMMetalBudget(path: path, residentBytes: LLM.metalResidentBytes(path: path) ?? 0) {
+            let tightCtx = 4096
+            let tightWS = budget.neededBytes(context: tightCtx) + 4096
+            try LLM.$metalWorkingSetForTesting.withValue(tightWS) {
+                let llm = try LLM.load(path: path, backend: .auto)
+                #expect(llm.defaultContext == tightCtx)
+                #expect(llm.defaultContextNote != nil)
+                let cpuSession = try llm.session(backend: .cpu)
+                #expect(cpuSession.contextLength == tightCtx)
+            }
+        }
+    }
+
+    @Test func sessionDefaultFallsBackToInMemoryMetalWhenPagedDiskDrops() {
+        // When load enabled SSD paging for 1M with a 96K in-memory fallback and free disk space later drops,
+        // implicit Metal-capable sessions fall back to 96K instead of failing .metal or dropping .auto to CPU.
+        for backend in [LLMBackendPreference.auto, .metal, .gpu] {
+            #expect(LLM.resolveSessionDefaultContext(
+                requestedContext: nil,
+                chosenBackend: backend,
+                defaultContext: 1_048_576,
+                nonMetalDefaultContext: 65_536,
+                metalInMemoryFallback: 98_304,
+                metalContextRefused: { true }
+            ) == 98_304)
+        }
+        // When paging is still available, default stays at 1M.
+        #expect(LLM.resolveSessionDefaultContext(
+            requestedContext: nil,
+            chosenBackend: .auto,
+            defaultContext: 1_048_576,
+            nonMetalDefaultContext: 65_536,
+            metalInMemoryFallback: 98_304,
+            metalContextRefused: { false }
+        ) == 1_048_576)
+        // Explicit context and .cpu sessions keep their own rules.
+        #expect(LLM.resolveSessionDefaultContext(
+            requestedContext: 524_288,
+            chosenBackend: .metal,
+            defaultContext: 1_048_576,
+            nonMetalDefaultContext: 65_536,
+            metalInMemoryFallback: 98_304,
+            metalContextRefused: { true }
+        ) == 524_288)
+        #expect(LLM.resolveSessionDefaultContext(
+            requestedContext: nil,
+            chosenBackend: .cpu,
+            defaultContext: 1_048_576,
+            nonMetalDefaultContext: 65_536,
+            metalInMemoryFallback: 98_304,
+            metalContextRefused: { true }
+        ) == 65_536)
+    }
+
+    @Test func contextPolicySupportsInMemoryMaxUpToExactAndConflictChecks() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let maxPos = 131_072
+        let path = try LLMModuleTests.makeTinyDense(maxPositions: maxPos)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        // Passing both context and contextPolicy must throw invalidInput.
+        #expect {
+            _ = try LLM.load(path: path, context: 4096, contextPolicy: .auto)
+        } throws: { error in
+            guard case LLMError.invalidInput = error else { return false }
+            return true
+        }
+        #expect {
+            _ = try LLM.load(path: path, contextPolicy: .upTo(0))
+        } throws: { error in
+            guard case LLMError.invalidInput = error else { return false }
+            return true
+        }
+
+        // .upTo caps cleanly, clamps values above maxPositions, and steps down on a tight working set without throwing.
+        try LLM.$metalWorkingSetForTesting.withValue(4 << 30) {
+            let capped = try LLM.load(path: path, contextPolicy: .upTo(16_384), backend: .auto)
+            #expect(capped.defaultContext == 16_384)
+            #expect(capped.defaultContextNote == nil)
+
+            let clamped = try LLM.load(path: path, contextPolicy: .upTo(1_048_576), backend: .auto)
+            #expect(clamped.defaultContext == maxPos)
+
+            let ramMax = try LLM.load(path: path, contextPolicy: .inMemoryMax, backend: .auto)
+            #expect(ramMax.defaultContext == maxPos)
+            #expect(!LLMContextPolicy.inMemoryMax.allowsPagedKV)
+            #expect(!LLMContextPolicy.upTo(16_384).allowsPagedKV)
+            #expect(LLMContextPolicy.auto.allowsPagedKV)
+            #expect(LLMContextPolicy.exact(16_384).allowsPagedKV)
+
+            let exact = try LLM.load(path: path, contextPolicy: .exact(12_288), backend: .auto)
+            #expect(exact.defaultContext == 12_288)
+        }
+
+        if let budget = LLMMetalBudget(path: path, residentBytes: LLM.metalResidentBytes(path: path) ?? 0) {
+            let tightWS = budget.neededBytes(context: 8192) + 4096
+            try LLM.$metalWorkingSetForTesting.withValue(tightWS) {
+                let stepped = try LLM.load(path: path, contextPolicy: .upTo(32_768), backend: .auto)
+                #expect(stepped.defaultContext == 8192)
+                #expect(!stepped.allowPagedKV)
+                let steppedNote = try #require(stepped.defaultContextNote)
+                #expect(steppedNote.contains("not the requested limit of 32768"), "got: \(steppedNote)")
+                #expect(!steppedNote.contains("not the default 32768"), "got: \(steppedNote)")
+
+                let steppedAboveMax = try LLM.load(path: path, contextPolicy: .upTo(1_048_576), backend: .auto)
+                #expect(steppedAboveMax.defaultContext == 8192)
+                #expect(!steppedAboveMax.allowPagedKV)
+                let aboveMaxNote = try #require(steppedAboveMax.defaultContextNote)
+                #expect(aboveMaxNote.contains("not the model's \(maxPos)-token maximum"), "got: \(aboveMaxNote)")
+
+                let ramTight = try LLM.load(path: path, contextPolicy: .inMemoryMax, backend: .auto)
+                #expect(ramTight.defaultContext == 8192)
+                #expect(!ramTight.allowPagedKV)
+                let ramNote = try #require(ramTight.defaultContextNote)
+                #expect(ramNote.contains("not the model's \(maxPos)-token maximum"), "got: \(ramNote)")
+
+                let autoLoaded = try LLM.load(path: path, contextPolicy: .auto, backend: .auto)
+                #expect(autoLoaded.allowPagedKV)
+            }
+        }
+    }
     #endif
+
+    @Test func policyContextAndNoteSizesCUDAAndVulkanGPUsCorrectly() throws {
+        // Ministral 3 3B Silver: ~2.1GB base, 53248 kvValuesPerToken (106,496 B/tok FP16 on CUDA), maxPositions 262,144.
+        let desc = LLMDescriptor.ministral3_3BSilver
+        let cuda24GB = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasCUDA: true,
+            gpuMemoryBytes: 24 << 30,
+            isConstrainedMobileOS: false
+        )
+        let cuda48GB = LLMDeviceCapabilities(
+            totalMemoryBytes: 64 << 30,
+            hasCUDA: true,
+            gpuMemoryBytes: 48 << 30,
+            isConstrainedMobileOS: false
+        )
+        let cudaTight = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasCUDA: true,
+            // Fits 16K + 512MiB headroom (~4.38GB <= 4.5GB), does NOT fit 20K + 512MiB (~4.82GB > 4.5GB).
+            gpuMemoryBytes: 4_500_000_000,
+            isConstrainedMobileOS: false
+        )
+        let cudaUnknown = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasCUDA: true,
+            gpuMemoryBytes: nil,
+            isConstrainedMobileOS: false
+        )
+
+        // 1. .inMemoryMax on 48GB CUDA exceeds the 32K static table and reaches full 262,144 with no note.
+        let (max48, max48Note) = desc.policyContextAndNote(policy: .inMemoryMax, on: cuda48GB, backends: [.cuda])
+        #expect(max48 == desc.maxPositions)
+        #expect(max48Note == nil)
+
+        // 2. .inMemoryMax on 24GB CUDA leaves at least 512MiB discreteGPUHeadroom free and reports max-context note.
+        let (max24, max24Note) = desc.policyContextAndNote(policy: .inMemoryMax, on: cuda24GB, backends: [.cuda])
+        let max24Val = try #require(max24)
+        #expect(max24Val > 131_072 && max24Val < desc.maxPositions)
+        #expect(desc.estimatedMemoryBytes(on: .cuda, context: max24Val) + LLMDescriptor.discreteGPUHeadroom <= 24 << 30)
+        let max24NoteStr = try #require(max24Note)
+        #expect(max24NoteStr.contains("not the model's \(desc.maxPositions)-token maximum"), "got: \(max24NoteStr)")
+
+        // 3. .upTo(4096) on a tight GPU that fits 16K runs at 4096 with NO stale gpuNote.
+        let (cap4k, cap4kNote) = desc.policyContextAndNote(policy: .upTo(4096), on: cudaTight, backends: [.cuda])
+        #expect(cap4k == 4096)
+        #expect(cap4kNote == nil)
+
+        // 4. .upTo(65_536) on 24GB CUDA exceeds the 32K static table and runs at 65,536 with no note.
+        let (cap64k, cap64kNote) = desc.policyContextAndNote(policy: .upTo(65_536), on: cuda24GB, backends: [.cuda])
+        #expect(cap64k == 65_536)
+        #expect(cap64kNote == nil)
+
+        // 5. .upTo(65_536) on a tight 4.5GB GPU steps down to 16,384 (leaving 512MiB headroom) and cites requested limit.
+        let (capTight, capTightNote) = desc.policyContextAndNote(policy: .upTo(65_536), on: cudaTight, backends: [.cuda])
+        #expect(capTight == 16_384)
+        #expect(desc.estimatedMemoryBytes(on: .cuda, context: 16_384) + LLMDescriptor.discreteGPUHeadroom <= 4_500_000_000)
+        let capTightNoteStr = try #require(capTightNote)
+        #expect(capTightNoteStr.contains("not the requested limit of 65536"), "got: \(capTightNoteStr)")
+        #expect(!capTightNoteStr.contains("not the default"), "got: \(capTightNoteStr)")
+
+        // 6. Unknown VRAM under .upTo(4096) cites "the requested limit of 4096 tokens, unchecked".
+        let (unkCap, unkCapNote) = desc.policyContextAndNote(policy: .upTo(4096), on: cudaUnknown, backends: [.cuda])
+        #expect(unkCap == 4096)
+        let unkCapNoteStr = try #require(unkCapNote)
+        #expect(unkCapNoteStr.contains("requested limit of 4096 tokens, unchecked"), "got: \(unkCapNoteStr)")
+        #expect(!unkCapNoteStr.contains("the default"), "got: \(unkCapNoteStr)")
+
+        // 7. CPU sessions never inherit a CUDA/Vulkan GPU-sized ceiling from .inMemoryMax or .upTo.
+        let cpuBoundMax = LLM.resolveDefaultContexts(
+            backend: .cuda,
+            policy: .inMemoryMax,
+            maxPositions: desc.maxPositions,
+            recommended: 32_768,
+            metalDefaultContext: nil,
+            metalContextNote: nil,
+            nonMetalGPUContext: max48
+        )
+        #expect(cpuBoundMax.defaultContext == desc.maxPositions)
+        #expect(cpuBoundMax.nonMetalDefaultContext == 32_768)
+
+        let cpuBoundUpToLarge = LLM.resolveDefaultContexts(
+            backend: .cuda,
+            policy: .upTo(65_536),
+            maxPositions: desc.maxPositions,
+            recommended: 32_768,
+            metalDefaultContext: nil,
+            metalContextNote: nil,
+            nonMetalGPUContext: cap64k
+        )
+        #expect(cpuBoundUpToLarge.defaultContext == 65_536)
+        #expect(cpuBoundUpToLarge.nonMetalDefaultContext == 32_768)
+
+        let cpuBoundUpToSmall = LLM.resolveDefaultContexts(
+            backend: .cuda,
+            policy: .upTo(8_192),
+            maxPositions: desc.maxPositions,
+            recommended: 32_768,
+            metalDefaultContext: nil,
+            metalContextNote: nil,
+            nonMetalGPUContext: 8_192
+        )
+        #expect(cpuBoundUpToSmall.defaultContext == 8_192)
+        #expect(cpuBoundUpToSmall.nonMetalDefaultContext == 8_192)
+
+        // 8. Shared-memory Vulkan (RADV): .inMemoryMax stays wholly in GPU memory when possible (binary
+        // search instead of halving) and stays bounded by the static default when experts already spill.
+        let radv32 = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasVulkan: true,
+            vulkanSharesSystemMemory: true,
+            gpuMemoryBytes: 18 << 30,
+            gpuDeviceName: "AMD Radeon 780M Graphics (RADV PHOENIX)",
+            isConstrainedMobileOS: false
+        )
+        // DiffusionGemma NL4 fits .whole on 18GB RADV up to ~100K+; binary search finds the exact 4K-aligned .whole max.
+        let dg = LLMDescriptor.diffusionGemma26BStandard
+        let (dgMax, dgNote) = dg.policyContextAndNote(policy: .inMemoryMax, on: radv32, backends: [.vulkan])
+        let dgMaxVal = try #require(dgMax)
+        #expect(dg.sharedGPUFit(on: radv32, context: dgMaxVal) == .whole)
+        #expect(dg.sharedGPUFit(on: radv32, context: dgMaxVal + 4096) != .whole)
+        #expect(dgNote != nil)
+
+        // Qwen4 Silver never fits .whole on 18GB RADV (spills experts); .inMemoryMax stays bounded by static default.
+        let q4Desc = LLMDescriptor.qwen4_35B_A3BSilver
+        let (q4VkMax, q4VkNote) = q4Desc.policyContextAndNote(policy: .inMemoryMax, on: radv32, backends: [.vulkan])
+        let q4VkMaxVal = try #require(q4VkMax)
+        #expect(q4VkMaxVal <= q4Desc.defaultContext(on: radv32))
+        #expect(q4VkNote != nil)
+
+        // 9. Non-spilling model on shared-memory Vulkan uses sharedGPUHeadroom (2GiB) and system headroom.
+        let (m3VkMax, m3VkNote) = desc.policyContextAndNote(policy: .inMemoryMax, on: radv32, backends: [.vulkan])
+        let m3VkMaxVal = try #require(m3VkMax)
+        #expect(m3VkMaxVal >= desc.loadContext(on: radv32, backend: .vulkan))
+        #expect(desc.estimatedMemoryBytes(on: .vulkan, context: m3VkMaxVal)
+            + LLMDescriptor.sharedGPUHeadroom(budget: 18 << 30) <= 18 << 30)
+        #expect(desc.estimatedMemoryBytes(on: .vulkan, context: m3VkMaxVal)
+            + LLMDescriptor.sharedSystemHeadroom <= 32 << 30)
+        #expect(m3VkNote != nil)
+
+        // 10. Monotonicity on nearly full discrete GPUs: .inMemoryMax and .upTo never drop below .auto.
+        let cuda16GB = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasCUDA: true,
+            gpuMemoryBytes: 16 << 30,
+            isConstrainedMobileOS: false
+        )
+        let glimmer = LLMDescriptor.museGlimmer15Standard
+        let glimmerAuto = glimmer.loadContext(on: cuda16GB, backend: .cuda)
+        let (glimmerMax, _) = glimmer.policyContextAndNote(policy: .inMemoryMax, on: cuda16GB, backends: [.cuda])
+        #expect(try #require(glimmerMax) >= glimmerAuto)
+        let (glimmerUpTo, _) = glimmer.policyContextAndNote(policy: .upTo(131_072), on: cuda16GB, backends: [.cuda])
+        #expect(try #require(glimmerUpTo) >= min(glimmerAuto, 131_072))
+
+        // Nearly full card where usableVRAM after 512MiB headroom holds < 4096 tokens still stays >= .auto (4096).
+        let cudaBarely4K = LLMDeviceCapabilities(
+            totalMemoryBytes: 32 << 30,
+            hasCUDA: true,
+            gpuMemoryBytes: desc.estimatedMemoryBytes(on: .cuda, context: 4096) + (256 << 20),
+            isConstrainedMobileOS: false
+        )
+        let autoBarely = desc.loadContext(on: cudaBarely4K, backend: .cuda)
+        let (maxBarely, _) = desc.policyContextAndNote(policy: .inMemoryMax, on: cudaBarely4K, backends: [.cuda])
+        #expect(autoBarely == 4096)
+        #expect(try #require(maxBarely) >= autoBarely)
+
+        // Shared-memory RADV GPU where a model fits .whole at < 4096 tokens (e.g. Inkling 2 Mini Silver at 15GiB
+        // budget / 30GiB RAM) takes the spill path rather than returning a tiny sub-4K window below .auto.
+        let radv15 = LLMDeviceCapabilities(
+            totalMemoryBytes: 30 << 30,
+            hasVulkan: true,
+            vulkanSharesSystemMemory: true,
+            gpuMemoryBytes: 15 << 30,
+            gpuDeviceName: "AMD Radeon 780M Graphics (RADV PHOENIX)",
+            isConstrainedMobileOS: false
+        )
+        let ink = LLMDescriptor.inkling2MiniSilver
+        let inkAuto = ink.loadContext(on: radv15, backend: .vulkan)
+        let (inkMax, _) = ink.policyContextAndNote(policy: .inMemoryMax, on: radv15, backends: [.vulkan])
+        #expect(try #require(inkMax) >= inkAuto)
+        let (inkUpTo, _) = ink.policyContextAndNote(policy: .upTo(65_536), on: radv15, backends: [.vulkan])
+        #expect(try #require(inkUpTo) >= min(inkAuto, 65_536))
+
+        // 11. Constrained mobile OS (Android explicit Vulkan) stays capped at the mobile static default.
+        let android12GB = LLMDeviceCapabilities(
+            totalMemoryBytes: 12 << 30,
+            hasVulkan: true,
+            vulkanSharesSystemMemory: true,
+            gpuMemoryBytes: 8 << 30,
+            isConstrainedMobileOS: true
+        )
+        let mobileDef = desc.defaultContext(on: android12GB)
+        #expect(mobileDef == 4096)
+        let (mobMax, mobMaxNote) = desc.policyContextAndNote(policy: .inMemoryMax, on: android12GB, backends: [.vulkan])
+        #expect(mobMax == mobileDef)
+        #expect(mobMaxNote == nil)
+        let (mobUpLarge, _) = desc.policyContextAndNote(policy: .upTo(16_384), on: android12GB, backends: [.vulkan])
+        #expect(mobUpLarge == mobileDef)
+        let (mobUpSmall, mobUpSmallNote) = desc.policyContextAndNote(policy: .upTo(2048), on: android12GB, backends: [.vulkan])
+        #expect(mobUpSmall == 2048)
+        #expect(mobUpSmallNote == nil)
+
+        // 12. Hybrid paged-KV budget still respects allowsPagedKV == false for .inMemoryMax and .upTo.
+        let q4 = Self.qwen4Silver
+        #expect(q4.pagedHotTokens(forContext: 1_048_576, workingSet: Self.m4, freeDiskBytes: 200 << 30) != nil)
+        #expect(!LLMContextPolicy.inMemoryMax.allowsPagedKV)
+        #expect(!LLMContextPolicy.upTo(131_072).allowsPagedKV)
+        let capNote = q4.cappedNote(context: 16_384, defaultContext: 131_072, workingSet: Self.m4, isRequestedLimit: true)
+        #expect(capNote.contains("not the requested limit of 131072"), "got: \(capNote)")
+    }
 }
 #endif

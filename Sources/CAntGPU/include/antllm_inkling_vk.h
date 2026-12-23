@@ -159,6 +159,11 @@ int al_ink_mtp_accept(al_ink *g, int m);
 int al_ink_step(al_ink *g, const float *h_in, int compute_logits, float *out_logits, int *out_argmax);
 int al_ink_step_hidden(al_ink *g, const float *h_in, float *out_hidden);
 int al_ink_prefill_batch(al_ink *g, const float *h_in, int count);
+/* Multimodal prefill variants where h_in already holds post-embed_norm hidden vectors (e.g. text rows normalized on
+ * host interleaved with raw vision projector embeddings). */
+int al_ink_step_normed(al_ink *g, const float *h_in, int compute_logits, float *out_logits, int *out_argmax);
+int al_ink_step_hidden_normed(al_ink *g, const float *h_in, float *out_hidden);
+int al_ink_prefill_batch_normed(al_ink *g, const float *h_in, int count);
 
 #ifdef __cplusplus
 }

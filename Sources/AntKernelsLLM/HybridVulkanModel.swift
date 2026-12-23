@@ -204,6 +204,8 @@ public final class HybridVulkanModel: @unchecked Sendable {
     /// Whether `generate` speculates with the model's MTP head, when the file has one and `speculatesOnDevice` (greedy
     /// calls) or `speculatesSampledOnDevice` (sampled ones) holds. Takes effect on the next call.
     public var speculative: Bool = true
+    private var mtpMultimodalStale = false
+    private var mropeDelta: Int = 0
     /// Whether greedy calls draft on this device: where Qwen4 35B-A3B Silver drafted faster than plain decoding on
     /// every prompt measured, 256 greedy tokens a turn: 4 prompts on the 780M, 20 turns on the 5090.
     ///
@@ -509,6 +511,8 @@ public final class HybridVulkanModel: @unchecked Sendable {
     public func reset() {
         mctx0 = weights.shape.eos
         mctx1 = weights.shape.eos
+        mtpMultimodalStale = false
+        mropeDelta = 0
         al_hyb_reset(handle)
     }
 
@@ -664,7 +668,7 @@ public final class HybridVulkanModel: @unchecked Sendable {
         lastSpeculationStats = nil
         let greedy: Bool
         if case .greedy = sampling { greedy = true } else { greedy = false }
-        let speculate = speculative && (greedy ? speculatesOnDevice : speculatesSampledOnDevice) && hasMTPHead
+        let speculate = speculative && (greedy ? speculatesOnDevice : speculatesSampledOnDevice) && hasMTPHead && !mtpMultimodalStale
             && getenv("ANT_LLM_NO_SPEC") == nil
         if hasMTPHead { al_hyb_mtp_set_enabled(handle, speculate ? 1 : 0) }
         let stops = stop ?? [weights.shape.eos]
@@ -912,6 +916,196 @@ public final class HybridVulkanModel: @unchecked Sendable {
             root = r.last
         }
         return Generation(tokens: out, stopped: stopped, promptTokens: promptTokens,
+                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
+    }
+
+    /// Multimodal generation: splices visual embedding spans into `hBatch` before Vulkan prefill and runs normal
+    /// Vulkan decode afterwards.
+    public func generate(
+        multimodal input: AntLLMMultimodalInput,
+        maxTokens: Int,
+        sampling: Sampling = .greedy,
+        stop: Set<Int>? = nil,
+        resetCache: Bool = true,
+        onToken: ((Int) -> Bool)? = nil
+    ) throws -> Generation {
+        if input.spans.isEmpty && input.mropePositionIDs == nil && input.mropePositionDelta == (resetCache ? 0 : mropeDelta) {
+            return try generate(prompt: input.tokens, maxTokens: maxTokens, sampling: sampling,
+                                stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        let s = weights.shape
+        let W = s.width
+        let ngDim = s.ngramHeads * s.ngramDim
+        let tokens = input.tokens
+        guard !tokens.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let basePos = resetCache ? 0 : position
+        guard maxTokens >= 0, basePos + tokens.count + maxTokens <= maxContext else {
+            throw AntKernelsError.format("\(basePos + tokens.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
+        }
+        for tok in tokens where tok < 0 || tok >= s.vocab {
+            throw AntKernelsError.format("token \(tok) outside vocab 0..<\(s.vocab)")
+        }
+        if let mrope = input.mropePositionIDs {
+            guard mrope.count == 3 * tokens.count else {
+                throw AntKernelsError.format("mropePositionIDs count \(mrope.count) != 3 * \(tokens.count)")
+            }
+        }
+        let lookup = try antBuildMultimodalSpanLookup(input, width: W)
+        if resetCache { reset() }
+        mtpMultimodalStale = true
+        if hasMTPHead { al_hyb_mtp_set_enabled(handle, 0) }
+        lastSpeculationStats = nil
+        let stops = stop ?? [s.eos]
+        var picker = Picker(sampling)
+        var out: [Int] = [], stopped = false
+
+        var pos3Interleaved: [Int32]? = nil
+        if let mrope = input.mropePositionIDs {
+            var p3 = [Int32](repeating: 0, count: 3 * tokens.count)
+            let N = tokens.count
+            for t in 0..<N {
+                p3[t * 3 + 0] = mrope[t]
+                p3[t * 3 + 1] = mrope[N + t]
+                p3[t * 3 + 2] = mrope[2 * N + t]
+            }
+            pos3Interleaved = p3
+        }
+
+        var hBatch = [Float](repeating: 0, count: tokens.count * W)
+        var ngBatch = [Float](repeating: 0, count: max(1, tokens.count * ngDim))
+        hBatch.withUnsafeMutableBufferPointer { hp in
+            ngBatch.withUnsafeMutableBufferPointer { np in
+                for (t, tok) in tokens.enumerated() {
+                    let row = hp.baseAddress! + t * W
+                    fillTokenInputs(tok, hOut: row, ngOut: np.baseAddress! + (ngDim > 0 ? t * ngDim : 0))
+                    if let hit = lookup[t] {
+                        let sp = input.spans[hit.spanIndex]
+                        sp.embeddings.withUnsafeBufferPointer { ep in
+                            _ = memcpy(row, ep.baseAddress! + hit.rowInSpan * W, W * 4)
+                        }
+                    }
+                }
+            }
+        }
+
+        let t0 = ant_now()
+        if tokens.count > 1 {
+            let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                ngBatch.withUnsafeBufferPointer { np in
+                    if let p3 = pos3Interleaved {
+                        return p3.withUnsafeBufferPointer { pp in
+                            al_hyb_prefill_batch_mrope(handle, hp.baseAddress!, ngDim > 0 ? np.baseAddress! : nil,
+                                                       Int32(tokens.count - 1), pp.baseAddress!)
+                        }
+                    }
+                    return al_hyb_prefill_batch(handle, hp.baseAddress!, ngDim > 0 ? np.baseAddress! : nil, Int32(tokens.count - 1))
+                }
+            }
+            guard st == AG_OK else { throw AntKernelsError.format("Hybrid Vulkan multimodal prefill failed (\(st))") }
+        }
+        let lastH = (tokens.count - 1) * W
+        let lastNG = ngDim > 0 ? (tokens.count - 1) * ngDim : 0
+        let lastP3Off = (tokens.count - 1) * 3
+        var next = 0
+        if case .greedy = sampling {
+            if hostHead {
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    ngBatch.withUnsafeBufferPointer { np in
+                        cpuHelper.hiddenBuf.withUnsafeMutableBufferPointer { op in
+                            if let p3 = pos3Interleaved {
+                                return p3.withUnsafeBufferPointer { pp in
+                                    al_hyb_step_hidden_mrope(handle, hp.baseAddress! + lastH,
+                                                             ngDim > 0 ? np.baseAddress! + lastNG : nil,
+                                                             op.baseAddress!, pp.baseAddress! + lastP3Off)
+                                }
+                            }
+                            return al_hyb_step_hidden(handle, hp.baseAddress! + lastH,
+                                                      ngDim > 0 ? np.baseAddress! + lastNG : nil, op.baseAddress!)
+                        }
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Hybrid Vulkan multimodal step failed (\(st))") }
+                next = cpuHelper.computeHeadGreedy(hidden: cpuHelper.hiddenBuf)
+            } else {
+                var tok32: Int32 = 0
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    ngBatch.withUnsafeBufferPointer { np in
+                        if let p3 = pos3Interleaved {
+                            return p3.withUnsafeBufferPointer { pp in
+                                al_hyb_step_mrope(handle, hp.baseAddress! + lastH,
+                                                  ngDim > 0 ? np.baseAddress! + lastNG : nil,
+                                                  1, nil, &tok32, pp.baseAddress! + lastP3Off)
+                            }
+                        }
+                        return al_hyb_step(handle, hp.baseAddress! + lastH,
+                                           ngDim > 0 ? np.baseAddress! + lastNG : nil, 1, nil, &tok32)
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Hybrid Vulkan multimodal step failed (\(st))") }
+                next = Int(tok32)
+            }
+        } else {
+            var logits = [Float](repeating: 0, count: s.vocab)
+            if hostHead {
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    ngBatch.withUnsafeBufferPointer { np in
+                        cpuHelper.hiddenBuf.withUnsafeMutableBufferPointer { op in
+                            if let p3 = pos3Interleaved {
+                                return p3.withUnsafeBufferPointer { pp in
+                                    al_hyb_step_hidden_mrope(handle, hp.baseAddress! + lastH,
+                                                             ngDim > 0 ? np.baseAddress! + lastNG : nil,
+                                                             op.baseAddress!, pp.baseAddress! + lastP3Off)
+                                }
+                            }
+                            return al_hyb_step_hidden(handle, hp.baseAddress! + lastH,
+                                                      ngDim > 0 ? np.baseAddress! + lastNG : nil, op.baseAddress!)
+                        }
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Hybrid Vulkan multimodal step failed (\(st))") }
+                logits = cpuHelper.computeHead(hidden: cpuHelper.hiddenBuf)
+            } else {
+                let st: Int32 = hBatch.withUnsafeBufferPointer { hp in
+                    ngBatch.withUnsafeBufferPointer { np in
+                        logits.withUnsafeMutableBufferPointer { lp in
+                            if let p3 = pos3Interleaved {
+                                return p3.withUnsafeBufferPointer { pp in
+                                    al_hyb_step_mrope(handle, hp.baseAddress! + lastH,
+                                                      ngDim > 0 ? np.baseAddress! + lastNG : nil,
+                                                      1, lp.baseAddress!, nil, pp.baseAddress! + lastP3Off)
+                                }
+                            }
+                            return al_hyb_step(handle, hp.baseAddress! + lastH,
+                                               ngDim > 0 ? np.baseAddress! + lastNG : nil, 1, lp.baseAddress!, nil)
+                        }
+                    }
+                }
+                guard st == AG_OK else { throw AntKernelsError.format("Hybrid Vulkan multimodal step failed (\(st))") }
+            }
+            guard logits.withUnsafeBufferPointer({ pickable($0, step: 0, poison: nonFiniteStepForTesting) }) else {
+                throw NonFiniteLogits(step: 0)
+            }
+            next = logits.withUnsafeBufferPointer { picker.pick($0) }
+        }
+        mropeDelta = input.mropePositionDelta
+        al_hyb_set_mrope_delta(handle, Int32(input.mropePositionDelta))
+        let t1 = ant_now()
+        while out.count < maxTokens {
+            if stops.contains(next) { stopped = true; break }
+            out.append(next)
+            if let onToken, !onToken(next) { break }
+            if out.count == maxTokens { break }
+            if case .greedy = sampling {
+                next = try stepGreedy(tokenId: next, computeLogits: true)
+            } else {
+                let logits = try step(tokenId: next, computeLogits: true)
+                guard logits.withUnsafeBufferPointer({ pickable($0, step: out.count, poison: nonFiniteStepForTesting) }) else {
+                    throw NonFiniteLogits(step: out.count)
+                }
+                next = logits.withUnsafeBufferPointer { picker.pick($0) }
+            }
+        }
+        return Generation(tokens: out, stopped: stopped, promptTokens: tokens.count,
                           prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
     }
 }

@@ -68,6 +68,10 @@ int al_q35_position(const al_q35 *q);
 const char *al_q35_device_name(const al_q35 *q);
 int al_q35_step(al_q35 *q, const float *h_in, int compute_logits, float *out_logits, int *out_argmax);
 int al_q35_prefill_batch(al_q35 *q, const float *h_in, int count);
+void al_q35_set_mrope_delta(al_q35 *q, int32_t delta);
+int al_q35_step_mrope(al_q35 *q, const float *h_in, int compute_logits, float *out_logits, int *out_argmax,
+                      const int32_t *pos3);
+int al_q35_prefill_batch_mrope(al_q35 *q, const float *h_in, int count, const int32_t *pos3_interleaved);
 
 /* MTP speculation. The draft head is in step with the cache when it has a row for every position: prefill keeps it
  * there while enabled, and so does a round with its accept. A plain step leaves it one position behind, which the next

@@ -20,6 +20,7 @@ public final class HybridModel: @unchecked Sendable {
     private let maxContext: Int
     public private(set) var kvCapacity: Int
     public private(set) var position: Int = 0
+    private var mropeDelta: Int = 0
     private var prefixTracker = AntLLMPrefixEpochTracker()
 
     public struct PrefixSnapshot: Sendable {
@@ -33,6 +34,7 @@ public final class HybridModel: @unchecked Sendable {
         fileprivate let convState: [[Float]]
         fileprivate let deltaState: [[Float]]
         fileprivate let idxTailK: [[Float]]
+        fileprivate let mropeDelta: Int
     }
 
     private var mctx0: Int
@@ -182,6 +184,7 @@ public final class HybridModel: @unchecked Sendable {
             if !idxTailK[i].isEmpty { idxTailK[i].withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) } }
         }
         position = 0
+        mropeDelta = 0
         prefixTracker.recordReset()
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
@@ -212,7 +215,8 @@ public final class HybridModel: @unchecked Sendable {
             pleState: pleState,
             convState: convState,
             deltaState: deltaState,
-            idxTailK: idxTailK
+            idxTailK: idxTailK,
+            mropeDelta: mropeDelta
         )
     }
 
@@ -232,6 +236,7 @@ public final class HybridModel: @unchecked Sendable {
         convState = snapshot.convState
         deltaState = snapshot.deltaState
         idxTailK = snapshot.idxTailK
+        mropeDelta = snapshot.mropeDelta
         position = snapshot.position
         prefixTracker.recordRewind(to: snapshot.position)
     }
@@ -352,6 +357,16 @@ public final class HybridModel: @unchecked Sendable {
     }
 
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
+        let p = position + mropeDelta
+        return try stepInternal(tokenId: tokenId, embeddingOverride: nil, ropePos: (p, p, p), computeLogits: computeLogits)
+    }
+
+    package func stepInternal(
+        tokenId: Int,
+        embeddingOverride: UnsafePointer<Float>?,
+        ropePos: (t: Int, h: Int, w: Int),
+        computeLogits: Bool
+    ) throws -> [Float] {
         let s = weights.shape
         guard tokenId >= 0 && tokenId < s.vocab else {
             throw AntKernelsError.format("token \(tokenId) outside vocab 0..<\(s.vocab)")
@@ -366,8 +381,12 @@ public final class HybridModel: @unchecked Sendable {
         let D = s.headDim, gqa = s.heads / s.kvHeads
 
         var embRow = [Float](repeating: 0, count: W)
-        var embC = full.embed.cMat()
-        embRow.withUnsafeMutableBufferPointer { ant_llm_dequant_row(&embC, Int32(tokenId), $0.baseAddress!) }
+        if let embeddingOverride {
+            embRow.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: embeddingOverride, count: W) }
+        } else {
+            var embC = full.embed.cMat()
+            embRow.withUnsafeMutableBufferPointer { ant_llm_dequant_row(&embC, Int32(tokenId), $0.baseAddress!) }
+        }
         var h = [Float](repeating: 0, count: HW)
         for st in 0..<hc {
             for d in 0..<W { h[st * W + d] = embRow[d] }
@@ -544,7 +563,8 @@ public final class HybridModel: @unchecked Sendable {
                         qBuf.withUnsafeMutableBufferPointer { qp in
                             let dst = qp.baseAddress! + hh * D
                             ant_llm_rms_norm(qgp.baseAddress! + hh * 2 * D, ly.qNorm!, 0, full.eps, Int32(D), dst)
-                            ant_llm_rope_apply(dst, Int32(D), Int32(s.ropeDims), full.invFreq, Int32(pos))
+                            antApplyInterleavedMRoPE(dst, headDim: D, ropeDims: s.ropeDims, invFreq: full.invFreq,
+                                                     posT: ropePos.t, posH: ropePos.h, posW: ropePos.w)
                         }
                     }
                 }
@@ -553,7 +573,8 @@ public final class HybridModel: @unchecked Sendable {
                     kvBuf.withUnsafeBufferPointer { kvp in
                         kTmp.withUnsafeMutableBufferPointer { kt in
                             ant_llm_rms_norm(kvp.baseAddress! + kh * D, ly.kNorm!, 0, full.eps, Int32(D), kt.baseAddress!)
-                            ant_llm_rope_apply(kt.baseAddress!, Int32(D), Int32(s.ropeDims), full.invFreq, Int32(pos))
+                            antApplyInterleavedMRoPE(kt.baseAddress!, headDim: D, ropeDims: s.ropeDims, invFreq: full.invFreq,
+                                                     posT: ropePos.t, posH: ropePos.h, posW: ropePos.w)
                             kCacheQ[i].withUnsafeMutableBufferPointer { kqp in
                                 kCacheS[i].withUnsafeMutableBufferPointer { ksp in
                                     ant_llm_q8_quantize(kt.baseAddress!, Int32(D),
@@ -820,6 +841,69 @@ public final class HybridModel: @unchecked Sendable {
         var logits = [Float](repeating: 0, count: s.vocab)
         matvec(weights.head, mixBuf, into: &logits)
         return logits
+    }
+
+    public func generate(multimodal input: AntLLMMultimodalInput, maxTokens: Int, sampling: Sampling = .greedy,
+                         stop: Set<Int>? = nil, resetCache: Bool = true,
+                         onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        if input.spans.isEmpty && input.mropePositionIDs == nil && input.mropePositionDelta == (resetCache ? 0 : mropeDelta) {
+            return try generate(prompt: input.tokens, maxTokens: maxTokens, sampling: sampling,
+                                stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        guard !input.tokens.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let basePos = resetCache ? 0 : position
+        guard maxTokens >= 0, basePos + input.tokens.count + maxTokens <= maxContext else {
+            throw AntKernelsError.format("\(basePos + input.tokens.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
+        }
+        let W = weights.shape.width
+        let lookup = try antBuildMultimodalSpanLookup(input, width: W)
+        if resetCache { reset() }
+        let stops = stop ?? [weights.shape.eos]
+        var picker = Picker(sampling)
+        var out: [Int] = []
+        var stopped = false
+
+        let t0 = ant_now()
+        ensureKVCapacity(position + input.tokens.count)
+        let n = input.tokens.count
+        let mrope = input.mropePositionIDs
+        var logits: [Float] = []
+        try pool.withCaller {
+            for (idx, tok) in input.tokens.enumerated() {
+                let isLast = idx == n - 1
+                let rp: (Int, Int, Int)
+                if let mrope {
+                    rp = (Int(mrope[idx]), Int(mrope[n + idx]), Int(mrope[2 * n + idx]))
+                } else {
+                    let p = position + mropeDelta
+                    rp = (p, p, p)
+                }
+                if let hit = lookup[idx] {
+                    logits = try input.spans[hit.spanIndex].embeddings.withUnsafeBufferPointer { ep in
+                        try stepInternal(tokenId: tok, embeddingOverride: ep.baseAddress! + hit.rowInSpan * W,
+                                         ropePos: rp, computeLogits: isLast)
+                    }
+                } else {
+                    logits = try stepInternal(tokenId: tok, embeddingOverride: nil, ropePos: rp, computeLogits: isLast)
+                }
+            }
+        }
+        mropeDelta = input.mropePositionDelta
+        let t1 = ant_now()
+
+        try pool.withCaller {
+            while out.count < maxTokens {
+                guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
+                let next = logits.withUnsafeBufferPointer { picker.pick($0) }
+                if stops.contains(next) { stopped = true; break }
+                out.append(next)
+                if let cb = onToken, !cb(next) { break }
+                if out.count == maxTokens { break }
+                logits = try step(tokenId: next, computeLogits: true)
+            }
+        }
+        return Generation(tokens: out, stopped: stopped, promptTokens: input.tokens.count,
+                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
     }
 
     public func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy,

@@ -9,7 +9,7 @@ The `LLM` product runs on the same Desert Ant runtime as our specialized models.
 Add `desert-ant-core` with Swift Package Manager and depend on the `LLM` product:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 ```swift
@@ -21,7 +21,7 @@ On Apple platforms, `desert-ant-core` requires iOS 18+, macOS 15+, tvOS 18+, vis
 On Android, add `ai.desertant:llm` with the BOM, as for the specialized models ([requirements](../README.md#android)):
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:llm")
 ```
 
@@ -97,6 +97,29 @@ let session = try await LLMSession.open(
 }
 ```
 
+### Images
+
+Qwen3.5-4B, Qwen3.5-9B, Qwen4-35B-A3B, and Inkling-2-Mini ship with embedded Q8 vision encoders in both Silver and Standard editions (`LLMDescriptor.supportsVision == true`). Models with embedded vision weights (`llm.info.supportsVision == true` and `session.supportsVision == true`) accept images alongside text through `respond(to:images:options:)`, `stream(_:images:options:)`, or multipart `LLMMessage.user(_:images:)` messages across Metal, CUDA, Vulkan, and CPU. On Apple platforms, `LLMImage(encodedData:)` decodes PNG, JPEG, WebP, and HEIC bytes (capped at 2^25 pixels, upright per EXIF orientation, straight RGB); cross-platform callers can construct `LLMImage(width:height:rgb:)` or `LLMImage(width:height:rgba:)` directly:
+
+```swift
+import Foundation
+import LLM
+
+let llm = try await LLM.load(.qwen35_4B)
+if llm.info.supportsVision {
+    let image = try LLMImage(encodedData: Data(contentsOf: imageURL))
+    let session = try llm.session()
+    let answer = try await session.respond(
+        to: "What is shown in this image?",
+        images: [image],
+        options: LLMOptions(maxTokens: 256)
+    )
+    print(answer)
+}
+```
+
+The embedded vision weights load only on the first call that includes an image, so text-only sessions keep their text-only memory footprint. By default, images scale to about 1MP (and fit the session's remaining context budget across all images in the turn). Pass `LLMOptions(maxImagePixels:)` to raise or lower the per-image pixel ceiling. Follow-up text turns reuse the live KV cache without re-encoding earlier images.
+
 ### Thinking mode
 
 Models that support reasoning blocks (such as Qwen3.5, Qwen4, Gemma 4, Inkling-2-Mini, and DiffusionGemma) accept `LLMOptions(thinking:)`. Use `LLMThinkingParser.split(_:)` to separate reasoning blocks (`<think>...</think>`, `<|channel>thought...<channel|>`, and Inkling `<|content_thinking|>...<|end_message|>`) from the final answer:
@@ -151,7 +174,10 @@ let prompt = try template.renderChat(
 
 ### Context windows
 
-When you omit `context:` in `LLM.load(...)` or `LLMSession.open(...)`, `LLM.recommendedDefaultContext(for:maxPositions:capabilities:)` picks a default KV-cache window from the model family and device memory, clamped to the model's `info.maxPositions`:
+When you omit `context:` in `LLM.load(...)` or `LLMSession.open(...)`, the default KV-cache window depends on the backend and device memory:
+
+- **Mac Metal on 16GB+ desktop Macs (lazy-growing models):** `LLM.load` targets the model's full `info.maxPositions` (since lazy-growing caches start at 4K and allocate only what the conversation uses) and steps down in 4K increments to the largest context that fits inside available GPU memory with 512MiB of headroom. On Metal, `.hybrid` models such as Qwen4 keep a hot GPU pool and page older context to SSD up to `info.maxPositions` when the disk has room for the page file plus 10GB free. Check `llm.defaultContext` and `llm.defaultContextNote` for the resolved window and explanation.
+- **CPU, Vulkan, fixed-allocation models (DiffusionGemma), 8GB Macs, and mobile devices:** `LLM.recommendedDefaultContext(for:maxPositions:capabilities:)` picks a static default from the table below, clamped to `info.maxPositions`. Non-Metal sessions (including `llm.session(backend: .cpu)` or `.auto` CPU fallback on a Mac) stay capped at this table rather than inheriting a larger Metal ceiling:
 
 | Platform and memory | Sliding-window (`gemma4`, `diffusionGemma`, `museGlimmer`) | Hybrid (`qwen35`, `hybrid`, `inkling`) | Full attention (`dense`) |
 | --- | --- | --- | --- |
@@ -160,7 +186,27 @@ When you omit `context:` in `LLM.load(...)` or `LLMSession.open(...)`, `LLM.reco
 | Desktop, under 16GB | 16,384 (16K) | 16,384 (16K) | 8,192 (8K) |
 | Mobile (`iOS`, `tvOS`, `visionOS`) | 8,192 (8K) | 8,192 (8K) | 4,096 (4K) |
 
-Pass an explicit `context:` to `LLM.load(...)` or `llm.session(context:)` to override the default up to `info.maxPositions`.
+Pass an explicit `context:` to `LLM.load(...)` or `llm.session(context:)` to override the default up to `info.maxPositions`, or pass `contextPolicy:` to control fitting behavior:
+
+- `.auto` (default): targets `info.maxPositions` on 16GB+ Mac Metal (using SSD paging when supported and disk headroom permits), or the static device table elsewhere.
+- `.inMemoryMax`: uses the largest context that fits in memory without SSD paging on desktop Mac Metal and on CUDA or Vulkan for curated descriptors (staying wholly in GPU memory on shared-memory Vulkan when at least 4K fits whole, or staying at the static default with host expert spill when it does not); uses the static device table on mobile, CPU, and local `load(path:)` on non-Metal GPUs.
+- `.upTo(tokens)`: caps the window at `tokens` (clamped to `info.maxPositions`), sizing against GPU memory on desktop Mac Metal and on CUDA or Vulkan for curated descriptors (stepping down cleanly without throwing and without SSD paging); on mobile, CPU, and local `load(path:)` on non-Metal GPUs, clamps the static device default to `tokens`.
+- `.exact(tokens)`: requires an exact window of `tokens`, throwing `LLMError.incompatibleHardware` when an explicit GPU backend (`.metal`, `.cuda`, `.vulkan`, `.gpu`) cannot hold it, or falling back to the CPU under `backend: .auto`.
+
+### Persistent session cache
+
+On Hybrid Metal models (`session.supportsSessionCache == true`), you can checkpoint a long session's KV cache, sparse indexer, recurrent GDN state, MTP draft state, and chat history to disk and resume it without re-prefilling the conversation:
+
+```swift
+let store = LLMSessionCacheStore(rootDirectory: cacheRoot) // default 30GB LRU cap
+let saved = try store.save(session, sessionID: "chat-01")
+print("Saved \(saved.position) tokens (\(saved.totalBytes) bytes)")
+
+// Later, on a fresh session for the same model weights:
+let resumed = try store.load(into: newSession, sessionID: "chat-01")
+```
+
+You can also call `session.saveSessionCache(to:)`, `session.loadSessionCache(from:)`, and `LLMSession.inspectSessionCache(at:)` directly on a checkpoint directory. On builds whose kernels do not yet include paged-KV checkpoints, `supportsSessionCache` is `false` and the direct methods throw `LLMError.unsupportedBackend`.
 
 ### Multi-model workflows
 
@@ -211,7 +257,7 @@ when (val fit = LLM.checkCompatibility(context, LLMDescriptor.gemma4E4B)) {
 }
 ```
 
-A device with 8GB of memory runs Gemma 4 E2B and E4B, Qwen3.5-4B and Ministral 3 3B. Qwen3.5-9B needs 8GiB of memory, more than an 8GB device reports, so it runs on devices with 12GB. Qwen4-35B-A3B, Inkling-2-Mini and DiffusionGemma need more memory than an Android device has, so the check refuses them.
+A device with 8GB of memory runs Gemma 4 E2B and E4B, Qwen3.5-4B and Ministral 3 3B. Qwen3.5-9B needs 8GiB of memory, more than an 8GB device reports, so it runs on devices with 12GB. Qwen4-35B-A3B, Muse Glimmer 1.5, Inkling-2-Mini and DiffusionGemma need more memory than an Android device has, so the check refuses them.
 
 ## Model catalog
 
@@ -219,11 +265,11 @@ Desert Ant supports eight open-weight autoregressive models plus [DiffusionGemma
 
 | Model | Upstream | Architecture | Silver / Standard download | Silver / Standard min memory | Preset | Backends | License |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | 35B MoE (3B active), hybrid | 24.24GB / 27.40GB | 32GB / 32GB | `.qwen4_35B_A3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | 35B MoE (3B active), hybrid, vision | 24.72GB / 27.89GB | 32GB / 32GB | `.qwen4_35B_A3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Muse Glimmer 1.5 | `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | 30B dense, 3:1 sliding + global NoPE | 17.44GB / 15.68GB | 24GB / 24GB | `.museGlimmer15` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | MoE with short-conv layers | 12.37GB / 17.78GB | 16GB (24GB Mac for Metal) / 24GB | `.inkling2Mini` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA | 4.89GB / 5.19GB | 8GB / 12GB | `.qwen35_9B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Qwen3.5-4B | `Qwen/Qwen3.5-4B` | 4B hybrid DeltaNet + GQA | 2.30GB / 2.44GB | 4GB / 6GB | `.qwen35_4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | MoE with short-conv layers, vision | 12.72GB / 18.12GB | 16GB (24GB Mac for Metal) / 24GB | `.inkling2Mini` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA, vision | 5.38GB / 5.68GB | 8GB / 12GB | `.qwen35_9B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen3.5-4B | `Qwen/Qwen3.5-4B` | 4B hybrid DeltaNet + GQA, vision | 2.66GB / 2.81GB | 4GB / 6GB | `.qwen35_4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Gemma 4 E4B | `google/gemma-4-E4B-it` | 4B effective, PLE hybrid | 5.59GB / 5.75GB | 6GB / 8GB devices | `.gemma4E4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Gemma 4 E2B | `google/gemma-4-E2B-it` | 2B effective, PLE hybrid | 3.76GB / 3.90GB | 4GB / 6GB | `.gemma4E2B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Ministral 3 3B | `mistralai/Ministral-3-3B-Instruct-2512-BF16` | 3B dense GQA | 1.84GB / 2.06GB | 3GB / 4GB | `.ministral3_3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
@@ -244,74 +290,26 @@ Each model ships as two `.antk` files in the same Hub repo, with the same API:
 - **Desert Ant Silver (default):** 3-bit and mixed-precision profiles that fit tighter devices, such as 16GB Macs for DiffusionGemma, or native NVFP4 with a baked-in DFlash-2 draft head for Muse Glimmer 1.5. The plain presets (`.gemma4E2B`, `.qwen35_4B` and the rest) load this file.
 - **Standard (NL4 / MXFP4):** 4-bit nonlinear quantization, for machines with memory to spare. Load it with the `Standard` presets (`.gemma4E2BStandard`, `.qwen35_4BStandard` and the rest).
 
-### Changes from 7.0.0
-
-In 7.0.0, `.gemma4E2B`, `.gemma4E4B`, `.qwen35_4B`, `.qwen4_35B_A3B`, `.inkling2Mini`, `.ministral3_3B` and `.diffusionGemma26B` loaded the Standard file, and Qwen3.5-9B shipped only as `.qwen35_9BSilver`. From 7.0.1 every plain preset loads Silver, so the first load after an upgrade downloads the Silver file. The SDK finds a cached file by repo, revision, file name and SHA-256, so a cached Standard file never loads in place of Silver. `.qwen35_9BSilver` and `.diffusionGemma26BSilver` still name the Silver files.
-
-Preset ids follow the file: `.gemma4E2B` now has the id `gemma4-e2b-silver`, and `gemma4-e2b-nl4` belongs to `.gemma4E2BStandard`. Code that stores or compares `LLMDescriptor.id` should expect the new ids.
-
-To stay on Standard, switch to the `Standard` preset. A file whose bytes changed pins its newer revision (v0.2.1 in 7.0.1, or v0.2.2 in 7.0.2 for Qwen4-35B-A3B and Inkling-2-Mini), and loading it removes the older copy of the same file. A file whose bytes did not change keeps the revision it was first published under, so a cached copy loads without a download.
-
-The table shows what happens to the file each model cached under 7.0.0:
-
-| Model | File cached by 7.0.0 | Current revision |
-| --- | --- | --- |
-| Gemma 4 E2B | `ant/gemma4-e2b-nl4.antk` at v0.2.0 | Unused: `.gemma4E2BStandard` and `.gemma4E2B` load the v0.2.2 files |
-| Gemma 4 E4B | `ant/gemma4-e4b-nl4.antk` at v0.2.0 | Unused: `.gemma4E4BStandard` loads v0.2.1; `.gemma4E4B` loads Silver at v0.2.2 |
-| Qwen3.5-4B | `ant/qwen35-4b-nl4.antk` at v0.2.0 | Unused: `.qwen35_4BStandard` loads v0.2.1; `.qwen35_4B` loads Silver at v0.2.2 |
-| Qwen3.5-9B | `ant/qwen35-9b-silver.antk` at v0.1.0 | Unused: `.qwen35_9B` loads Silver at v0.2.2 |
-| Qwen4-35B-A3B | `ant/qwen4-m3.antk` at v0.1.2 | Unused: `.qwen4_35B_A3BStandard` loads v0.2.2; `.qwen4_35B_A3B` loads Silver at v0.2.3 |
-| Inkling-2-Mini | `ant/inkling2-mini-nv4-nl4.antk` at v0.2.0 | Unused: `.inkling2MiniStandard` loads v0.2.2; `.inkling2Mini` loads Silver at v0.2.3 |
-| Ministral 3 3B | `ant/ministral3-3b-nl4.antk` at v0.2.0 | Unused: `.ministral3_3BStandard` loads v0.2.1; `.ministral3_3B` loads Silver at v0.2.2 |
-| DiffusionGemma-26B-A4B-it | `ant/diffusiongemma-26b-a4b-nl4.antk` at v0.1.0 | Loaded by `.diffusionGemma26BStandard` |
-
-A Silver download leaves Standard files alone in case the app uses both, so a file no preset loads, or a Standard file an app that moved to Silver no longer loads, stays on disk. To free the space, remove every cached weight file that none of the app's presets pin. The loop works file by file because one revision folder can hold both editions, as Qwen3.5-4B's v0.2.0 folder does. An app that passes its own `cacheRoot` to `LLM.load` builds the store with `ModelStore(cacheRoot:)` and the same folder:
-
-```swift
-import Foundation
-import LLM
-import ModelStore
-
-let presets: [LLMDescriptor] = [.qwen35_4B] // every preset of this model the app loads
-let files = FileManager.default
-for folder in ModelStore().downloadedModels(repo: "desert-ant-labs/qwen35-4b") {
-    let revision = (folder as NSString).lastPathComponent
-    let keep = Set(presets.filter { $0.revision == revision }.compactMap(\.file))
-    let weights = (folder as NSString).appendingPathComponent("ant")
-    for name in (try? files.contentsOfDirectory(atPath: weights)) ?? [] where !keep.contains("ant/\(name)") {
-        try? files.removeItem(atPath: (weights as NSString).appendingPathComponent(name))
-    }
-    if keep.isEmpty { try? files.removeItem(atPath: folder) }
-}
-```
-
 ### Speculative decoding
 
 When an `.antk` file includes draft weights, `LLMSession` drafts several tokens ahead and has the model verify them in one pass:
 
-- **Native MTP (Multi-Token Prediction):** `Qwen3.5`, `Qwen4-35B-A3B` and `Inkling-2-Mini` on Metal and Vulkan, and `Qwen3.5` on AMD Zen 4 and Zen 5 CPUs (the AMD parts with AVX-512) for a greedy call that resets the cache and doesn't stream. Other CPUs decode `Qwen3.5` one token at a time, with `speculative` on or off: drafting measured slower than plain on an Apple M4 and an Intel Lunar Lake. On every CPU, a drafted reply has the tokens plain decoding gives. A CPU call that drafts keeps drafting to its end, with no backoff to plain decoding when drafts miss.
+- **Native MTP (Multi-Token Prediction):** `Qwen3.5`, `Qwen4-35B-A3B` and `Inkling-2-Mini` on Metal, CUDA, and Vulkan, and `Qwen3.5` on AMD Zen 4 and Zen 5 CPUs (the AMD parts with AVX-512) for a greedy call that resets the cache and doesn't stream. Other CPUs decode `Qwen3.5` one token at a time, with `speculative` on or off: drafting measured slower than plain on an Apple M4 and an Intel Lunar Lake. On every CPU, a drafted reply has the tokens plain decoding gives. A CPU call that drafts keeps drafting to its end, with no backoff to plain decoding when drafts miss.
 - **Assistant MTP:** `Gemma 4` (`E2B` and `E4B`) on Metal and Vulkan runs a baked-in assistant draft head verified in one batched forward pass.
 - **EAGLE-3:** `Ministral 3 3B` and `Gemma 4` on Metal, Vulkan and CUDA when an EAGLE-3 draft head is present. CUDA runs EAGLE-3 for Gemma 4, since it has no assistant support.
 - **DFlash-2:** `Muse Glimmer 1.5` Silver (`ant/muse-glimmer-1.5-silver.antk`) embeds Meta's DFlash-2 block-diffusion drafter on Metal, CUDA, Vulkan, and CPU.
 
-Pass `LLMOptions(speculative: false)` to decode one token at a time, for example to measure what the draft adds. `session.lastGenerationStats` says what speculation did in the last call: `usedSpeculation`, `speculativeMethod` (`.mtp`, `.eagle3`, `.assistant` or `.dflash`), `verifySteps` (verify rounds), `draftedTokens`, `acceptedDraftTokens`, and `draftAcceptance`, the share of drafted tokens the model kept. `usedSpeculation` is `true` or `false` when the backend reports it and `nil` when it can't say.
+Pass `LLMOptions(speculative: false)` to decode one token at a time, for example to measure what the draft adds. `session.lastGenerationStats` says what speculation did in the last call: `usedSpeculation`, `speculativeMethod` (`.mtp`, `.eagle3`, `.assistant` or `.dflash`), `verifySteps` (verify rounds), `draftedTokens`, `acceptedDraftTokens`, and `draftAcceptance`, the share of drafted tokens the model kept.
 
-Some rows depend on the Ant Kernels release: for Metal and Vulkan, the one the SDK is built against, pinned in `Package.swift`; for CUDA, the library the app loads.
-
-| Backend | Kernels | `speculative: false` | `usedSpeculation` |
+| Backend | Models that draft | `speculative: false` | `usedSpeculation` |
 | --- | --- | --- | --- |
-| Metal, Gemma 4 and Ministral | Any | Turns drafting off | Reported |
-| Metal, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.2 or later | Turns drafting off | Reported |
-| Metal, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.1 or earlier | Turns drafting off | `nil` |
-| CUDA | v0.1.2 or later | Turns drafting off | Reported |
-| CUDA | v0.1.1 or earlier | Ignored: the library drafts when the model has an EAGLE-3 head | `nil` |
-| Vulkan, Gemma 4, Ministral, Qwen3.5, Qwen4-35B-A3B and Inkling-2-Mini | v0.1.2 or later | Turns drafting off | Reported |
-| Vulkan, Gemma 4 and Ministral | v0.1.1 or earlier | Turns drafting off; drafting runs on greedy calls that reset the cache | Reported |
-| Vulkan, Inkling-2-Mini | v0.1.1 or earlier | Ignored: greedy calls draft with MTP | `nil` |
-| CPU, Qwen3.5 | Any | Turns drafting off | Reported |
-| Every other backend and model | Any | No draft runs | `false` |
+| Metal | Gemma 4, Ministral 3 3B, Qwen3.5, Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5 Silver | Turns drafting off | Reported |
+| CUDA | Gemma 4, Ministral 3 3B, Qwen3.5, Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5 Silver | Turns drafting off | Reported |
+| Vulkan | Gemma 4, Ministral 3 3B, Qwen3.5, Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5 Silver | Turns drafting off | Reported |
+| CPU | Qwen3.5 (AMD Zen 4 and Zen 5), Muse Glimmer 1.5 Silver | Turns drafting off | Reported |
+| Every other backend and model | None | No draft runs | `false` |
 
-`speculativeMethod` names the draft on every row that reports. The one exception is Gemma 4 on Metal with kernels that don't say whether its assistant or its EAGLE-3 draft ran: there the method is `nil` while the counts are real.
+`speculativeMethod` names the draft on every row that reports, except Gemma 4 on Metal where `speculativeMethod` is `nil` while the counts are real.
 
 ```swift
 let gen = try session.generate(prompt: ids, options: LLMOptions(maxTokens: 256))
@@ -380,7 +378,7 @@ The `LLM` product picks the fastest available backend automatically with no manu
 `LLM.load(...)`, `LLM.session(...)`, `LLMSession.open(...)`, and `checkCompatibility(on:preferredBackend:alreadyDownloaded:)` accept `LLMBackendPreference`:
 
 - `.auto` (default): Selects the fastest available GPU backend and falls back to CPU if GPU initialization fails. A Vulkan GPU that opens but stops responding on a session's first call (a lost device, or a submission still running after 10s) hands that session to the CPU, which runs the call again; `.auto` then skips that GPU for the rest of the process, and `checkCompatibility` reports the CPU for it. On a Vulkan GPU that shares system memory (an integrated GPU), `.auto` runs a model whose file is larger than half the system memory on the CPU from the start, except on Linux RADV GPUs for Qwen4, Inkling, and DiffusionGemma: those engines can keep routed expert layers and the output head in host memory (`LLMDescriptor.hostMemoryBytes` estimates the host share, and `LLMSession.placement` reports what Qwen4 and Inkling moved) and run on Vulkan when the file, KV caches, and 6GiB of system headroom fit system memory. Desktops within an eighth of a model's nominal memory minimum pass `checkCompatibility` so integrated GPU BIOS carve-outs do not reject a 16GB or 32GB machine.
-- On a Mac, a model has to fit the Metal working set (`recommendedMaxWorkingSetSize`) with its KV caches at the session's context and 512MiB of headroom, or Metal opens it and then runs out of GPU memory on a call. Every model but DiffusionGemma starts its caches at 4096 tokens and doubles them as a conversation grows, and each growth holds the old caches beside the new ones, so the check counts both. With no context set, `LLM.load` picks the largest power of two up to the default that fits, at least 4096 tokens, and `defaultContext` and `defaultContextNote` say what it picked and why. A context you set that doesn't fit is refused, and the error names the largest one that does. A model that doesn't fit at 4096 tokens runs on the CPU under `.auto`; `.metal` and `.gpu` refuse it, as does `checkCompatibility`. On a 16GB M1, DiffusionGemma Silver gets 16384 tokens, while Inkling-2-Mini Silver (12.37GB) exceeds the 12.71GB Metal working set and runs on the CPU under `.auto` (or on Metal on a 24GB+ Mac).
+- On a Mac, a model has to fit the Metal working set (`recommendedMaxWorkingSetSize`) with its KV caches at the session's context and 512MiB of headroom, or Metal opens it and then runs out of GPU memory on a call. Every model but DiffusionGemma starts its caches at 4096 tokens and grows them lazily as a conversation grows, counting the temporary peak of the old and new cache buffers during growth (or one layer at a time for families that grow buffer by buffer). With no context set, `LLM.load` targets the model's native maximum context for lazy-growing Metal models on Macs with at least 16GB of memory, stepping down to the largest 4096-token multiple that fits (at least 4096 tokens), and `defaultContext` and `defaultContextNote` say what it picked and why. A context you set that doesn't fit is refused, and the error names the largest one that does. A model that doesn't fit at 4096 tokens runs on the CPU under `.auto`; `.metal` and `.gpu` refuse it, as does `checkCompatibility`. On a 16GB M1, DiffusionGemma Silver gets 20480 tokens, while Inkling-2-Mini Silver (12.72GB) exceeds the 12.71GB Metal working set and runs on the CPU under `.auto` (or on Metal on a 24GB+ Mac).
 - `.gpu`: Requires Metal, CUDA, or Vulkan and throws `LLMError.incompatibleHardware` when the device's GPU memory or working set cannot hold the model at the requested context, or `LLMError.unsupportedBackend` when no supported GPU backend is available, instead of falling back to CPU.
 - `.metal`, `.cuda`, `.vulkan`, `.cpu`: Pins execution to that backend and throws `LLMError.incompatibleHardware` when the Metal working set or Linux RADV shared-memory budget cannot hold the model at the requested context, or `LLMError.unsupportedBackend` if the backend is unavailable or unsupported by the model.
 
@@ -435,10 +433,10 @@ For diffusion-specific C ABI usage (`akc_llm_generate_diffusion`), see [Diffusio
 
 ## Limits
 
-- Large MoE models (`Qwen4-35B-A3B`, `Inkling-2-Mini`, `DiffusionGemma-26B-A4B-it`) require desktop-class memory (16GB to 32GB+) and do not fit in iOS app memory limits.
+- Large desktop models (`Qwen4-35B-A3B`, `Muse Glimmer 1.5`, `Inkling-2-Mini`, `DiffusionGemma-26B-A4B-it`) require desktop-class memory (16GB to 32GB+) and do not fit in iOS app memory limits.
 - CUDA autoregressive generation samples with a top-k of at most 1024. A larger top-k switches to Vulkan or CPU.
 - The `LLM` product supports Swift, Kotlin on Android, and the CUDA C ABI. The JavaScript SDK covers Desert Ant's specialized models only.
-- On Android, the LLMs run on the CPU kernels of arm64 devices. The Kotlin SDK has no token-level generation and doesn't run DiffusionGemma.
+- On Android, the LLMs run on the CPU kernels of arm64 devices. The Kotlin SDK has no token-level generation or image input yet, and doesn't run DiffusionGemma.
 
 ## API key and server use
 

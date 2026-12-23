@@ -128,6 +128,13 @@ int al_hyb_step(al_hyb *g, const float *h_in, const float *ng_emb_in,
                 int compute_logits, float *out_logits, int *out_argmax);
 int al_hyb_step_hidden(al_hyb *g, const float *h_in, const float *ng_emb_in, float *out_hidden);
 int al_hyb_prefill_batch(al_hyb *g, const float *h_in, const float *ng_emb_in, int count);
+void al_hyb_set_mrope_delta(al_hyb *g, int32_t delta);
+int al_hyb_step_mrope(al_hyb *g, const float *h_in, const float *ng_emb_in,
+                      int compute_logits, float *out_logits, int *out_argmax, const int32_t *pos3);
+int al_hyb_step_hidden_mrope(al_hyb *g, const float *h_in, const float *ng_emb_in,
+                             float *out_hidden, const int32_t *pos3);
+int al_hyb_prefill_batch_mrope(al_hyb *g, const float *h_in, const float *ng_emb_in, int count,
+                               const int32_t *pos3_interleaved);
 
 /* Native MTP speculation. With the draft head on, every prefill also writes the head's rows, and the head is in step
  * with the cache while al_hyb_mtp_synced says so; a plain al_hyb_step leaves it behind.

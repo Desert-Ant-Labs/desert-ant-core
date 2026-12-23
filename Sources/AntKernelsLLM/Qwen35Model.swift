@@ -34,6 +34,7 @@ public final class Qwen35Model: @unchecked Sendable {
     private let maxContext: Int
     public private(set) var kvCapacity: Int
     public private(set) var position: Int = 0
+    private var mropeDelta: Int = 0
     private var prefixTracker = AntLLMPrefixEpochTracker()
 
     public struct PrefixSnapshot: Sendable {
@@ -43,6 +44,7 @@ public final class Qwen35Model: @unchecked Sendable {
         fileprivate let createdSeq: UInt64
         fileprivate let convState: [[Float]]
         fileprivate let deltaState: [[Float]]
+        fileprivate let mropeDelta: Int
     }
 
     // Double-buffered DeltaNet / Conv1D state for zero-cost ping-pong MTP rollback
@@ -193,6 +195,7 @@ public final class Qwen35Model: @unchecked Sendable {
             }
         }
         position = 0
+        mropeDelta = 0
         prefixTracker.recordReset()
         if kvCapacity > AntLLMKVDefaults.resetShrinkThreshold {
             let initCap = AntLLMKVDefaults.initialCapacity(for: maxContext)
@@ -216,7 +219,8 @@ public final class Qwen35Model: @unchecked Sendable {
             epoch: prefixTracker.epoch,
             createdSeq: prefixTracker.branchSeq,
             convState: convState[curBuf],
-            deltaState: deltaState[curBuf]
+            deltaState: deltaState[curBuf],
+            mropeDelta: mropeDelta
         )
     }
 
@@ -233,6 +237,7 @@ public final class Qwen35Model: @unchecked Sendable {
         curBuf = 0
         convState[0] = snapshot.convState
         deltaState[0] = snapshot.deltaState
+        mropeDelta = snapshot.mropeDelta
         position = snapshot.position
         prefixTracker.recordRewind(to: snapshot.position)
     }
@@ -303,6 +308,16 @@ public final class Qwen35Model: @unchecked Sendable {
     }
 
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
+        let p = position + mropeDelta
+        return try stepInternal(tokenId: tokenId, embeddingOverride: nil, ropePos: (p, p, p), computeLogits: computeLogits)
+    }
+
+    package func stepInternal(
+        tokenId: Int,
+        embeddingOverride: UnsafePointer<Float>?,
+        ropePos: (t: Int, h: Int, w: Int),
+        computeLogits: Bool
+    ) throws -> [Float] {
         let s = weights.shape
         guard tokenId >= 0 && tokenId < s.vocab else {
             throw AntKernelsError.format("token \(tokenId) outside vocab 0..<\(s.vocab)")
@@ -314,8 +329,12 @@ public final class Qwen35Model: @unchecked Sendable {
 
         let W = s.width, kd = s.linKHeads * s.linKDim, vd = s.linVHeads * s.linVDim, qkvr = 2 * kd + vd
         let D = s.headDim
-        var embedC = weights.embed.cMat()
-        hBuf.withUnsafeMutableBufferPointer { ant_llm_dequant_row(&embedC, Int32(tokenId), $0.baseAddress!) }
+        if let embeddingOverride {
+            hBuf.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: embeddingOverride, count: W) }
+        } else {
+            var embedC = weights.embed.cMat()
+            hBuf.withUnsafeMutableBufferPointer { ant_llm_dequant_row(&embedC, Int32(tokenId), $0.baseAddress!) }
+        }
 
         let pos = position
         let cb = curBuf
@@ -374,7 +393,8 @@ public final class Qwen35Model: @unchecked Sendable {
                         qBuf.withUnsafeMutableBufferPointer { qp in
                             ant_llm_rms_norm(qgp.baseAddress! + srcOff, ly.qNorm!, 0, weights.eps, Int32(D), qp.baseAddress! + dstOff)
                             if s.ropeDims > 0 {
-                                ant_llm_rope_apply(qp.baseAddress! + dstOff, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(pos))
+                                antApplyInterleavedMRoPE(qp.baseAddress! + dstOff, headDim: D, ropeDims: s.ropeDims, invFreq: weights.invFreq,
+                                                         posT: ropePos.t, posH: ropePos.h, posW: ropePos.w)
                             }
                         }
                     }
@@ -387,7 +407,8 @@ public final class Qwen35Model: @unchecked Sendable {
                         kCache[i].withUnsafeMutableBufferPointer { kp in
                             ant_llm_rms_norm(kvp.baseAddress! + kSrc, ly.kNorm!, 0, weights.eps, Int32(D), kp.baseAddress! + cacheOff)
                             if s.ropeDims > 0 {
-                                ant_llm_rope_apply(kp.baseAddress! + cacheOff, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(pos))
+                                antApplyInterleavedMRoPE(kp.baseAddress! + cacheOff, headDim: D, ropeDims: s.ropeDims, invFreq: weights.invFreq,
+                                                         posT: ropePos.t, posH: ropePos.h, posW: ropePos.w)
                             }
                         }
                         vCache[i].withUnsafeMutableBufferPointer { vp in
@@ -653,12 +674,13 @@ public final class Qwen35Model: @unchecked Sendable {
                                 vCache[i].withUnsafeMutableBufferPointer { vp in
                                     for t in 0..<T {
                                         let pos = pos0 + t
+                                        let ropePos = pos + mropeDelta
                                         let qgRow = qgp.baseAddress! + t * 2 * qDim
                                         let qDst = qop.baseAddress! + t * qDim
                                         for hi in 0..<s.heads {
                                             ant_llm_rms_norm(qgRow + hi * 2 * D, ly.qNorm!, 0, weights.eps, Int32(D), qDst + hi * D)
                                             if s.ropeDims > 0 {
-                                                ant_llm_rope_apply(qDst + hi * D, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(pos))
+                                                ant_llm_rope_apply(qDst + hi * D, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(ropePos))
                                             }
                                         }
                                         let kvRow = kvp.baseAddress! + t * 2 * s.kvHeads * D
@@ -666,7 +688,7 @@ public final class Qwen35Model: @unchecked Sendable {
                                             let cacheOff = (pos * s.kvHeads + kvh) * D
                                             ant_llm_rms_norm(kvRow + kvh * D, ly.kNorm!, 0, weights.eps, Int32(D), kp.baseAddress! + cacheOff)
                                             if s.ropeDims > 0 {
-                                                ant_llm_rope_apply(kp.baseAddress! + cacheOff, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(pos))
+                                                ant_llm_rope_apply(kp.baseAddress! + cacheOff, Int32(D), Int32(s.ropeDims), weights.invFreq, Int32(ropePos))
                                             }
                                             (vp.baseAddress! + cacheOff).update(from: kvRow + (s.kvHeads + kvh) * D, count: D)
                                         }
@@ -1291,6 +1313,69 @@ public final class Qwen35Model: @unchecked Sendable {
                                    totalRounds: totalRounds, totalDrafted: totalDrafted, totalAccepted: totalAccepted)
         stats.stopped = stopped
         return stats
+    }
+
+    public func generate(multimodal input: AntLLMMultimodalInput, maxTokens: Int, sampling: Sampling = .greedy,
+                         stop: Set<Int>? = nil, resetCache: Bool = true,
+                         onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        if input.spans.isEmpty && input.mropePositionIDs == nil && input.mropePositionDelta == (resetCache ? 0 : mropeDelta) {
+            return try generate(prompt: input.tokens, maxTokens: maxTokens, sampling: sampling,
+                                stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        guard !input.tokens.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let basePos = resetCache ? 0 : position
+        guard maxTokens >= 0, basePos + input.tokens.count + maxTokens <= maxContext else {
+            throw AntKernelsError.format("\(basePos + input.tokens.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
+        }
+        let W = weights.shape.width
+        let lookup = try antBuildMultimodalSpanLookup(input, width: W)
+        if resetCache { reset() }
+        let stops = stop ?? [weights.shape.eos]
+        var picker = Picker(sampling)
+        var out: [Int] = []
+        var stopped = false
+
+        let t0 = ant_now()
+        ensureKVCapacity(position + input.tokens.count)
+        let n = input.tokens.count
+        let mrope = input.mropePositionIDs
+        var logits: [Float] = []
+        try pool.withCaller {
+            for (idx, tok) in input.tokens.enumerated() {
+                let isLast = idx == n - 1
+                let rp: (Int, Int, Int)
+                if let mrope {
+                    rp = (Int(mrope[idx]), Int(mrope[n + idx]), Int(mrope[2 * n + idx]))
+                } else {
+                    let p = position + mropeDelta
+                    rp = (p, p, p)
+                }
+                if let hit = lookup[idx] {
+                    logits = try input.spans[hit.spanIndex].embeddings.withUnsafeBufferPointer { ep in
+                        try stepInternal(tokenId: tok, embeddingOverride: ep.baseAddress! + hit.rowInSpan * W,
+                                         ropePos: rp, computeLogits: isLast)
+                    }
+                } else {
+                    logits = try stepInternal(tokenId: tok, embeddingOverride: nil, ropePos: rp, computeLogits: isLast)
+                }
+            }
+        }
+        mropeDelta = input.mropePositionDelta
+        let t1 = ant_now()
+
+        try pool.withCaller {
+            while out.count < maxTokens {
+                guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
+                let next = logits.withUnsafeBufferPointer { picker.pick($0) }
+                if stops.contains(next) { stopped = true; break }
+                out.append(next)
+                if let cb = onToken, !cb(next) { break }
+                if out.count == maxTokens { break }
+                logits = try step(tokenId: next, computeLogits: true)
+            }
+        }
+        return Generation(tokens: out, stopped: stopped, promptTokens: input.tokens.count,
+                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
     }
 
     public func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy, stop: Set<Int>? = nil,

@@ -31,9 +31,18 @@ al_mat *al_upload_mat(al_ctx *c, int kind, int rows, int cols,
                       const void *scales, size_t scales_bytes,
                       const uint32_t *high, size_t high_bytes,
                       float outer_scale, int *code);
+/* Uploads a matrix repacked for batched llm_mm4 GEMM when Q8 (kind 1) or NL4 (kind 5) with rows % 4 == 0 and
+ * cols % 32 == 0; falls back to standard row-major upload for other kinds. */
+al_mat *al_upload_mat_mm4(al_ctx *c, int kind, int rows, int cols,
+                          const void *codes, size_t codes_bytes,
+                          const void *scales, size_t scales_bytes,
+                          const uint32_t *high, size_t high_bytes,
+                          float outer_scale, int *code);
 void al_free_mat(al_ctx *c, al_mat *m);
 
 int al_matvec_uploaded(al_ctx *c, const al_mat *m, const float *x, float *y, int accumulate);
+/* Batched Y[tokens, rows] = X[tokens, cols] @ W^T. Uses llm_mm4 when m was uploaded with al_upload_mat_mm4. */
+int al_matmul_uploaded(al_ctx *c, const al_mat *m, const float *x, int tokens, float *y, int accumulate);
 int al_matvec(al_ctx *c, int kind, int rows, int cols,
               const void *codes, size_t codes_bytes,
               const void *scales, size_t scales_bytes,

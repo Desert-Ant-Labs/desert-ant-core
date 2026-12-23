@@ -39,7 +39,6 @@ extension LLM {
 
     /// Alternate published and CLI-discovered filenames mapped to their curated descriptor.
     private static let alternateFilenames: [(fileName: String, descriptor: LLMDescriptor)] = [
-        ("qwen4-x.antk", .qwen4_35B_A3BStandard),
         ("qwen4-35b-a3b.antk", .qwen4_35B_A3BStandard),
         ("diffusion-gemma-26b-silver.antk", .diffusionGemma26BSilver),
         ("diffusion-gemma-26b-nl3.antk", .diffusionGemma26BSilver),
@@ -56,9 +55,13 @@ extension LLM {
         ("qwen3.5-4b.antk", .qwen35_4BStandard),
         ("qwen3.5-4b-nl4.antk", .qwen35_4BStandard),
         ("ministral3-3b-silver.antk", .ministral3_3BSilver),
+        ("ministral-3-3b-silver.antk", .ministral3_3BSilver),
         ("ministral-3-3b.antk", .ministral3_3BStandard),
         ("gemma-4-e2b-silver.antk", .gemma4E2BSilver),
         ("gemma-4-e2b.antk", .gemma4E2BStandard),
+        ("muse-glimmer-15-silver.antk", .museGlimmer15Silver),
+        ("muse-glimmer-1.5.antk", .museGlimmer15Standard),
+        ("muse-glimmer-15.antk", .museGlimmer15Standard),
     ]
 
     package static func descriptorFamilyID(_ descriptor: LLMDescriptor) -> UInt32 {

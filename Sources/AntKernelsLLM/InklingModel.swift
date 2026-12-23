@@ -373,6 +373,15 @@ public final class InklingModel: @unchecked Sendable {
     }
 
     public func step(tokenId: Int, computeLogits: Bool = true) throws -> [Float] {
+        try stepInternal(tokenId: tokenId, embeddingOverride: nil, computeLogits: computeLogits)
+    }
+
+    /// Runs one step, splicing a precomputed post-`embed_norm` multimodal embedding when `embeddingOverride` is non-nil.
+    package func stepInternal(
+        tokenId: Int,
+        embeddingOverride: UnsafePointer<Float>?,
+        computeLogits: Bool
+    ) throws -> [Float] {
         let s = weights.shape
         guard tokenId >= 0 && tokenId < s.vocabPad else {
             throw AntKernelsError.format("token \(tokenId) outside vocab 0..<\(s.vocabPad)")
@@ -390,9 +399,15 @@ public final class InklingModel: @unchecked Sendable {
         let maxBlocks = max(8, (s.layers + max(1, s.attnResBlock) - 1) / max(1, s.attnResBlock) + 4)
 
         var cur = [Float](repeating: 0, count: W)
-        cur.withUnsafeMutableBufferPointer { cp in
-            weights.fillEmbedding(tokenId, into: cp.baseAddress!)
-            ant_llm_rms_norm(cp.baseAddress!, weights.embedNorm, 0.0, weights.rmsEps, Int32(W), cp.baseAddress!)
+        if let embeddingOverride {
+            cur.withUnsafeMutableBufferPointer { cp in
+                cp.baseAddress!.update(from: embeddingOverride, count: W)
+            }
+        } else {
+            cur.withUnsafeMutableBufferPointer { cp in
+                weights.fillEmbedding(tokenId, into: cp.baseAddress!)
+                ant_llm_rms_norm(cp.baseAddress!, weights.embedNorm, 0.0, weights.rmsEps, Int32(W), cp.baseAddress!)
+            }
         }
 
         var inpSA = [Float](repeating: 0, count: W)
@@ -883,6 +898,58 @@ public final class InklingModel: @unchecked Sendable {
             }
         }
         return logits
+    }
+
+    public func generate(multimodal input: AntLLMMultimodalInput, maxTokens: Int, sampling: Sampling = .greedy,
+                         stop: Set<Int>? = nil, resetCache: Bool = true,
+                         onToken: ((Int) -> Bool)? = nil) throws -> Generation {
+        if input.spans.isEmpty {
+            return try generate(prompt: input.tokens, maxTokens: maxTokens, sampling: sampling,
+                                stop: stop, resetCache: resetCache, onToken: onToken)
+        }
+        guard !input.tokens.isEmpty else { throw AntKernelsError.format("an empty prompt") }
+        let basePos = resetCache ? 0 : position
+        guard maxTokens >= 0, basePos + input.tokens.count + maxTokens <= maxContext else {
+            throw AntKernelsError.format("\(basePos + input.tokens.count) prompt tokens + \(maxTokens) decode exceeds context \(maxContext)")
+        }
+        let W = weights.shape.width
+        let lookup = try antBuildMultimodalSpanLookup(input, width: W)
+        if resetCache { reset() }
+        ensureKVCapacity(position + input.tokens.count)
+        let stops = stop ?? [weights.shape.eos]
+        var picker = Picker(sampling)
+        var out: [Int] = []
+        var stopped = false
+
+        let t0 = ant_now()
+        var logits: [Float] = []
+        try pool.withCaller {
+            for (idx, tok) in input.tokens.enumerated() {
+                let isLast = idx == input.tokens.count - 1
+                if let hit = lookup[idx] {
+                    logits = try input.spans[hit.spanIndex].embeddings.withUnsafeBufferPointer { ep in
+                        try stepInternal(tokenId: tok, embeddingOverride: ep.baseAddress! + hit.rowInSpan * W, computeLogits: isLast)
+                    }
+                } else {
+                    logits = try stepInternal(tokenId: tok, embeddingOverride: nil, computeLogits: isLast)
+                }
+            }
+        }
+        let t1 = ant_now()
+
+        try pool.withCaller {
+            while out.count < maxTokens {
+                guard logits.allSatisfy({ $0.isFinite }) else { throw NonFiniteLogits(step: out.count) }
+                let next = logits.withUnsafeBufferPointer { picker.pick($0) }
+                if stops.contains(next) { stopped = true; break }
+                out.append(next)
+                if let cb = onToken, !cb(next) { break }
+                if out.count == maxTokens { break }
+                logits = try step(tokenId: next, computeLogits: true)
+            }
+        }
+        return Generation(tokens: out, stopped: stopped, promptTokens: input.tokens.count,
+                          prefillSeconds: t1 - t0, decodeSeconds: ant_now() - t1)
     }
 
     public func generate(prompt: [Int], maxTokens: Int, sampling: Sampling = .greedy,

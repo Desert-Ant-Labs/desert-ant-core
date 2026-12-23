@@ -35,6 +35,8 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
     public let estimatedDirtyMemoryBytes: UInt64
     public let minimumMemoryBytes: UInt64
     public let isDiffusion: Bool
+    /// Whether the pinned model file embeds a vision encoder for image inputs.
+    public let supportsVision: Bool
     /// The longest context the model file allows; 0 when unknown.
     public let maxPositions: Int
     /// K and V values the KV caches keep per context token, over every cache that grows with the context (the
@@ -51,7 +53,7 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
                 approximateBytes: UInt64 = 0, estimatedMemoryBytes: UInt64 = 0,
                 estimatedDirtyMemoryBytes: UInt64 = 0, minimumMemoryBytes: UInt64 = 0,
                 isDiffusion: Bool? = nil, maxPositions: Int = 0, kvValuesPerToken: UInt64 = 0,
-                cudaMemoryBytes: UInt64 = 0) {
+                cudaMemoryBytes: UInt64 = 0, supportsVision: Bool = false) {
         self.id = id
         self.displayName = displayName ?? id
         self.family = family
@@ -83,6 +85,7 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         #else
         self.isDiffusion = isDiffusion ?? false
         #endif
+        self.supportsVision = supportsVision
     }
 
     /// The download in decimal GB, as the model pages and Finder show it: 10.67GB.
@@ -155,16 +158,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-4B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-4b",
-        revision: "v0.2.1",
+        revision: "v0.2.3",
         file: "ant/qwen35-4b-nl4.antk",
-        sha256: "4bc92f1f78b456abd12b7245a626ff33b7152aac1c646e0c5a9d2a3972f436bf",
-        approximateBytes: 2_444_525_568,
+        sha256: "3616efe13f325b7ae02ef931900c723606826b0f6ced7ba16f460bdea49e8df9",
+        approximateBytes: 2_805_530_624,
         estimatedMemoryBytes: 2_900_000_000,
         estimatedDirtyMemoryBytes: 400 * 1_048_576,
         minimumMemoryBytes: 6 * 1_073_741_824,
         maxPositions: 262144,
         // 8 full-attention layers and the MTP layer, 4 KV heads of 256, K and V.
-        kvValuesPerToken: 18432
+        kvValuesPerToken: 18432,
+        supportsVision: true
     )
 
     public static let qwen35_9BSilver = LLMDescriptor(
@@ -175,16 +179,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-9B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-9b",
-        revision: "v0.2.2",
+        revision: "v0.2.3",
         file: "ant/qwen35-9b-silver.antk",
-        sha256: "aa3a0e1410efda7fbb618b90bbceac3ddea9bd19dd5dd60a546adc9b1d38065d",
-        approximateBytes: 4_885_676_032,
+        sha256: "685e071cf449facb70b206a4db4f1776ee20c2d3244a1f377f81d726cd7e8c06",
+        approximateBytes: 5_380_112_384,
         estimatedMemoryBytes: 5_500_000_000,
         estimatedDirtyMemoryBytes: 512 * 1_048_576,
         minimumMemoryBytes: 8 * 1_073_741_824,
         maxPositions: 262144,
         // 8 full-attention layers and the MTP layer, 4 KV heads of 256, K and V.
-        kvValuesPerToken: 18432
+        kvValuesPerToken: 18432,
+        supportsVision: true
     )
 
     public static let qwen35_9BStandard = LLMDescriptor(
@@ -195,16 +200,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-9B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-9b",
-        revision: "v0.2.1",
+        revision: "v0.2.3",
         file: "ant/qwen35-9b-nl4.antk",
-        sha256: "4abdb3faf22db93ac7d40a46d26a545200e9f69464928b7c01e7183b7ebcb8a5",
-        approximateBytes: 5_187_649_536,
+        sha256: "9aba819043cd6fbba20174c973a5913acaef4116427bfc3a2acd7f74100ed683",
+        approximateBytes: 5_682_102_272,
         estimatedMemoryBytes: 6_000_000_000,
         estimatedDirtyMemoryBytes: 512 * 1_048_576,
         minimumMemoryBytes: 12 * 1_073_741_824,
         maxPositions: 262144,
         // 8 full-attention layers and the MTP layer, 4 KV heads of 256, K and V.
-        kvValuesPerToken: 18432
+        kvValuesPerToken: 18432,
+        supportsVision: true
     )
 
     public static let qwen4_35B_A3BStandard = LLMDescriptor(
@@ -215,17 +221,18 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen4-35B-A3B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen4-35b-a3b",
-        revision: "v0.2.2",
+        revision: "v0.2.4",
         file: "ant/qwen4-m3.antk",
-        sha256: "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
-        approximateBytes: 27_401_076_736,
+        sha256: "6b24dcdbdaf5ba5fe42dfbb768e47a4456e9a0d260326b19c37ec96cca5f3054",
+        approximateBytes: 27_885_502_464,
         // The file and 0.76GB of CUDA buffers, measured at a 32768-token context.
         estimatedMemoryBytes: 28_159_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 32 * 1_073_741_824,
         maxPositions: 1048576,
         // 10 full-attention layers, 2 KV heads of 256, K and V (the MTP head uses a fixed 4096-slot ring).
-        kvValuesPerToken: 10240
+        kvValuesPerToken: 10240,
+        supportsVision: true
     )
 
     public static let inkling2MiniStandard = LLMDescriptor(
@@ -236,17 +243,18 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "thinkingmachines/Inkling-2-Mini",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/inkling-2-mini",
-        revision: "v0.2.2",
+        revision: "v0.2.4",
         file: "ant/inkling2-mini-nv4-nl4.antk",
-        sha256: "d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f",
-        approximateBytes: 17_776_427_008,
+        sha256: "6f868a50343d9dd132cb064dd3fe4d0e933551898e5a737bd81512344a5c8ed9",
+        approximateBytes: 18_120_245_248,
         // Includes the 40 fixed sliding-window rings; only the 8 full-attention visits and MTP grow with context.
         estimatedMemoryBytes: 19_200_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 24 * 1_073_741_824,
         maxPositions: 1048576,
         // 8 full-attention layer visits (4 layers, 2 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
-        kvValuesPerToken: 22528
+        kvValuesPerToken: 22528,
+        supportsVision: true
     )
 
     public static let museGlimmer15Standard = LLMDescriptor(
@@ -422,16 +430,17 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen3.5-4B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen35-4b",
-        revision: "v0.2.2",
+        revision: "v0.2.3",
         file: "ant/qwen35-4b-silver.antk",
-        sha256: "496a9e96ae188fe7a685705cf412ba3c8882544026493832ed76774fb4783112",
-        approximateBytes: 2_302_984_192,
+        sha256: "51f17be44e4caa90bac726d44f345cababb68e18c78d0253b954b2852c2aa571",
+        approximateBytes: 2_663_972_864,
         estimatedMemoryBytes: 2_750_000_000,
         estimatedDirtyMemoryBytes: 400 * 1_048_576,
         minimumMemoryBytes: 4 * 1_073_741_824,
         maxPositions: 262144,
         // 8 full-attention layers and the MTP layer, 4 KV heads of 256, K and V.
-        kvValuesPerToken: 18432
+        kvValuesPerToken: 18432,
+        supportsVision: true
     )
 
     public static let inkling2MiniSilver = LLMDescriptor(
@@ -442,17 +451,18 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "thinkingmachines/Inkling-2-Mini",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/inkling-2-mini",
-        revision: "v0.2.3",
+        revision: "v0.2.4",
         file: "ant/inkling-2-mini-silver.antk",
-        sha256: "99c2506ea8e389ca64d4c41ad6bbe629ba5dff963945c4d62c0d1a274f6597f1",
-        approximateBytes: 12_372_869_120,
+        sha256: "ee7b89473642cdaa2341e70913def8140df2053a84304654d2c2c7f46106c657",
+        approximateBytes: 12_716_687_360,
         // Includes the 40 fixed sliding-window rings; only the 8 full-attention visits and MTP grow with context.
         estimatedMemoryBytes: 13_900_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 16 * 1_073_741_824,
         maxPositions: 1048576,
         // 8 full-attention layer visits (4 layers, 2 of them run 3 times), 8 KV heads of 128, and the MTP head's 3 layers, K and V.
-        kvValuesPerToken: 22528
+        kvValuesPerToken: 22528,
+        supportsVision: true
     )
 
     public static let qwen4_35B_A3BSilver = LLMDescriptor(
@@ -463,17 +473,18 @@ public struct LLMDescriptor: Sendable, Equatable, Hashable, Identifiable {
         upstreamModel: "Qwen/Qwen4-35B-A3B",
         upstreamLicense: "Apache-2.0",
         repo: "desert-ant-labs/qwen4-35b-a3b",
-        revision: "v0.2.3",
+        revision: "v0.2.4",
         file: "ant/qwen4-35b-a3b-silver.antk",
-        sha256: "3cf56eeaf96cfc53ff36f4a0b2b5a45a2aeb14d918a85b10ceb172ca7f9d3d49",
-        approximateBytes: 24_239_964_160,
+        sha256: "923d3fd62e2c641a6269444acbae2a5637c0284eec6735983850dfef0a33ddcd",
+        approximateBytes: 24_724_373_504,
         // The file and 0.76GB of CUDA buffers, measured at a 32768-token context.
         estimatedMemoryBytes: 25_000_000_000,
         estimatedDirtyMemoryBytes: 1_536 * 1_048_576,
         minimumMemoryBytes: 32 * 1_073_741_824,
         maxPositions: 1048576,
         // 10 full-attention layers, 2 KV heads of 256, K and V (the MTP head uses a fixed 4096-slot ring).
-        kvValuesPerToken: 10240
+        kvValuesPerToken: 10240,
+        supportsVision: true
     )
 
     public static let museGlimmer15Silver = LLMDescriptor(
