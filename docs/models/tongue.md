@@ -25,7 +25,7 @@ On genuinely ambiguous input, Tongue says so rather than guessing: `"la casa"` c
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Tongue` product to your target.
@@ -33,7 +33,7 @@ Then add the `Tongue` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:tongue")
 ```
 
@@ -195,7 +195,7 @@ eld is an independent benchmark. The table shows accuracy over the languages Ton
 
 Tongue is designed to answer in under 1ms.
 
-Measured December 2026 on SDK 7.0.1. Tongue runs in the SDK's own code on the CPU, with no Ant Kernels file: median of 5 calls on iPhone, 3 benchmark rounds on Android, 15 calls on the board.
+Desert Ant SDK 7.0.3. Tongue runs in the SDK's own code on the CPU, with no Ant Kernels file: median of 5 calls on iPhone (carried forward unchanged from SDK 7.0.1), 3 benchmark rounds on Android, 15 calls on the Linux board.
 
 | Device | Input | Time |
 | --- | --- | ---: |
@@ -203,7 +203,7 @@ Measured December 2026 on SDK 7.0.1. Tongue runs in the SDK's own code on the CP
 | iPhone 17 Pro | A four-word sentence | 0.013ms |
 | Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A short text | 0.12ms |
 | Nothing Phone (3a), Snapdragon 7s Gen 3 | A short text | 0.14ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A four-word sentence | 0.55ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A four-word sentence | 0.47ms |
 
 <!-- model-footer:start -->
 ## License

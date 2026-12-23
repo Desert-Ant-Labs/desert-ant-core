@@ -22,7 +22,7 @@ Toxic flags hateful, abusive and threatening text on device, in 35 languages, so
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Toxic` product to your target.
@@ -30,7 +30,7 @@ Then add the `Toxic` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:toxic")
 ```
 
@@ -132,7 +132,7 @@ Each cell is the median macro F1 over the sets that label that category. Macro F
 | Toxic | 0.14B | **0.652** | **0.683** | 0.516 |
 | Detoxify multilingual | 0.28B | 0.513 | 0.449 | 0.537 |
 | Qwen3Guard 0.6B | 0.6B | 0.614 | 0.562 | **0.693** |
-| Llama Guard 3 1B | 1.5B | 0.621 | n/a | 0.648 |
+| Llama Guard 3 1B | 1.5B | 0.621 |  | 0.648 |
 | PolicyLM 1.7B | 1.7B | 0.650 | 0.655 | 0.535 |
 | *2B parameters and above* | | | | |
 | ShieldGemma 2B | 2.6B | 0.721 | 0.502 | 0.655 |
@@ -147,15 +147,15 @@ The eight sets are RTP-LX, TextDetox multilingual toxicity, Aya red-teaming, the
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A nine-word message | 3.02ms |
 | iPhone 17 Pro | A nine-word message | 2.52ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 6.08ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 7.68ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A nine-word message | 7.83ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 6.05ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 7.42ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A nine-word message | 7.51ms |
 
 ## Limitations
 

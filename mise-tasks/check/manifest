@@ -198,6 +198,7 @@ if (String(tongue.codes) !== String(derived))
 // External and curated LLMs: manifest.llms must agree field by field with Sources/LLM/LLMCatalog.swift.
 const LLM_FAMILIES = ["gemma4", "qwen35", "hybrid", "inkling", "dense", "gptoss", "diffusionGemma", "museGlimmer"];
 const LLM_ORIGINS = ["converted", "desertAnt"];
+const LLM_MODALITIES = ["text", "image", "audio"];
 const llms = manifest.llms ?? [];
 if (!Array.isArray(llms)) fail("manifest.json", "llms must be an array");
 const llmIds = llms.map((m) => m.id);
@@ -212,6 +213,7 @@ for (const m of catalogSrc.matchAll(/LLMDescriptor\(\s*\n([\s\S]*?)\n[ \t]*\)/g)
   const body = m[1];
   const str = (k) => body.match(new RegExp(`${k}:\\s*"([^"]*)"`))?.[1];
   const sym = (k) => body.match(new RegExp(`${k}:\\s*\\.([A-Za-z0-9_]+)`))?.[1];
+  const flag = (k) => body.match(new RegExp(`${k}:\\s*(true|false)`))?.[1] === "true";
   const id = str("id");
   if (!id) continue;
   catalogLLMs.set(id, {
@@ -224,6 +226,7 @@ for (const m of catalogSrc.matchAll(/LLMDescriptor\(\s*\n([\s\S]*?)\n[ \t]*\)/g)
     revision: str("revision"),
     file: str("file"),
     sha256: str("sha256"),
+    supportsVision: flag("supportsVision"),
   });
 }
 
@@ -238,6 +241,7 @@ const variantPins = llms.flatMap((m) =>
     revision: v.revision ?? m.weights?.revision,
     file: v.file,
     sha256: v.sha256,
+    supportsVision: Array.isArray(m.modalities) && m.modalities.includes("image"),
   }))
 );
 const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -252,6 +256,7 @@ for (const [id, d] of catalogLLMs) {
   eq(`llms/${pin.llm}/${id}`, pin.descriptorId, id, "variant descriptorId");
   eq(`llms/${pin.llm}/${id}`, pin.revision, d.revision, "variant revision");
   eq(`llms/${pin.llm}/${id}`, pin.sha256, d.sha256, "variant sha256");
+  eq(`llms/${pin.llm}/${id}`, pin.supportsVision, d.supportsVision, "variant supportsVision");
 }
 
 for (const m of llms) {
@@ -263,6 +268,17 @@ for (const m of llms) {
   if (!LIFECYCLE.includes(m.lifecycle)) fail(at, `lifecycle ${m.lifecycle}`);
   if (!VISIBILITY.includes(m.visibility)) fail(at, `visibility ${m.visibility}`);
   if (!Array.isArray(m.runtime) || !m.runtime.every((r) => RUNTIME.includes(r))) fail(at, `runtime ${m.runtime}`);
+  if (!Array.isArray(m.modalities) || !m.modalities.length || !m.modalities.every((mod) => LLM_MODALITIES.includes(mod))) {
+    fail(at, `modalities must be a non-empty subset of ${LLM_MODALITIES}`);
+  } else {
+    if (new Set(m.modalities).size !== m.modalities.length) fail(at, "duplicate modalities");
+    if (!m.modalities.includes("text")) fail(at, 'modalities must include "text"');
+    const wantsImagePipeline = m.modalities.includes("image");
+    if (wantsImagePipeline && m.hub?.pipelineTag !== "image-text-to-text")
+      fail(at, 'hub.pipelineTag must be "image-text-to-text" when modalities includes "image"');
+    if (!wantsImagePipeline && m.hub?.pipelineTag === "image-text-to-text")
+      fail(at, 'hub.pipelineTag is "image-text-to-text" but modalities does not include "image"');
+  }
   if (!SOURCE.includes(m.weights?.source)) fail(at, `weights.source ${m.weights?.source}`);
   if (m.weights?.repo && m.weights.url !== `https://huggingface.co/${m.weights.repo}`)
     fail(at, "weights.url does not match weights.repo");
@@ -338,6 +354,7 @@ for (const m of llms) {
     eq(at, m.weights.revision, cat.revision, "weights.revision");
     eq(at, m.weights.file, cat.file, "weights.file");
     eq(at, m.weights.sha256, cat.sha256, "weights.sha256");
+    eq(at, Array.isArray(m.modalities) && m.modalities.includes("image"), cat.supportsVision, "supportsVision");
   }
 }
 

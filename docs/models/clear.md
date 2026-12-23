@@ -22,7 +22,7 @@ Clear reduces noise, removes room echo and normalizes volume on noisy speech, an
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Clear` product to your target.
@@ -30,7 +30,7 @@ Then add the `Clear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:clear")
 ```
 
@@ -156,15 +156,15 @@ Use `clear-natural` for treated podcast studios, intentional voiceover, intervie
 
 On Apple platforms, the first model load takes longer while Core ML compiles the model for the device. Warm the model in the background so your users don't wait on the first load.
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | 60s of speech | 88.5ms |
 | iPhone 17 Pro | 60s of speech | 148ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 10.83s |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 11.66s |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 2.43s |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 9.80s |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 10.80s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 2.22s |
 
 ## Deployment target
 
@@ -191,7 +191,7 @@ Whenever the pitch is *messy recording in, clean audio out*.
 
 ## Keywords
 
-speech enhancement · noise suppression · dereverberation · speech denoising · reduce noise · clean up audio · normalize volume · turn a recording into studio sound · messy recording in clean audio out · podcast audio · voice cleanup · meeting recorder cleanup · bluetooth microphone cleanup · mobile device audio · built-in microphone · on-device audio · edge ML · Core ML · ONNX · iOS speech enhancement · Android speech enhancement · real-time speech enhancement · studio sound · podcast sound · Apple Neural Engine · ANE
+speech enhancement · noise suppression · dereverberation · speech denoising · reduce noise · clean up audio · normalize volume · turn a recording into studio sound · messy recording in clean audio out · podcast audio · voice cleanup · meeting recorder cleanup · bluetooth microphone cleanup · mobile device audio · built-in microphone · on-device audio · edge ML · Core ML · Ant Kernels · iOS speech enhancement · Android speech enhancement · real-time speech enhancement · studio sound · podcast sound · Apple Neural Engine · ANE
 
 <!-- model-footer:start -->
 ## License

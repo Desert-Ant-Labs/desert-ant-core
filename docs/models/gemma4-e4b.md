@@ -8,24 +8,39 @@ Converted .antk weights for Google DeepMind's Gemma 4 E4B-it, packaged for the D
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
+| **Inputs** | Text |
 | **Upstream** | [google/gemma-4-E4B-it](https://huggingface.co/google/gemma-4-E4B-it) (Apache-2.0) |
 | **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/gemma4-e4b/tree/v0.2.2) |
 | **Status** | Beta |
 <!-- model:end -->
 
-Run Gemma 4 E4B on device with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Gemma 4 E4B is an open-weight model from Google DeepMind, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+Run Gemma 4 E4B locally with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Gemma 4 E4B is an open-weight model from Google DeepMind, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
 
-With the Desert Ant SDK, Gemma 4 E4B generates 68.1 tokens/s on a Mac mini M4 and 483 tokens/s on an NVIDIA RTX 5090.
+With the Desert Ant SDK, Gemma 4 E4B generates 113 tokens/s on a Mac mini M6 and 539 tokens/s on an NVIDIA RTX 5090.
 
 Use Gemma 4 E4B for daily local chat, writing, and summarization on laptops, desktops, and phones with 8GB or more of memory.
 
 <!-- model-install:start -->
 ## Install
 
+**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://desertant.com/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```shell
+irm https://desertant.com/install.ps1 | iex
+```
+
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `LLM` product to your target.
@@ -33,22 +48,8 @@ Then add the `LLM` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:llm")
-```
-
-**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
-
-On macOS or Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
-```
-
-On Windows, from PowerShell:
-
-```shell
-irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 <!-- model-install:end -->
 
@@ -105,20 +106,25 @@ Silver pins v0.2.2; Standard pins v0.2.1.
 
 ## Speed
 
-![Gemma 4 E4B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/gemma4-e4b/speed-sdk-7.0.1.png)
+![Gemma 4 E4B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/gemma4-e4b/speed-sdk-7.0.3.png)
 
 | Device | Desert Ant | llama.cpp | MLX |
 | --- | ---: | ---: | ---: |
-| NVIDIA RTX 5090 (32GB) | 483 | 626 |  |
-| Mac mini M4 (24GB) | 68.1 | 56.5 | 34.5 |
+| NVIDIA RTX 5090 (32GB, CUDA) | 539 | 626 |  |
+| Mac Studio M3 Ultra (96GB) | 221 |  |  |
+| Mac mini M5 Pro (24GB) | 154 |  |  |
+| MacBook Pro M4 Max (36GB) | 138 |  |  |
+| Mac mini M6 (32GB) | 113 | 108 | 50.0 |
+| AMD Radeon 780M (30GB, Vulkan) | 63.7 | 61.7 |  |
+| Mac mini M1 (16GB) | 40.9 |  |  |
 
-Decode speed in tokens/s, Desert Ant SDK 7.0.1.
+Decode speed in tokens/s, Desert Ant SDK 7.0.3.
 
 ### How we measured
 
-Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 50-61 tokens each), greedy, with no stop token. Each figure is the median over 5 runs of the four prompts, except 9 for llama.cpp on the RTX 5090.
+Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 50-61 tokens each), greedy, with no stop token. Each figure is the mean of the four prompts' medians over 5 alternating runs (3 runs on Vulkan and for MLX on the Mac mini M6; 9 for llama.cpp on RTX 5090).
 
-Desert Ant ran with the SDK's default drafting. llama.cpp v1.2.0 ran Q4_K_M GGUF files with Google's MTP assistant draft model. MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file, without a draft model. Desert Ant ran Silver files, below 4 bits; llama.cpp and MLX ran 4-bit files, in the versions publicly available at the moment of testing.
+Desert Ant ran Silver (`v0.2.2`, sub-4-bit mixed NL3/NL4) with the SDK's default drafting. Without drafting, Desert Ant decoded at 360 tokens/s on RTX 5090 (against llama.cpp Q4_K_M plain 271 and UD-Q3_K_XL plain 282), 56.7 tokens/s on Mac mini M6 (against llama.cpp UD-Q3_K_XL plain 48.3 and MLX plain 50.0), and 27.7 tokens/s on AMD Radeon 780M (against llama.cpp plain 24.7). On RTX 5090 with drafting enabled, llama.cpp v1.2.0 using Google's MTP assistant draft model reached 626 tokens/s on Q4_K_M (and b13528 reached 624 tokens/s on UD-Q3_K_XL in 3,434MiB VRAM) against Desert Ant's 539 tokens/s (EAGLE-3). llama.cpp ran Q4_K_M GGUF files on CUDA (v1.2.0) and Vulkan (b13531), and UD-Q3_K_XL (4.59GB) with MTP drafting on Mac mini M6 (b13531). MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file, without a draft model.
 
 To measure Desert Ant on your own machine, run `da bench gemma-4-e4b --gen-tokens 256 --runs 5`. `da bench` generates 256 tokens greedy with the SDK's default drafting after one short prompt and reports the mean of the runs, so expect figures close to the table rather than equal to it.
 
@@ -126,13 +132,25 @@ To measure Desert Ant on your own machine, run `da bench gemma-4-e4b --gen-token
 
 | Engine | Active memory | Total memory, weights counted |
 | --- | ---: | ---: |
-| Desert Ant | 309MB | 5,326MB |
-| llama.cpp | 544MB | 5,290MB |
-| MLX | 5,158MB | 5,158MB |
+| Desert Ant (Silver, 5.59GB) | 278MB | 5,865MB |
+| llama.cpp (UD-Q3_K_XL, 4.59GB) | 383MB | 4,971MB |
+| MLX (4-bit, 5.15GB) | 5,362MB | 5,362MB |
 
-Peak memory while decoding on a Mac mini M4 (24GB), Desert Ant SDK 7.0.1.
+Peak memory while decoding on a Mac mini M6 (32GB), Desert Ant SDK 7.0.3 (3-run median). On NVIDIA RTX 5090 (CUDA), Desert Ant Silver peaked at 6,404MiB VRAM against llama.cpp v1.2.0 Q4_K_M at 3,814MiB VRAM.
 
-Active memory is the process's peak physical footprint, the memory macOS counts against the app. Desert Ant and llama.cpp map the weight file, so the weights don't count in it. MLX copies its weights into its own memory, so its active memory is its total. The total adds the pages of the weight file held in memory.
+Active memory is the process's peak physical footprint, the memory macOS counts against the app. Desert Ant maps the weight file, so the weights don't count in active memory. MLX copies its weights into its own memory, so its active memory is its total. The total column adds the pages of the weight file held in memory.
+
+## Quality
+
+| Edition / Engine | GSM8K (200 items) | MMLU-Pro (200 items) | BFCL v3 (3,641) | IFBench (300) | LiveCodeBench v6 (131) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upstream BF16 reference (full sets) | 85.9% | 70.7% | 77.9% | 39.3% | 51.1% |
+| Desert Ant Standard 4-bit (v0.2.1, 5.75GB) | 85.5% | 72.0% | 73.3% | 34.0% | 47.3% |
+| Desert Ant Silver (v0.2.2, 5.59GB) | 84.0% | 68.0% | 78.8% | 38.7% | 47.3% |
+| llama.cpp Q4_K_M (4.98GB) | 83.5% | 70.0% |  | 40.7% | 45.0% |
+| MLX 4-bit (5.15GB) | 84.5% | 66.5% |  |  |  |
+
+Greedy evaluation (`temperature=0`), Desert Ant SDK 7.0.3. BFCL v3, IFBench, and LiveCodeBench v6 ran on the full datasets; GSM8K (flexible final-number extraction; strict format is 72.5% Silver against 69.5% MLX) and MMLU-Pro ran on matched 200-item unbiased subsets (except the upstream BF16 row, which shows full-dataset reference scores). On the same 200-item unbiased subsets, llama.cpp b13528 UD-Q3_K_XL (4.59GB) scored 69.5% MMLU-Pro and 75.0% strict (85.0% flexible) GSM8K.
 
 ## Benchmark on your machine
 

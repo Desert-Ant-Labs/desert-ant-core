@@ -35,7 +35,7 @@ let clean = try await Redact().redaction(of: "Email Anna at anna@example.hu.")
 | --- | --- | --- | --- |
 | **Align** | Word-timestamp refinement for any transcript, on device. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/align.md) [Model](https://huggingface.co/desert-ant-labs/align) |
 | **Clear** | On-device speech enhancement: denoise, dereverb, and loudness-normalize. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/clear.md) [Model](https://huggingface.co/desert-ant-labs/clear) |
-| **Clips** | Short clips and highlights from talking video and audio: podcasts, interviews, meetings. On-device. | Apple · Linux · Windows | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/clips.md) [Model](https://huggingface.co/desert-ant-labs/clips) |
+| **Clips** | Short clips and highlights from talking video and audio: podcasts, interviews, meetings. On-device. | Apple · Android · Linux · Windows | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/clips.md) [Model](https://huggingface.co/desert-ant-labs/clips) |
 | **Ear** | On-device spoken language identification across 102 languages. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/ear.md) [Model](https://huggingface.co/desert-ant-labs/ear) |
 | **Emo** | Multilingual on-device emoji suggestion. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/emo.md) [Model](https://huggingface.co/desert-ant-labs/emo) |
 | **Eye** | On-device photo understanding: scenes, quality, faces, people, pets, crops and sharpness. | Apple · Android · Linux · Windows · Web · Node | [SDK](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/models/eye.md) [Model](https://huggingface.co/desert-ant-labs/eye) |
@@ -75,7 +75,7 @@ On Apple platforms, the Swift package requires iOS 18+, macOS 15+, tvOS 18+, vis
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add a product for each model you use, such as `Emo`. Your app includes only the models you add.
@@ -95,7 +95,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("ai.desertant:bom:7.0.3"))
+    implementation(platform("ai.desertant:bom:7.1.0"))
     implementation("ai.desertant:emo")
     implementation("ai.desertant:redact")
     implementation("ai.desertant:clear")
@@ -123,7 +123,7 @@ or native libraries if the versions in your build file already agree.
 
 Models run on the Ant Kernels (CPU, and GPU where a device class has passed its gate). On an emulator they run on the CPU.
 
-Two optional calls help with debugging, and nothing needs them to run a model. `DesertAnt.recentRuns()` lists the last 256 model calls in the process, in memory only, with the processors each one ran on. `DesertAnt.checkHealth(context)` returns a message for each setup problem it finds, or an empty list, and logs each one. It checks native library packaging, API key configuration, and the INTERNET permission.
+Two optional calls help with debugging, and nothing needs them to run a model. `DesertAnt.recentRuns()` lists the last 256 model calls in the process, in memory only, with the processors each one ran on. `DesertAnt.checkHealth(context)` returns a message for each setup problem it finds, or an empty list, and logs each one. It checks native library packaging, API key configuration, the INTERNET permission, and, on an x86_64 emulator, whether its virtual CPU has the AVX2 the models need.
 
 ### R8 and ProGuard
 
@@ -156,7 +156,7 @@ Voz runs only in the browser and has no `/native` subpath. To transcribe on a se
 Chat with open-weight LLMs, benchmark your hardware, transcribe a recording, cut clips, clean up audio, or redact text from the terminal. The [Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli) runs on macOS (Apple silicon), Linux, and Windows:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+curl -fsSL https://desertant.com/install.sh | sh
 ```
 
 You can also install the CLI with `brew install desert-ant-labs/tap/desertant` or with mise. Start with guided setup to see which models fit your machine, chat, benchmark, or copy SDK snippets:
@@ -200,7 +200,7 @@ For [offline use](docs/notes/offline.md), put the weights and supporting files i
 Our Hugging Face repos use [Xet](https://huggingface.co/docs/hub/en/xet/index) storage, which splits each file into deduplicated chunks that download in parallel instead of as one stream. On Apple platforms, the Swift package can download through Xet when you turn on a package trait:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3",
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0",
         traits: ["Xet"])
 ```
 

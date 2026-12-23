@@ -21,7 +21,7 @@ Title is fine-tuned on transcript clips, but it works on any prose. The register
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Title` product to your target.
@@ -29,7 +29,7 @@ Then add the `Title` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:title")
 ```
 <!-- model-install:end -->
@@ -91,7 +91,7 @@ card.description   // one or two sentences
 titles.dispose();
 ```
 
-Serve the page with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. With both headers, the kernels run on up to 16 threads on a desktop and 4 on a phone. Without them, Title runs on one thread. Browsers with relaxed SIMD, such as current Chrome and Safari, get the fast build. Other browsers fall back to plain SIMD, which writes the same cards 11x slower: a median 6.09s against 0.54s per card over 19 public passages on an M3 Ultra. For the same passage, Title in the browser writes the same tokens as the native CPU kernels, with the same 2,048-token context.
+Serve the page with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. With both headers, the kernels run on up to 16 threads on a desktop and 4 on a phone. Without them, Title runs on one thread. Browsers with relaxed SIMD, such as current Chrome and Safari, get the fast build. Other browsers fall back to plain SIMD, writing the same cards in a median 6.09s against 0.54s per card over 19 public passages on an M3 Ultra. For the same passage, Title in the browser writes the same tokens as the native CPU kernels, with the same 2,048-token context.
 
 ### With Clips
 
@@ -125,13 +125,17 @@ The model sometimes drifts off this format, so parse the reply tolerantly. When 
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Ant Kernels CPU on Android (median of 3 benchmark rounds) and Linux machines (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A passage of a talk transcript | 767ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A passage of a talk transcript | 1.20s |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 1,034-character transcript | 1.47s |
+| AMD Ryzen 9 9950X3D, Linux CPU | A 1,034-character transcript | 246ms |
+| AMD Ryzen 9 8945HS, Linux CPU | A 1,034-character transcript | 378ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A passage of a talk transcript | 659ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A passage of a talk transcript | 1.04s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 1,034-character transcript | 1.49s |
+| Raspberry Pi 5, 8GB, Linux | A 1,034-character transcript | 2.34s |
+| Raspberry Pi 4, Linux | A 1,034-character transcript | 7.58s |
 
 ## Limitations
 

@@ -19,7 +19,7 @@ Find the beats, bars, tempo, drum hits and sections of a song, on device. Use Gr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Groove` product to your target.
@@ -27,7 +27,7 @@ Then add the `Groove` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:groove")
 ```
 
@@ -161,15 +161,15 @@ Section starts against annotated section boundaries:
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A 30s drum loop | 18.7ms |
 | iPhone 17 Pro | A 30s drum loop | 19.9ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 60s of music | 529ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 60s of music | 575ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 30s drum loop | 388ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 60s of music | 518ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 60s of music | 572ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 30s drum loop | 387ms |
 
 ## Limitations
 

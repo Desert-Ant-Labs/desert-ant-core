@@ -2,7 +2,7 @@
 
 Install the Desert Ant SDK and run your first on-device model in minutes. You don't need an API key to build and test locally.
 
-Every model runs locally with no server call and no per-call cost. Desert Ant ships 18 specialized models for audio, text, and vision on Apple, Android, the browser, and Node, plus local [open-weight LLMs](llm.md) and [DiffusionGemma](diffusion.md) in Swift and C. This guide installs [Emo](models/emo.md), a small emoji suggestion model, to verify your setup end to end. To use another model, swap the package name and class from that model's docs page.
+Every model runs locally with no server call and no per-call cost. Desert Ant ships 18 specialized models for audio, text, and vision on Apple, Android, the browser, and Node, plus local [open-weight LLMs](llm.md) and [DiffusionGemma](diffusion.md) in Swift, Kotlin, and C. This guide installs [Emo](models/emo.md), a small emoji suggestion model, to verify your setup end to end. To use another model, swap the package name and class from that model's docs page.
 
 ## Install
 
@@ -13,7 +13,7 @@ Choose your platform. Every platform ships together from [desert-ant-core](https
 Requires iOS 18+, macOS 15+, tvOS 18+, visionOS 2+, and Swift 6.2+ (Xcode 26), or Linux and Windows (x64 or arm64, Swift 6.2+). In Xcode, open File > Add Package Dependencies, enter `https://github.com/Desert-Ant-Labs/desert-ant-core.git`, and add the `Emo` product to your target. In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 **Kotlin**
@@ -22,7 +22,7 @@ Requires Android API 24+ and Kotlin 2.3+. Packages publish to Maven Central unde
 
 ```kotlin
 dependencies {
-    implementation(platform("ai.desertant:bom:7.0.3"))
+    implementation(platform("ai.desertant:bom:7.1.0"))
     implementation("ai.desertant:emo")
 }
 ```
@@ -32,7 +32,7 @@ dependencies {
 Runs in the browser on Ant Kernels in WebAssembly with no extra runtime peer dependency:
 
 ```bash
-npm i @desert-ant-labs/emo@7.0.3
+npm i @desert-ant-labs/emo@7.1.0
 ```
 
 **Node**
@@ -40,7 +40,7 @@ npm i @desert-ant-labs/emo@7.0.3
 Includes prebuilt native binaries for `linux-x64`, `linux-arm64`, and `darwin-arm64`:
 
 ```bash
-npm i @desert-ant-labs/emo@7.0.3
+npm i @desert-ant-labs/emo@7.1.0
 ```
 
 ## Run your first model

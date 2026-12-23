@@ -20,7 +20,7 @@ Face finds the faces in a photo and gives each one a faceprint: 128 numbers that
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Face` product to your target.
@@ -28,7 +28,7 @@ Then add the `Face` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:face")
 ```
 
@@ -229,13 +229,15 @@ In the browser, a `modelBaseUrl` serves `ant/face_detect.antk` and `ant/face.ant
 
 ### Speed
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A 900x420 photo with two faces | 10.5ms |
 | iPhone 17 Pro | A 900x420 photo with two faces | 12.0ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo with two faces | 272ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 900x420 photo with two faces | 212ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A 900x420 photo with two faces | 254ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo with two faces | 308ms |
 
 On Apple platforms the first `Face` call after a download takes a few seconds longer, while Core ML compiles the models for the device.
 

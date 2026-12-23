@@ -22,7 +22,7 @@ Per-region detail (nipples, genitals, buttocks, nudity, sexual activity) is avai
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Moderator` product to your target.
@@ -30,7 +30,7 @@ Then add the `Moderator` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:moderator")
 ```
 
@@ -144,11 +144,11 @@ Held-out evaluation set (464 images, 75% SFW / 25% NSFW), scored on the single N
 | Specificity (SFW passed) | **95.1%** | **94.8%** | 87.1% |
 | False-block rate (SFW flagged) | **4.9%** | **5.2%** | 12.9% |
 
-Each Moderator file catches more NSFW images than NudeNet and flags about half as many SFW images or fewer. The Ant Kernels column holds on every CPU they run on: every x86-64 lane scores within 1.2e-7 of arm64 and flags the same images, as the [x86 gate](../notes/moderator-x86-gate.md) shows.
+Each Moderator file catches more NSFW images than NudeNet (84.3% against 82.6% recall) with a lower SFW false-block rate (4.9% Core ML and 5.2% Ant Kernels against NudeNet's 12.9%). The Ant Kernels column holds on every CPU they run on: every x86-64 lane scores within 1.2e-7 of arm64 and flags the same images, as the [x86 gate](../notes/moderator-x86-gate.md) shows.
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
@@ -156,7 +156,11 @@ Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPh
 | iPhone 17 Pro | A 512x291 photo | 11.5ms |
 | Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 3MP photo | 211ms |
 | Nothing Phone (3a), Snapdragon 7s Gen 3 | A 3MP photo | 244ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 512x291 photo | 248ms |
+| AMD Ryzen 9 9950X3D, Linux CPU | A 512x291 photo | 32.5ms |
+| AMD Ryzen 9 8945HS, Linux CPU | A 512x291 photo | 51.2ms |
+| Raspberry Pi 5, 8GB, Linux | A 512x291 photo | 226ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 512x291 photo | 252ms |
+| Raspberry Pi 4, Linux | A 512x291 photo | 874ms |
 
 ## Limitations
 

@@ -22,7 +22,7 @@ Type a word or a sentence and get the emoji that fits. Emo is tuned for to-dos, 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Emo` product to your target.
@@ -30,7 +30,7 @@ Then add the `Emo` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:emo")
 ```
 
@@ -116,15 +116,15 @@ English, Spanish, Portuguese, French, German, Italian, Dutch, Russian, Polish, T
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A three-word phrase | 0.71ms |
 | iPhone 17 Pro | A three-word phrase | 0.46ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 6.78ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 6.92ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A three-word phrase | 1.69ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 6.71ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 7.17ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A three-word phrase | 1.53ms |
 
 ## Limitations
 

@@ -21,7 +21,7 @@ Find every "uh", "um" and "hmm" in an audio file, down to 20ms. Uhm runs on devi
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Uhm` product to your target.
@@ -29,7 +29,7 @@ Then add the `Uhm` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:uhm")
 ```
 
@@ -157,15 +157,15 @@ A detected filler counts as correct when the filler starts within 0.2s of a labe
 
 In the browser, Uhm runs `ant/uhm.antk` on the Ant Kernels in WebAssembly (`@desert-ant-labs/ant-web`).
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | 60s of speech | 85.4ms |
 | iPhone 17 Pro | 60s of speech | 133ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 11.36s |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 16.15s |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 4.29s |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 11.13s |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 17.80s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 4.47s |
 
 ## Limitations
 

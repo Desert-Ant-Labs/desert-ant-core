@@ -24,7 +24,7 @@ Strip names, addresses, emails, phone numbers, cards, IBANs and national IDs out
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Redact` product to your target.
@@ -32,7 +32,7 @@ Then add the `Redact` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:redact")
 ```
 
@@ -187,15 +187,15 @@ Redact is most accurate on the largest EU languages. Maltese and Irish are the w
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A 104-character sentence | 3.34ms |
 | iPhone 17 Pro | A 104-character sentence | 2.25ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 4.82ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 6.35ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 104-character sentence | 5.34ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 4.58ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 6.30ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 104-character sentence | 3.90ms |
 
 <!-- model-footer:start -->
 ## License

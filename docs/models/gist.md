@@ -26,7 +26,7 @@ Pass Gist a title, a post or a longer description and get its topics back, from 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Gist` product to your target.
@@ -34,7 +34,7 @@ Then add the `Gist` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:gist")
 ```
 
@@ -163,7 +163,7 @@ We measured recall on a held-out set of 572 real posts, labeled by people across
 
 | Model | Type | Size | recall@1 | recall@3 |
 |---|---|---:|---:|---:|
-| Qwen2.5-7B (cloud) | LLM zero-shot | server | **79%** | n/a |
+| Qwen2.5-7B (cloud) | LLM zero-shot | server | **79%** |  |
 | multilingual-e5-small + head | transformer embed | 110MB | 74% | 92% |
 | bge-small-en + head | transformer embed | 130MB | 71% | 92% |
 | **Gist** | **on-device** | **74MB** | **71%** | **91%** |
@@ -175,15 +175,15 @@ Gist scores 91% recall@3, one point behind the best small models at 92%. Gist is
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A headline | 0.67ms |
 | iPhone 17 Pro | A headline | 0.79ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 12.7ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 18.8ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A headline | 6.02ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A sample text | 17.7ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A sample text | 19.0ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A headline | 9.04ms |
 
 <!-- model-footer:start -->
 ## License
