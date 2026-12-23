@@ -13,7 +13,7 @@ source "$MISE_PROJECT_ROOT/Tools/dal.sh"
 # release workflow builds the natives on their own runners and gathers them here.
 version=$(dal_version)
 
-# Auth: the release job's OIDC token (trusted publishing), else NPM_TOKEN through a throwaway userconfig, else `npm login`.
+# Auth: NPM_TOKEN through a throwaway userconfig when set (GitHub Packages prereleases), else the release job's OIDC token (trusted publishing) or local `npm login`.
 # Trusted publishing needs npm 11.5.1+ and Node 22 ships npm 10, so only the publish runs a pinned npm 11.
 # npm 11 won't tag a prerelease or a backport `latest` implicitly, so GitHub Packages prereleases pass --tag latest and an npm backport needs its own --tag.
 publish_npm=(npx --yes npm@11.15.0)

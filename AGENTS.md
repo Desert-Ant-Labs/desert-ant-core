@@ -153,7 +153,9 @@ fails `check:links`.
    it goes up with the model's weights at the release that publishes them.
 4. Run `mise run docs:render` and commit the generated changes with it.
 5. Add `packages/<model>-node` and `packages/<model>-kotlin` if the model ships
-   those SDKs, and set `sdks.*.status` to match. The check compares them.
+   those SDKs, and set `sdks.*.status` to match. The check compares them. For a
+   new npm package, publish the initial package once and then configure its
+   GitHub Actions trusted publisher with `npm trust github @desert-ant-labs/<model> --file release.yml --repository Desert-Ant-Labs/desert-ant-core --environment npm --allow-publish`, because `release.yml` publishes to npm through OIDC only.
 6. Aim to support every target architecture from the start: Apple Metal
    (macOS and iOS), NVIDIA CUDA (Linux and Windows), Vulkan SPIR-V (AMD, Intel,
    NVIDIA, and Android GPUs), and CPU (x86 AVX-512/AVX2 and ARM64 NEON), plus

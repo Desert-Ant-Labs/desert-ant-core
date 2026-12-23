@@ -21,7 +21,7 @@ name: Release
 #   SIGNING_IN_MEMORY_KEY / SIGNING_IN_MEMORY_KEY_PASSWORD   GPG signing key
 # npm trusts this repo, release.yml and the `npm` environment, so renaming release.yml or the environment breaks every package's trusted publisher.
 # Each trusted publisher must allow `npm publish` (`npm trust github --allow-publish`), because the default allows only `npm stage publish`.
-# NPM_TOKEN is the fallback, and npm falls back to it silently, so a green job doesn't prove an OIDC publish.
+# Public npm publishes rely on OIDC alone: passing `_authToken` in npm 11 takes precedence over OIDC instead of acting as a fallback, so a stale NPM_TOKEN blocks publishing.
 # The `maven-central` and `npm` environments hold no secrets. Environment secrets shadow repository and organization ones.
 
 on:
@@ -321,7 +321,7 @@ jobs:
       - name: Publish
         if: needs.gate.outputs.publish == 'true'
         env:
-          NPM_TOKEN: ${{ needs.gate.outputs.target == 'github' && github.token || secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ needs.gate.outputs.target == 'github' && github.token || '' }}
           DAL_PUBLISH_TARGET: ${{ needs.gate.outputs.target }}
         run: mise run publish:npm
 
