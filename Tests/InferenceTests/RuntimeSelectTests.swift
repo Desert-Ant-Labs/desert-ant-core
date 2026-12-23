@@ -148,22 +148,33 @@ import Testing
         let hung = DispatchSemaphore(value: 0), hangs = 64
         defer { for _ in 0..<(2 * hangs) { hung.signal() } }
         let s = RuntimeSelectionSetup(model: "voz", revision: "v1", sdk: "6.0.1", directory: nil, checkSeconds: 0.05, openSeconds: 0.05)
-        for i in 0..<(2 * hangs) {
-            let opens = i < hangs
-            let r = RuntimeSelect.run(s, policy: policy, device: gpu, faults: .init(),
-                                      open: { e -> String in
-                                          if opens, e.id != "ant-cpu" { _ = hung.wait(timeout: .now() + 60) }
-                                          return e.id
-                                      },
-                                      check: { e, _ in
-                                          if !opens, e.id != "ant-cpu" { _ = hung.wait(timeout: .now() + 60) }
-                                          return .passed
-                                      }, close: { _ in })
-            guard case .selected(let e, _, _) = r, e.id == "ant-cpu" else {
-                Issue.record("load \(i) didn't leave the hung entry for the CPU kernels: \(r)")
-                return
-            }
+        final class Failures: @unchecked Sendable { let lock = NSLock(); var all: [String] = [] }
+        let failures = Failures(), policy = policy, gpu = gpu
+        // Each load waits out a deadline, so they run side by side, on threads outside the pool under test.
+        let workers = 16, finished = DispatchSemaphore(value: 0)
+        for w in 0..<workers {
+            Thread {
+                for i in stride(from: w, to: 2 * hangs, by: workers) {
+                    let opens = i < hangs
+                    let r = RuntimeSelect.run(s, policy: policy, device: gpu, faults: .init(),
+                                              open: { e -> String in
+                                                  if opens, e.id != "ant-cpu" { _ = hung.wait(timeout: .now() + 60) }
+                                                  return e.id
+                                              },
+                                              check: { e, _ in
+                                                  if !opens, e.id != "ant-cpu" { _ = hung.wait(timeout: .now() + 60) }
+                                                  return .passed
+                                              }, close: { _ in })
+                    guard case .selected(let e, _, _) = r, e.id == "ant-cpu" else {
+                        failures.lock.withLock { failures.all.append("load \(i) didn't leave the hung entry for the CPU kernels: \(r)") }
+                        continue
+                    }
+                }
+                finished.signal()
+            }.start()
         }
+        for _ in 0..<workers { finished.wait() }
+        #expect(failures.all.isEmpty, "\(failures.all)")
         let work = 64, ran = DispatchSemaphore(value: 0)
         for _ in 0..<work { DispatchQueue.global(qos: .userInitiated).async { ran.signal() } }
         let all = (0..<work).allSatisfy { _ in ran.wait(timeout: .now() + 10) == .success }

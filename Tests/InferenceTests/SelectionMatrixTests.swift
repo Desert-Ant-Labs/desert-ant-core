@@ -89,7 +89,8 @@ import Testing
         }
         let release = DispatchSemaphore(value: 0)
         defer { for _ in 0..<k { release.signal() } }
-        let (s, calls) = launch(setup(), failing: failing, how: how, release: release)
+        // A hang waits out the deadline once per failing path, so it gets a shorter one.
+        let (s, calls) = launch(setup(checkSeconds: how == .hang ? 0.5 : 1), failing: failing, how: how, release: release)
         #expect(Self.chosen(s) == Self.order[k], "\(how) on the first \(k)")
         // Nothing past the chosen path is opened, and nothing is skipped before it but a kept mismatch.
         let opened = how == .keptMismatch ? Array(Self.order[k...k]) : Array(Self.order.prefix(k + 1))

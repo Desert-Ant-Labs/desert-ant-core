@@ -1522,11 +1522,12 @@ private func heldClient(
     }
 }
 
-private func realTransportClient(_ endpoint: String) -> (LicenseClient, SharedStorage, TestScheduler) {
+private func realTransportClient(_ endpoint: String, timeout: Double = licenseTimeoutSeconds) -> (LicenseClient, SharedStorage, TestScheduler) {
     let storage = SharedStorage()
     let scheduler = TestScheduler()
     let client = LicenseClient(
         storage: storage,
+        post: LicenseClient.transport(timeout: timeout),
         now: { serverNoon },
         schedule: { delay, work in scheduler.add(delay, work) },
         publicKeys: [:],
@@ -1628,13 +1629,13 @@ private let realTransportBound: Duration = .seconds(30)
         defer { close(fd) }
         let endpoint = "http://127.0.0.1:\(port)/api/v1"
         #endif
-        let (client, storage, scheduler) = realTransportClient(endpoint)
+        let (client, storage, scheduler) = realTransportClient(endpoint, timeout: 1)
 
         let elapsed = await ContinuousClock().measure {
             await client.modelLoaded(model: "emo", modelVersion: "v0.7.0")
         }
 
-        #expect(elapsed > .seconds(5), "the request failed before the server could stay silent")
+        #expect(elapsed > .milliseconds(900), "the request failed before the server could stay silent")
         #expect(elapsed < realTransportBound)
         #expect(scheduler.delays == [licenseNetworkRetryMs])
         #expect(Array(storage.values.keys) == ["ai.desertant.usage.deviceId"])

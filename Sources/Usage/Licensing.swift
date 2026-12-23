@@ -245,11 +245,13 @@ actor LicenseClient {
     // Kept in memory: a store that drops writes would otherwise make a new install id, and a new license, for each request.
     private lazy var installId = storage.persistentDeviceId()
 
+    static func transport(timeout: Double = licenseTimeoutSeconds) -> Post {
+        { url, body, headers in try await httpPOST(url, body: body, headers: headers, timeout: timeout) }
+    }
+
     init(
         storage: UsageStorage = defaultStorage(),
-        post: @escaping Post = { url, body, headers in
-            try await httpPOST(url, body: body, headers: headers, timeout: licenseTimeoutSeconds)
-        },
+        post: @escaping Post = LicenseClient.transport(),
         now: @escaping @Sendable () -> Int64 = systemNowMs,
         schedule: @escaping LicenseScheduler = scheduleLicenseRetry,
         canSchedule: @escaping @Sendable () -> Bool = canScheduleLicenseRetry,

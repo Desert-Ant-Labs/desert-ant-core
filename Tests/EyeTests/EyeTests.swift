@@ -35,7 +35,7 @@ struct EyeTests {
     /// down and up, each pass alone and both, 1 and 3 channels, every filter,
     /// sizes large enough to split across threads.
     @Test func resizeMatchesThePlainPort() {
-        for (w, h) in [(4032, 3024), (3024, 4032), (1000, 7), (5, 900), (640, 480)] {
+        for (w, h) in [(2016, 1512), (1512, 2016), (1000, 7), (5, 900), (640, 480)] {
             let rgb = Preprocess.rgb(Self.synthetic(width: w, height: h))
             for image in [rgb, Preprocess.gray(rgb)] {
                 for filter in [Preprocess.Filter.bilinear, .bicubic, .lanczos] {

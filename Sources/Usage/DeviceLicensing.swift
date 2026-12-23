@@ -197,9 +197,7 @@ actor DeviceLicenseClient {
         holds: DeviceLicenseHolds = DeviceLicenseHolds(),
         queueLimit: Int = deviceLicenseQueueLimit,
         batchItems: Int = deviceLicenseBatchItems,
-        post: @escaping LicenseClient.Post = { url, body, headers in
-            try await httpPOST(url, body: body, headers: headers, timeout: licenseTimeoutSeconds)
-        },
+        post: @escaping LicenseClient.Post = LicenseClient.transport(),
         now: @escaping @Sendable () -> Int64 = systemNowMs,
         schedule: @escaping LicenseScheduler = scheduleLicenseRetry,
         canSchedule: @escaping @Sendable () -> Bool = canScheduleLicenseRetry,
