@@ -40,7 +40,7 @@ irm https://desertant.com/install.ps1 | iex
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 Then add the `LLM` product to your target.
@@ -83,16 +83,16 @@ This repository provides two `.antk` editions plus the upstream tokenizer. `LLM.
 
 ## Speed
 
-![Muse Glimmer 1.5 decode speed in tokens/s on each device, with Desert Ant and Meta muse-inference](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/muse-glimmer-1.5/speed-sdk-7.0.3.png)
+![Muse Glimmer 1.5 decode speed in tokens/s on each device, with Desert Ant and Meta muse-inference](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/muse-glimmer-1.5/speed-sdk-7.1.0.png)
 
-Head-to-head coding prompts (`code_long` and `quicksort`, `reasoning_effort=low`, 256 tokens, B=1 greedy):
+Head-to-head coding prompts (`code_long` and `quicksort`, default reasoning, first 128 tokens, B=1 greedy):
 
 | Device | Task | Desert Ant DFlash-2 | Meta `muse-inference` DFlash-2 | Desert Ant Plain |
 | --- | --- | ---: | ---: | ---: |
 | NVIDIA RTX 5090 (32GB, CUDA) | `code_long` | 598.0 | 580.9 | 94.4 |
 | NVIDIA RTX 5090 (32GB, CUDA) | `quicksort` | 266.8 | 250.4 | 95.3 |
-| Mac Studio M3 Ultra (96GB) | `code_long` | 126.7 | 92.1 | 39.7 |
-| Mac Studio M3 Ultra (96GB) | `quicksort` | 61.9 | 52.5 | 40.1 |
+| Mac Studio M3 Ultra (96GB) | `code_long` | 126.7 | 97.7 | 39.7 |
+| Mac Studio M3 Ultra (96GB) | `quicksort` | 61.9 | 57.7 | 40.1 |
 | MacBook Pro M4 Max (36GB) | `code_long` | 86.1 | 77.5 | 22.5 |
 | MacBook Pro M4 Max (36GB) | `quicksort` | 45.7 | 46.4 | 23.1 |
 | Mac mini M6 (32GB) | `code_long` | 65.0 | 41.7 | 9.7 |
@@ -108,11 +108,11 @@ Four canonical prompts (code, math, JSON and prose, 256 tokens, B=1 greedy):
 | MacBook Pro M4 Max (36GB) | 41.2 |  |  | 16.8 |
 | Mac mini M6 (32GB) | 39.3 | 26.0 | 8.8 | 9.8 |
 
-Decode speed in tokens/s, Desert Ant SDK 7.0.3 (`B=1` greedy, `ant/muse-glimmer-1.5-silver.antk`).
+Decode speed in tokens/s, Desert Ant SDK 7.1.0 (`B=1` greedy, `ant/muse-glimmer-1.5-silver.antk`).
 
 ### How we measured
 
-In the head-to-head coding table and chart, each engine generated up to 256 tokens greedy (`B=1`, `reasoning_effort=low`) on `code_long` and `quicksort` using the same upstream NVFP4 base weights and DFlash-2 draft head (`muse-inference 0.1.0rc6` against Desert Ant SDK 7.0.3). On the MacBook Pro M4 Max `quicksort` row, Desert Ant measured slower than `muse-inference` (45.7 against 46.4 tokens/s).
+In the head-to-head coding table and chart, each engine generated 128 tokens greedy (`B=1`, default reasoning effort) on `code_long` and `quicksort` using the same upstream NVFP4 base weights and DFlash-2 draft head (`muse-inference 0.1.0rc6` against Desert Ant SDK 7.1.0; weights and decode kernels carried over unchanged from SDK 7.0.3, where these rows were originally measured). On the MacBook Pro M4 Max `quicksort` row, Desert Ant measured slower than `muse-inference` (45.7 against 46.4 tokens/s).
 
 In the four-prompt canonical table (code, math, JSON and prose, context 4096, 256 new tokens, 5 alternating runs per prompt), Desert Ant ran `ant/muse-glimmer-1.5-silver.antk` (17.44GB, native NVFP4 weights with baked-in DFlash-2 draft head) both with DFlash-2 enabled and with drafting turned off (`Desert Ant Plain`). On Mac mini M6 (32GB), Meta `muse-inference 0.1.0rc6` ran its official `metal-int4-text/model.pte` (16.24GB) with DFlash-2 enabled (9.2 tokens/s plain, 26.0 tokens/s DFlash-2), and `llama.cpp b13531` ran `UD-Q4_K_XL` (15.69GB) in plain decode only (8.8 tokens/s, no DFlash-2 drafter in `llama.cpp`). On the 24GB Apple M5 Pro, the 17.44GB Silver file ran with zero swaps. On the 36GB MacBook Pro M4 Max, sustained GPU load over the 38-minute run raised thermal pressure from 0 to 2 (the cold `code` prompt decoded at 59.2 tokens/s). On Metal in SDK 7.0.3, DFlash-2 runs on greedy decoding; sampled decoding falls back to plain decode. On RTX 5090 CUDA, `llama.cpp b13528` `UD-Q4_K_XL` decoded at 87.7 tokens/s plain and 348.9 tokens/s with DFlash-2 across the four canonical prompts (260.6 tokens/s across `quicksort` and `code_long`, 17,610MiB peak VRAM). On NVIDIA RTX 5090 with Vulkan, Desert Ant Silver decoded at 56.6 tokens/s across the four canonical prompts (35.2 tokens/s plain, 17,231MiB peak VRAM) and 37.5 tokens/s across `quicksort` and `code_long` (29.3 tokens/s plain, 42.9 tokens/s on `code_long`).
 

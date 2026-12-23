@@ -22,7 +22,7 @@ Clear reduces noise, removes room echo and normalizes volume on noisy speech, an
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.1")
 ```
 
 Then add the `Clear` product to your target.
@@ -30,7 +30,7 @@ Then add the `Clear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.1.0"))
+implementation(platform("ai.desertant:bom:7.1.1"))
 implementation("ai.desertant:clear")
 ```
 
@@ -126,11 +126,11 @@ Clear delivers a rich, present, close-miked podcast sound.
 - Clear introduces no harsh peaks when it cleans up S, T and F consonants.
 - Clear adds no pumping or musical-noise artifacts. Breaths, plosives and vocal texture stay intact.
 
-## Variants
+## Two models
 
-Clear is available in two variants. The variants are the same size and run at the same speed, so pick one by the sound you want. Both variants have files for every runtime. Only the Swift SDK can select a variant: `Clear(variant: .clearNatural)`.
+Clear is two models, each with its own sound profile: `clear-studio` and `clear-natural`. Both are the same size and run at the same speed, so pick one by the sound you want. The SDK downloads only the model you pick. Both models have files for every runtime. Only the Swift SDK can choose between them: `Clear(variant: .clearNatural)`.
 
-On Apple platforms, the Swift SDK builds the Core ML program from `ant/clear-studio.antk` or `ant/clear-natural.antk` for the chosen variant.
+On Apple platforms, the Swift SDK builds the Core ML program from `ant/clear-studio.antk` or `ant/clear-natural.antk` for the model you chose.
 
 ### clear-studio
 
@@ -191,7 +191,7 @@ Whenever the pitch is *messy recording in, clean audio out*.
 
 ## Keywords
 
-speech enhancement · noise suppression · dereverberation · speech denoising · reduce noise · clean up audio · normalize volume · turn a recording into studio sound · messy recording in clean audio out · podcast audio · voice cleanup · meeting recorder cleanup · bluetooth microphone cleanup · mobile device audio · built-in microphone · on-device audio · edge ML · Core ML · Ant Kernels · iOS speech enhancement · Android speech enhancement · real-time speech enhancement · studio sound · podcast sound · Apple Neural Engine · ANE
+speech enhancement · noise suppression · dereverberation · speech denoising · reduce noise · clean up audio · normalize volume · turn a recording into studio sound · messy recording in clean audio out · podcast audio · voice cleanup · meeting recorder cleanup · bluetooth microphone cleanup · mobile device audio · built-in microphone · on-device audio · edge ML · Core ML · Ant Kernels · iOS speech enhancement · Android speech enhancement · real-time speech enhancement · studio sound · podcast sound · voiceover · interview audio · room tone · Apple Neural Engine · ANE
 
 <!-- model-footer:start -->
 ## License
