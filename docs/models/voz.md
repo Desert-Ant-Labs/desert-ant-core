@@ -20,7 +20,7 @@ Voz transcribes speech on device, in 25 languages, with word-level timestamps. I
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Voz` product to your target.
@@ -28,7 +28,7 @@ Then add the `Voz` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:voz")
 ```
 
@@ -163,16 +163,20 @@ You can pass audio at any sample rate, mono or stereo. The SDK handles the conve
 
 On Apple platforms, Voz leaves your app the GPU: the encoder runs on the Neural Engine and the decoder on the CPU. On Android, Linux and Windows, Voz runs on the CPU, or on a GPU that passed the accuracy bar.
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone, encoder on the Neural Engine (median of 9 runs over 3 launches); CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the boards (median of 15 runs in 3 processes).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone, encoder on the Neural Engine (median of 9 runs over 3 launches, carried forward unchanged from SDK 7.0.1); Ant Kernels on Android (median of 3 benchmark rounds), Linux CPUs, boards, and Vulkan GPU (median of 15 runs in 3 processes).
 
 | Device | Audio | Time | Realtime factor |
 | --- | --- | ---: | ---: |
-| iPhone 18 Pro | 10 minutes | 0.83s | **727x** |
-| iPhone 17 Pro | 10 minutes | 1.35s | **445x** |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes | 6.97s | **43.1x** |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes | 8.12s | **37.0x** |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 5 minutes | 10.7s | **28.0x** |
-| Raspberry Pi 5, 8GB | 5 minutes | 13.6s | **22.0x** |
+| NVIDIA RTX 5090 (Vulkan, Linux) | 5 minutes | 0.33s | **914x** |
+| iPhone 18 Pro (Neural Engine) | 10 minutes | 0.83s | **727x** |
+| iPhone 17 Pro (Neural Engine) | 10 minutes | 1.35s | **445x** |
+| AMD Ryzen 9 9950X3D (Linux CPU) | 5 minutes | 0.70s | **427x** |
+| AMD Ryzen 9 8945HS (Linux CPU) | 5 minutes | 1.60s | **188x** |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes | 6.96s | **43.1x** |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes | 8.14s | **36.9x** |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 5 minutes | 10.75s | **27.9x** |
+| Raspberry Pi 5, 8GB | 5 minutes | 13.7s | **21.9x** |
+| Raspberry Pi 4 | 5 minutes | 76.1s | **3.94x** |
 
 ## Accuracy
 
@@ -183,7 +187,7 @@ Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPh
 | Word timestamps | Starts are off by 80ms and ends by 77ms on average, compared with a forced aligner. |
 | Size | 388MB for `ant/encoder.antk`. Whisper large-v3-turbo is 1.6GB. |
 
-Voz scores better than Whisper large-v3-turbo at about a quarter of the size. Voz scores four points better on meetings, about the same on podcasts and earnings calls, and worse on prepared financial speech.
+Voz scores 6.43% WER at 388MB against Whisper large-v3-turbo's 7.00% WER at 1.6GB. Voz scores four points better on meetings, closely matches on podcasts and earnings calls, and scores worse on prepared financial speech.
 
 Clean audiobook recordings score around 2%. Meetings, earnings calls and podcasts score 8-11%. Most real recordings sound more like those. On a podcast, plan to check one word in ten.
 
@@ -193,7 +197,7 @@ Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, G
 
 ## Limitations
 
-- The speed figures above are from Apple devices. They don't transfer to a phone or PC CPU. Measure on your target device before you promise real-time factors.
+- Speed varies widely across chips and backends. Measure on your target device before you promise real-time factors.
 - In the browser, Voz downloads 399MB and uses 1.1GB of memory in Chrome on a five-minute file. `Voz.load()` throws when the browser can't give Voz 1.2GB. Voz needs WebAssembly SIMD128 and module workers: Chrome and Edge 91+, Firefox 114+, Safari 16.4+.
 - Voz doesn't run in Node. To transcribe on a server, use the Swift SDK.
 - Voz doesn't detect the language. Audio in a language Voz doesn't support comes back as fluent text that's wrong. Voz doesn't raise an error. Use [Ear](ear.md) to check first.

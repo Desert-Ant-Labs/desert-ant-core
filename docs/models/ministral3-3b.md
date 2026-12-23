@@ -8,24 +8,39 @@ Converted .antk weights for Mistral AI's Ministral 3 3B Instruct, packaged for t
 | | |
 | --- | --- |
 | **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
+| **Inputs** | Text |
 | **Upstream** | [mistralai/Ministral-3-3B-Instruct-2512-BF16](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16) (Apache-2.0) |
 | **Weights** | [v0.2.2](https://huggingface.co/desert-ant-labs/ministral3-3b/tree/v0.2.2) |
 | **Status** | Beta |
 <!-- model:end -->
 
-Run Ministral 3 3B on device with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Ministral 3 3B is an open-weight model from Mistral AI, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
+Run Ministral 3 3B locally with the Desert Ant SDK: on Macs, iPhones and iPads with Metal, on NVIDIA GPUs with CUDA, on other GPUs with Vulkan, on Android devices, and on the CPU. Ministral 3 3B is an open-weight model from Mistral AI, not trained by Desert Ant Labs. This repository holds the weights converted to `.antk` for the SDK.
 
-With the Desert Ant SDK, Ministral 3 3B generates 71.9 tokens/s on a Mac mini M4 and 834 tokens/s on an NVIDIA RTX 5090.
+With the Desert Ant SDK, Ministral 3 3B generates 121 tokens/s on a Mac mini M6 and 898 tokens/s on an NVIDIA RTX 5090.
 
 Use Ministral 3 3B for low-latency chat, drafting, extraction, and local assistant tasks on laptops, desktops, and phones with 4GB or more of memory.
 
 <!-- model-install:start -->
 ## Install
 
+**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
+
+On macOS or Linux:
+
+```bash
+curl -fsSL https://desertant.com/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```shell
+irm https://desertant.com/install.ps1 | iex
+```
+
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `LLM` product to your target.
@@ -33,22 +48,8 @@ Then add the `LLM` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:llm")
-```
-
-**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))
-
-On macOS or Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
-```
-
-On Windows, from PowerShell:
-
-```shell
-irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 <!-- model-install:end -->
 
@@ -104,20 +105,25 @@ Silver pins v0.2.2; Standard pins v0.2.1.
 
 ## Speed
 
-![Ministral 3 3B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/ministral3-3b/speed-sdk-7.0.1.png)
+![Ministral 3 3B decode speed in tokens/s on each device, with Desert Ant, llama.cpp and MLX](https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-core/main/docs/models/assets/ministral3-3b/speed-sdk-7.0.3.png)
 
 | Device | Desert Ant | llama.cpp | MLX |
 | --- | ---: | ---: | ---: |
-| NVIDIA RTX 5090 (32GB) | 834 | 448 |  |
-| Mac mini M4 (24GB) | 71.9 | 43.1 | 49.4 |
+| NVIDIA RTX 5090 (32GB, CUDA) | 898 | 448 |  |
+| Mac Studio M3 Ultra (96GB) | 266 |  |  |
+| MacBook Pro M4 Max (36GB) | 199 |  |  |
+| Mac mini M5 Pro (24GB) | 177 |  |  |
+| Mac mini M6 (32GB) | 121 | 70.9 | 69.9 |
+| AMD Radeon 780M (30GB, Vulkan) | 64.5 | 34.1 |  |
+| Mac mini M1 (16GB) | 39.5 |  |  |
 
-Decode speed in tokens/s, Desert Ant SDK 7.0.1.
+Decode speed in tokens/s, Desert Ant SDK 7.0.3.
 
 ### How we measured
 
-Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 48-56 tokens each), greedy, with no stop token. Each figure is the median over 5 runs of the four prompts, except 9 for llama.cpp on the RTX 5090.
+Each engine generated 256 tokens after each of four prompts (code, math, JSON and prose, 49-59 tokens each), greedy, with no stop token. Each figure is the mean of the four prompts' medians over 5 alternating runs (3 runs on Vulkan and for MLX on the Mac mini M6; 9 for llama.cpp on RTX 5090).
 
-Desert Ant ran with the SDK's default drafting. llama.cpp v1.2.0 ran Q4_K_M GGUF files without drafting, since it has no draft model for Ministral 3 3B. On the RTX 5090 its only drafting mode, ngram-mod, drafts from earlier replies to the same prompt, so we left it out. MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file, without a draft model. Desert Ant ran Silver files, below 4 bits; llama.cpp and MLX ran 4-bit files, in the versions publicly available at the moment of testing.
+Desert Ant ran Silver (`v0.2.2`, 1.84GB, sub-4-bit mixed NL3/NL4) with the SDK's default EAGLE-3 draft head. Neither llama.cpp nor MLX has a draft model for Ministral 3 3B. Without drafting, Desert Ant decoded at 677 tokens/s on RTX 5090 (against llama.cpp Q4_K_M plain 448 and UD-Q3_K_XL plain 459), 84.9 tokens/s on Mac mini M6 (against llama.cpp UD-Q3_K_XL plain 70.9 and MLX plain 69.9), and 41.5 tokens/s on AMD Radeon 780M (against llama.cpp plain 34.1). llama.cpp ran Q4_K_M GGUF files on CUDA (v1.2.0) and Vulkan (b13531), and UD-Q3_K_XL (1.86GB) on Mac mini M6 (b13531; on RTX 5090 CUDA, UD-Q3_K_XL decoded at 459 tokens/s plain in 2,832MiB VRAM). MLX ran mlx-lm 0.32.2 with the mlx-community 4-bit file.
 
 To measure Desert Ant on your own machine, run `da bench ministral-3-3b --gen-tokens 256 --runs 5`. `da bench` generates 256 tokens greedy with the SDK's default drafting after one short prompt and reports the mean of the runs, so expect figures close to the table rather than equal to it.
 
@@ -125,13 +131,22 @@ To measure Desert Ant on your own machine, run `da bench ministral-3-3b --gen-to
 
 | Engine | Active memory | Total memory, weights counted |
 | --- | ---: | ---: |
-| Desert Ant | 704MB | 2,367MB |
-| llama.cpp | 867MB | 2,914MB |
-| MLX | 2,685MB | 2,685MB |
+| Desert Ant (Silver, 1.84GB) | 708MB | 2,552MB |
+| llama.cpp (UD-Q3_K_XL, 1.86GB) | 713MB | 2,569MB |
+| MLX (4-bit, 2.75GB) | 2,778MB | 2,778MB |
 
-Peak memory while decoding on a Mac mini M4 (24GB), Desert Ant SDK 7.0.1.
+Peak memory while decoding on a Mac mini M6 (32GB), Desert Ant SDK 7.0.3 (3-run median). On NVIDIA RTX 5090 (CUDA), Desert Ant Silver peaked at 2,980MiB VRAM against llama.cpp v1.2.0 Q4_K_M at 3,130MiB VRAM.
 
-Active memory is the process's peak physical footprint, the memory macOS counts against the app. Desert Ant and llama.cpp map the weight file, so the weights don't count in it. MLX copies its weights into its own memory, so its active memory is its total. The total adds the pages of the weight file held in memory.
+Active memory is the process's peak physical footprint, the memory macOS counts against the app. Desert Ant maps the weight file, so the weights don't count in active memory. MLX copies its weights into its own memory, so its active memory is its total. The total column adds the pages of the weight file held in memory.
+
+## Quality
+
+| Edition / Engine | GSM8K (1,319) | MMLU-Pro (2,000) | BFCL v3 (3,641) | IFBench (300) | LiveCodeBench v6 (131) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upstream BF16 reference | 84.2% | 51.0% | 72.3% | 25.7% | 22.9% |
+| Desert Ant Silver (v0.2.2, 1.84GB) | 82.1% | 49.7% | 71.9% | 23.7% | 19.8% |
+
+On matched 200-item unbiased subsets (`temperature=0`, `max_tokens=8192`), Desert Ant Silver (1.84GB) scored 53.5% MMLU-Pro and 79.0% strict (82.5% flexible) GSM8K, against llama.cpp Q4_K_M (2.15GB) at 44.0% MMLU-Pro and 77.0% strict (84.5% flexible) GSM8K, llama.cpp b13528 UD-Q3_K_XL (1.86GB) at 47.5% MMLU-Pro and 68.5% strict (82.0% flexible) GSM8K, and MLX 4-bit (2.75GB) at 57.5% MMLU-Pro and 68.5% strict (82.0% flexible) GSM8K.
 
 ## Benchmark on your machine
 

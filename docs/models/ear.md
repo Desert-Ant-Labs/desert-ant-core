@@ -22,7 +22,7 @@ Ear is a spoken language identification model for 102 languages. Ear gives each 
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Ear` product to your target.
@@ -30,7 +30,7 @@ Then add the `Ear` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:ear")
 ```
 
@@ -202,15 +202,15 @@ Ear covers 102 languages, from Afrikaans to Zulu, listed in output order in `lan
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | 60s of speech | 74.0ms |
 | iPhone 17 Pro | 60s of speech | 106ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 894ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 1.04s |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 1.05s |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | 5 minutes of speech | 848ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | 5 minutes of speech | 1.02s |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 60s of speech | 1.03s |
 
 ## Limitations
 

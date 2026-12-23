@@ -7,7 +7,7 @@ Short clips and highlights from talking video and audio: podcasts, interviews, m
 
 | | |
 | --- | --- |
-| **Platforms** | iOS, macOS, tvOS, visionOS, Linux, Windows |
+| **Platforms** | iOS, macOS, tvOS, visionOS, Android, Linux, Windows |
 | **Weights** | [v0.2.1](https://huggingface.co/desert-ant-labs/clips/tree/v0.2.1) |
 <!-- model:end -->
 
@@ -23,10 +23,17 @@ Clips carry no title. To write one for each clip, pair Clips with [Title](title.
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Clips` product to your target.
+
+**Kotlin** ([requirements](../../README.md#android))
+
+```kotlin
+implementation(platform("ai.desertant:bom:7.1.0"))
+implementation("ai.desertant:clips")
+```
 <!-- model-install:end -->
 
 ## Usage
@@ -42,7 +49,7 @@ let clips = Clips()
 let moments = try await clips.clips(in: sentences)      // [Clip], best first
 
 for clip in moments {
-    print(clip.text, clip.start, clip.end, clip.score)
+    print(clip.text, clip.score)
     print(clip.sentenceIDs)                             // which sentences the clip spans
     print(clip.estimatedDurationSec, clip.percentile)
 }
@@ -58,6 +65,44 @@ let auto = try await clips.clips(in: sentences, limit: nil) // Clips sets the li
 ```
 
 The result at `limit: 10` is generally not the first ten of the result at `limit: 14`. Clips returns the non-overlapping set of clips with the highest total score, and the best set of ten isn't the best set of fourteen with four removed.
+
+### Kotlin
+
+Call Clips from a coroutine and reuse the instance for multiple transcripts. Close it when you're done. The default limit is 10. Pass `ClipLimit.Fixed(3)` to set a different cap or `ClipLimit.Automatic` to use the estimated transcript duration.
+
+```kotlin
+import ai.desertant.clips.ClipLimit
+import ai.desertant.clips.Clips
+
+Clips(context).use { clips ->
+    clips.clips(sentences, ClipLimit.Fixed(3)).forEach { println(it.text) }
+}
+```
+
+Loading and selection failures throw `ClipsException`. Use its `kind` to distinguish cases such as unavailable weights and unsupported devices.
+
+### Playback ranges
+
+To play clips from the recording, pass the original timed sentences to each result. Select from those sentences' text in the same order. If your recognizer returns words, group them with `Sentence.sentences(from:)` in Swift or `TimedSentence.fromWords(words)` in Kotlin. Keep the recognizer's original spacing on each word.
+
+```swift
+import Transcript
+
+let moments = try await clips.clips(in: timedSentences.map(\.text))
+for clip in moments {
+    print(clip.ranges(in: timedSentences).map { ($0.start, $0.end) })
+}
+```
+
+```kotlin
+Clips(context).use { clips ->
+    for (clip in clips.clips(timedSentences.map { it.text })) {
+        println(clip.playbackRanges(timedSentences).map { it.startSeconds to it.endSeconds })
+    }
+}
+```
+
+Playback ranges use up to 150ms of padding at each edge and merge when they touch or overlap. Use `duration(in:)` in Swift or `playbackDuration(timedSentences)` in Kotlin to sum the playable spans.
 
 ### Writing titles for the clips
 
@@ -79,7 +124,7 @@ Clips has no limit on transcript length. The selector reads sentences in batches
 
 | File | Format | Size | Contents |
 |---|---|---:|---|
-| `ant/clips.antk` | Ant Kernels, int8 | 297MB | Both functions with shared weights for Apple platforms, Linux and x86_64 Windows |
+| `ant/clips.antk` | Ant Kernels, int8 | 297MB | Both functions with shared weights for Apple platforms, Android, Linux and x86_64 Windows |
 | `clip_tokenizer.bin` | Unigram tokenizer | 4MB | Tokenizer pieces and scores, in the compact binary the runtimes read |
 
 On Apple platforms, the SDK builds one Core ML program with two functions that share weights. The `select` function takes `ids`, `mask` and `disc` and returns `saliency`, `start_p` and `end_p`. The `score` function takes `ids` and `mask` and returns `score`.
@@ -100,13 +145,20 @@ An absolute cut at 0.65 returns nothing on 21% of videos, and at 0.75 on half of
 
 ## Performance
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | 12 sentences from 60s of speech | 355ms |
 | iPhone 17 Pro | 12 sentences from 60s of speech | 420ms |
 | Arduino VENTUNO Q, Qualcomm QCS8275, Linux | 12 sentences from 60s of speech | 4.34s |
+
+On a Galaxy S25 running Android API 37, Clips selected up to 10 clips from 120 sentences. Each row is one run in a fresh test app process. Peak RSS covers model preparation and selection.
+
+| Model files at startup | Prepare model | Select clips | Peak process RSS |
+| --- | ---: | ---: | ---: |
+| Downloaded on first use | 56s | 48s | 394MiB |
+| Cached on disk | 86ms | 51s | 388MiB |
 
 ## Limitations
 
@@ -121,13 +173,13 @@ Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPh
   comparable set.
 - **Non-Latin scripts are under-tested.** Our evaluation corpus is overwhelmingly Latin script.
 - **Duration is a soft prior.** A clip can come back shorter or longer than a typical Short.
-- **Android needs headroom.** The shipped int8 weight-only build peaks at 2136MB resident,
-  measured on 6,395 real candidate spans. That fits a high-end phone and not a mid-range one,
-  which is why there is no Android SDK yet rather than any limit in the artifact.
+- **Memory depends on the workload.** A lower clip limit reduces the number of candidate spans scored.
 
 ## Requirements
 
-On Apple platforms, the Core ML package is specification version 9, so it requires iOS 18, macOS 15, tvOS 18, visionOS 2 or watchOS 11. On Linux and x86_64 Windows, the SDK runs the Ant Kernels file, with nothing standing in for it: a device the Ant Kernels can't run on gets `ClipError.unsupported`. Clips doesn't run on arm64 Windows. There is no Android SDK yet: see Limitations.
+On Apple platforms, the Core ML package is specification version 9, so it requires iOS 18, macOS 15, tvOS 18, visionOS 2 or watchOS 11. On Linux and x86_64 Windows, Clips runs on the Ant Kernels and reports `ClipError.unsupported` when the runtime can't run on the device. Clips doesn't run on arm64 Windows.
+
+On Android, Clips runs on the CPU through the Ant Kernels on arm64-v8a and x86_64.
 
 <!-- model-footer:start -->
 ## License

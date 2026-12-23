@@ -55,12 +55,12 @@ export function docsPath(model) {
 /// coming. Rows follow the manifest's A-Z order. One marked block holds both,
 /// so a surface adopting this needs no extra markers. The Hugging Face org card
 /// asks for `{ hub: true }`: its readers are already on the Hub, so each name
-/// links the model's page on the website and Docs links its docs there.
+/// links the model's card there and Docs links its docs on the website.
 export function renderTable(models, org, { hub = false } = {}) {
   const shipping = models.filter(ships);
   const preview = models.filter((m) => !ships(m));
   if (hub) {
-    const page = (m) => `${org.site}/models/${entrySlug(m)}/`;
+    const page = (m) => hubCardURL(m, org);
     const main = hubRows(shipping, (m) => m.summary, page, (m) => `${org.site}/docs/${entrySlug(m)}/`);
     // A model no SDK ships has no docs page yet.
     return preview.length ? withPreview(main, hubRows(preview, (m) => m.summary, page)) : main.join("\n");
@@ -94,6 +94,11 @@ const CLOSED_BETA = [
   "nothing to install today. Ask us if you want early access.",
 ];
 
+/// A model's card on the Hub: the repo its weights are published to.
+export function hubCardURL(model, org) {
+  return model.weights?.repo ? `https://huggingface.co/${model.weights.repo}` : `${org.hub}/${entrySlug(model)}`;
+}
+
 function withPreview(main, rest) {
   return [...main, "", ...CLOSED_BETA, "", ...rest].join("\n");
 }
@@ -112,14 +117,14 @@ function hubRows(models, describe, page, docs) {
 export const LLM_MARKERS = { start: "<!-- llms:start -->", end: "<!-- llms:end -->" };
 
 /// The open-weight LLMs a reader can install, for the Hugging Face org card.
-/// Internal ones stay off it, like their cards. The website has no page per
-/// LLM: a name links the Ant Kernels page, which carries their speeds, and Docs
-/// the LLM guide, or the diffusion guide for a block-diffusion model.
+/// Internal ones stay off it, like their cards. A name links the model's card
+/// on the Hub, and Docs the LLM guide, or the diffusion guide for a
+/// block-diffusion model.
 export function renderLlmTable(llms, org) {
   return hubRows(
     llms.filter((m) => ships(m) && m.visibility !== "internal"),
     (m) => m.tagline,
-    () => `${org.site}/kernels`,
+    (m) => hubCardURL(m, org),
     (m) => `${org.site}/docs/${m.family === "diffusionGemma" ? "diffusion" : "llm"}/`
   ).join("\n");
 }
@@ -373,20 +378,21 @@ function install(model, version) {
     );
   }
   // The CLI runs every open-weight LLM on macOS, Linux and Windows, whatever SDKs the manifest lists for it.
+  // It is the quickest way to try one, so it comes before the SDKs.
   if (model.origin === "converted") {
-    out.push(
+    out.unshift(
       "**CLI** ([Desert Ant CLI](https://github.com/Desert-Ant-Labs/desert-ant-cli))",
       "",
       "On macOS or Linux:",
       "",
       "```bash",
-      "curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh",
+      "curl -fsSL https://desertant.com/install.sh | sh",
       "```",
       "",
       "On Windows, from PowerShell:",
       "",
       "```shell",
-      "irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex",
+      "irm https://desertant.com/install.ps1 | iex",
       "```",
       ""
     );
@@ -459,6 +465,10 @@ function weightsTreeURL(model) {
 /// what the model is for comes next, hand-written, then the install block.
 export function renderModelHeader(model, org) {
   const facts = [["Platforms", platforms(model)]];
+  if (model.modalities?.length) {
+    const label = model.modalities.join(", ");
+    facts.push(["Inputs", label[0].toUpperCase() + label.slice(1)]);
+  }
   if (model.origin === "converted" && model.upstream?.model) {
     facts.push(["Upstream", `[${model.upstream.model}](${model.upstream.url}) (${model.upstream.license})`]);
   }

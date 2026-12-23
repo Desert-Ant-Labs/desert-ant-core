@@ -52,10 +52,12 @@ test("a model with a languages block keeps its codes", () => {
 test("the org card fills both tables from the manifest", () => {
   const card = renderOrgCard(manifest(), readFileSync(ORG_CARD, "utf8"));
   const data = manifest();
-  for (const m of data.llms.filter((l) => l.visibility !== "internal")) assert.ok(card.includes(`| [**${m.name}**](https://desertant.com/kernels) |`), m.name);
+  for (const m of data.llms.filter((l) => l.visibility !== "internal")) assert.ok(card.includes(`| [**${m.name}**](https://huggingface.co/${m.weights.repo}) |`), m.name);
   assert.ok(card.includes("[Docs](https://desertant.com/docs/diffusion/)") && card.includes("[Docs](https://desertant.com/docs/llm/)"));
   const first = data.models[0];
-  assert.ok(card.includes(`| [**${first.name}**](https://desertant.com/models/${first.id}/) |`));
+  assert.ok(card.includes(`| [**${first.name}**](https://huggingface.co/${first.weights.repo}) |`));
+  // Every model on the card, closed beta included, links its card on the Hub.
+  for (const m of data.models) assert.ok(card.includes(`| [**${m.name}**](https://huggingface.co/desert-ant-labs/`), m.name);
   assert.ok(card.includes(`[Docs](https://desertant.com/docs/${first.id}/)`));
   // The Hub table leaves out the platforms the docs already list.
   assert.ok(!card.includes("| Platform |") && !card.includes("[SDK]("));
@@ -71,6 +73,7 @@ test("an LLM's install lists the CLI for macOS, Linux and Windows", () => {
   assert.match(text, /^\*\*Swift\*\*/m);
   assert.match(text, /install\.sh \| sh$/m);
   assert.match(text, /install\.ps1 \| iex$/m);
+  assert.ok(text.indexOf("**CLI**") < text.indexOf("**Swift**"), "the CLI comes first");
 });
 
 test("a model of our own gets no CLI install lines", () => {
@@ -128,4 +131,23 @@ test("split Standard and Silver revisions link the newest tag and verify each ed
   // Main holding an untagged newer Silver weight fails the check.
   const ahead = new Map([...v023, ["ant/split-silver.antk", "untagged-silver-oid"]]);
   assert.equal(mainMatchesPinnedWeights(ahead, trees, model), false);
+});
+
+test("LLM modalities render an Inputs row and multimodal Hub pipeline tag", () => {
+  const org = manifest().org;
+  const visionModel = llm({
+    name: "VisionLLM",
+    tagline: "t",
+    summary: "s",
+    modalities: ["text", "image"],
+    sdks: { swift: { status: "live", package: "LLM", platforms: ["macos"] } },
+    weights: { license: "Apache-2.0", repo: "desert-ant-labs/v", revision: "v0.1.0", url: "https://huggingface.co/desert-ant-labs/v" },
+    upstream: { model: "Up/V", license: "Apache-2.0", url: "https://huggingface.co/Up/V" },
+    hub: { tags: ["llm", "vision"], pipelineTag: "image-text-to-text", libraryName: "desert-ant", language: ["en"] },
+  });
+  assert.match(renderModelHeader(visionModel, org), /\| \*\*Inputs\*\* \| Text, image \|/);
+  assert.match(hubFrontMatter(visionModel, license), /^pipeline_tag: image-text-to-text$/m);
+
+  const textModel = { ...visionModel, modalities: ["text"] };
+  assert.match(renderModelHeader(textModel, org), /\| \*\*Inputs\*\* \| Text \|/);
 });

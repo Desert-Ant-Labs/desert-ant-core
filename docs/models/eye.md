@@ -21,7 +21,7 @@ Eye tags photos on device so apps can find and filter them: what a photo is (scr
 **Swift** ([requirements](../../README.md#swift))
 
 ```swift
-.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.0.3")
+.package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core.git", from: "7.1.0")
 ```
 
 Then add the `Eye` product to your target.
@@ -29,7 +29,7 @@ Then add the `Eye` product to your target.
 **Kotlin** ([requirements](../../README.md#android))
 
 ```kotlin
-implementation(platform("ai.desertant:bom:7.0.3"))
+implementation(platform("ai.desertant:bom:7.1.0"))
 implementation("ai.desertant:eye")
 ```
 
@@ -213,15 +213,15 @@ Eye finds faces with Face's detector, whose accuracy is on the [Face](face.md#de
 
 ## Speed
 
-Measured December 2026 on SDK 7.0.1, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up), CPU kernels v0.1.2 on Android (median of 3 benchmark rounds) and the board (median of 15 calls).
+Desert Ant SDK 7.0.3, with the model already open. Core ML on iPhone (median of 5 calls after a warm-up, carried forward unchanged from SDK 7.0.1), Ant Kernels CPU on Android (median of 3 benchmark rounds) and the Linux board (median of 15 calls).
 
 | Device | Input | Time |
 | --- | --- | ---: |
 | iPhone 18 Pro | A 900x420 photo | 29.6ms |
 | iPhone 17 Pro | A 900x420 photo | 34.8ms |
-| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 3MP photo | 863ms |
-| Nothing Phone (3a), Snapdragon 7s Gen 3 | A 3MP photo | 982ms |
-| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo | 889ms |
+| Nothing Phone (4a) Pro, Snapdragon 7 Gen 4 | A 3MP photo | 855ms |
+| Nothing Phone (3a), Snapdragon 7s Gen 3 | A 3MP photo | 973ms |
+| Arduino VENTUNO Q, Qualcomm QCS8275, Linux | A 900x420 photo | 884ms |
 
 ## Limitations
 
